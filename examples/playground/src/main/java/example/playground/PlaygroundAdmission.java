@@ -16,7 +16,6 @@
 package example.playground;
 import com.revetsec.json.JsonString;
 
-import com.revetsec.BrowserRequestOriginPolicy;
 import com.revetsec.BrowserRequestOriginResult;
 import com.revetsec.RevetsecException;
 import com.revetsec.oauth.*;
@@ -46,7 +45,7 @@ final class PlaygroundAdmission implements McpAdmissionController {
 
     @Override public @NonNull McpAdmissionDecision admit(@NonNull McpAdmissionContext context) {
         RuntimeProfile profile = profiles.get();
-        if (!trusted(context.getRequest(), profile.config, false)) return fixed(403, "Operation not permitted");
+        if (!trusted(context.getRequest(), profile.config)) return fixed(403, "Operation not permitted");
         String scope = requiredScope(context);
         if (scope == null) return fixed(403, "Operation not permitted");
         BearerTokenResult token = SokletBearer.bearerTokenResultFor(context.getRequest());
@@ -95,13 +94,15 @@ final class PlaygroundAdmission implements McpAdmissionController {
         };
     }
 
-    static boolean trusted(@NonNull Request request, @NonNull PlaygroundConfig config, boolean providerOrigin) {
+    static boolean trustedHost(@NonNull Request request, @NonNull PlaygroundConfig config) {
         List<String> hosts = headerValues(request, "Host");
-        if (hosts.size() != 1 || !(hosts.get(0).equals(config.origin.getRawAuthority())
-                || hosts.get(0).equals("127.0.0.1:" + config.mcpPort))) return false;
-        BrowserRequestOriginPolicy policy = providerOrigin ? config.providerReturnOriginPolicy : config.mcpOriginPolicy;
-        return SokletBrowserRequestOrigins.browserRequestOriginResultFor(policy, request)
-                instanceof BrowserRequestOriginResult.Allowed;
+        return hosts.size() == 1 && (hosts.get(0).equals(config.origin.getRawAuthority())
+                || hosts.get(0).equals("127.0.0.1:" + config.mcpPort));
+    }
+
+    static boolean trusted(@NonNull Request request, @NonNull PlaygroundConfig config) {
+        return trustedHost(request, config) && SokletBrowserRequestOrigins.browserRequestOriginResultFor(
+                config.mcpOriginPolicy, request) instanceof BrowserRequestOriginResult.Allowed;
     }
 
     static boolean browserOriginAllowed(@NonNull Request request, @NonNull PlaygroundConfig config) {

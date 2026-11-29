@@ -1,11 +1,12 @@
 # Revetsec examples
 
 Build the public examples with Maven and launch the applications with Java.
-The example projects and a small demo-key utility share an [examples parent POM](pom.xml), separate from the
-core build. They are unpublished and do not deploy artifacts.
+The example modules and a small demo-key utility share an [examples parent POM](pom.xml), separate from the
+core build. They are unpublished and do not deploy artifacts. The device authorization CLI runs directly from source.
 
 | Project | Demonstrates | Entry point |
 | --- | --- | --- |
+| [Device authorization CLI](device-authorization/README.md) | Request OAuth access on a terminal and poll for user approval | Java 17 source-file program |
 | [Barebones OIDC](barebones-oidc/README.md) | Browser sign-in and application-owned sessions | Executable JAR |
 | [Playground](playground/README.md) | OIDC/SAML sessions, JWT/introspection MCP admission and SCIM routes | Executable JAR; separate SCIM main |
 | [Self-issued MCP](self-issued/README.md) | Application-owned OAuth issuance, refresh, revocation and MCP permissions | Executable JAR |
@@ -16,8 +17,10 @@ core build. They are unpublished and do not deploy artifacts.
 | [Google/Apple with Soklet](provider-backend-tokens-soklet/README.md) | Common provider-token flows through bounded Soklet routes and current account policy | Injected Java 21 integration; trusted HTTPS/query-free edge required |
 | [Local-first OIDC logout](rp-initiated-logout/README.md) | Authorized local session close, bounded provider preparation and correlated return | Common Java 17 application recipe and Maven tests |
 | [OIDC logout with Soklet](rp-initiated-logout-soklet/README.md) | Shared logout workflow through bounded raw Soklet requests | Injected Java 21 integration; trusted HTTPS/query-free edge required |
+| [SAML metadata rollover](saml-metadata-rollover/README.md) | Replace approved IdP keys and endpoints in one running process | Executable console JAR |
 | [Key import](key-import/README.md) | Bounded application-owned DER files and explicit pair checking | Executable console JAR |
 | [Google/Apple backend tokens](provider-backend-tokens/README.md) | Request-bound provider tokens, local session rotation and current authorization | Common application recipe and Maven tests |
+| [PostgreSQL back-channel logout](postgresql-backchannel-logout/README.md) | Atomic session termination and safe provider retries after a new login | Java 17 JDBC example and PostgreSQL tests |
 | [PostgreSQL stores](postgresql-pending-store/README.md) | Shared pending logins, metadata cache, issuer, SCIM, TOTP and WebAuthn storage | Store recipes; optional Docker failure tests |
 
 The paired [Jakarta Servlet](https://github.com/revetsec/revetsec-servlet-jakarta/blob/main/docs/totp.md)
@@ -31,11 +34,12 @@ Use JDK 21 or newer for the full reactor and Soklet applications. Core-only
 password, RSA, key-import, common logout and provider-token recipes retain Java 17 compatibility. Select the JDK with
 `JAVA_HOME` and put its `bin` directory on `PATH` so Maven and Java agree.
 
-Revetsec core 1.0.0, the Revetsec Soklet adapter 1.0.0 and Soklet 4.0.0 are
-published Maven Central coordinates. Soklet's coordinates are recorded in
-[pins.json](pins.json). From the core repository root:
+Install core from the selected checkout before building the examples. Maven resolves the
+published Soklet adapter and framework versions selected by the examples POM.
+Run both commands from the core repository root.
 
 ```sh
+mvn -B -ntp -DskipTests -Dmaven.javadoc.skip=true install
 mvn -B -ntp -f examples/pom.xml verify
 ```
 

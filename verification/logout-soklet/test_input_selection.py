@@ -2,6 +2,7 @@
 """Pure runner-input rejection controls; no Java process or socket is started."""
 from pathlib import Path
 from types import SimpleNamespace
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -10,8 +11,9 @@ import run
 class SelectedInputTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name).resolve()
+        shutil.copyfile(run.ROOT / "examples/pom.xml", self.root / "pom.xml")
         common=self.root/'rp-initiated-logout/target';carrier=self.root/'rp-initiated-logout-soklet/target'
-        self.paths={'common':common/'revetsec-rp-initiated-logout-1.0.0.jar','fixture':common/'revetsec-rp-initiated-logout-1.0.0-tests.jar','core':common/'lib/revetsec-1.0.0.jar','carrier':carrier/'rp-initiated-logout-soklet-1.0.0.jar','framework':carrier/'lib/soklet-4.0.0.jar'}
+        self.paths={'common':common/'revetsec-rp-initiated-logout-1.0.0.jar','fixture':common/'revetsec-rp-initiated-logout-1.0.0-tests.jar','core':common / "lib" / run.example_jars(self.root / "pom.xml")["core"],'carrier':carrier/'rp-initiated-logout-soklet-1.0.0.jar','framework':carrier/'lib/soklet-4.0.0.jar'}
         for path in self.paths.values():
             path.parent.mkdir(parents=True,exist_ok=True)
             with zipfile.ZipFile(path,'w')as jar:jar.writestr('META-INF/MANIFEST.MF','Manifest-Version: 1.0\n\n')

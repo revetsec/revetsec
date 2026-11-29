@@ -15,6 +15,8 @@
  */
 package com.revetsec.oauth.server;
 
+import com.revetsec.conformance.store.OAuthStoreConformanceTests;
+
 import com.revetsec.testing.ScriptedOAuthStore;
 import java.time.Instant;
 import org.jspecify.annotations.NonNull;
@@ -22,10 +24,10 @@ import org.jspecify.annotations.NonNull;
 @javax.annotation.concurrent.NotThreadSafe
 final class ScriptedOAuthStoreConformanceTests extends OAuthStoreConformanceTests {
  @Override protected @NonNull OAuthAuthorizationServerStore newStore(){return new ScriptedOAuthStore(NOW);}
- @Override protected @NonNull OAuthAuthorizationServerStore newStoreWithEntryLimit(int maximumEntries){
+ @Override protected @NonNull OAuthAuthorizationServerStore newStoreWithEntryLimit(@NonNull Integer maximumEntries){
   return new ScriptedOAuthStore(NOW,maximumEntries,268435456L);
  }
- @Override protected void setAuthorityHealthy(@NonNull OAuthAuthorizationServerStore store,boolean healthy){((ScriptedOAuthStore)store).setHealthy(healthy);}
+ @Override protected void setAuthorityHealthy(@NonNull OAuthAuthorizationServerStore store, @NonNull Boolean healthy){((ScriptedOAuthStore)store).setHealthy(healthy);}
  @Override protected void advanceAuthorityTo(@NonNull OAuthAuthorizationServerStore store,@NonNull Instant instant){
   ((ScriptedOAuthStore)store).setTime(instant);
  }

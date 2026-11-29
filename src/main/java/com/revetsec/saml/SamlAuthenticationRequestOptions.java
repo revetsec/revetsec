@@ -40,12 +40,14 @@ import java.util.Optional;
 public final class SamlAuthenticationRequestOptions {
     private final boolean forceAuthn;
     private final boolean passive;
+    private final boolean requirePersistentNameId;
     private final @NonNull List<@NonNull String> contextClassRefs;
     private final @Nullable String applicationData;
 
     private SamlAuthenticationRequestOptions(@NonNull Builder builder) {
         this.forceAuthn = builder.forceAuthn;
         this.passive = builder.passive;
+        this.requirePersistentNameId = builder.requirePersistentNameId;
         this.contextClassRefs = List.copyOf(builder.contextClassRefs);
         this.applicationData = builder.applicationData;
     }
@@ -72,6 +74,14 @@ public final class SamlAuthenticationRequestOptions {
      * @since 1.0.0
      */
     public @NonNull Boolean isPassive() { return passive; }
+    /**
+     * Reports whether the subject covered by the IdP signature must contain a persistent NameID.
+     *
+     * @return true when persistent NameID format is required
+     * @since 1.1.0
+     */
+    public @NonNull Boolean isPersistentNameIdRequired() { return requirePersistentNameId; }
+
     /**
      * Returns the exact requested authentication context classes.
      *
@@ -101,6 +111,7 @@ public final class SamlAuthenticationRequestOptions {
     public static final class Builder {
         private boolean forceAuthn;
         private boolean passive;
+        private boolean requirePersistentNameId;
         private @NonNull List<@NonNull String> contextClassRefs = List.of();
         private @Nullable String applicationData;
         private Builder() { }
@@ -124,6 +135,18 @@ public final class SamlAuthenticationRequestOptions {
          */
         public @NonNull Builder passive(@Nullable Boolean value) {
             passive = value != null && value;
+            return this;
+        }
+
+        /**
+         * Requests the SAML persistent NameID format and requires it on the returned assertion.
+         * By default the IdP may select the format.
+         * @param value true to require a persistent NameID, or false or null to clear the requirement
+         * @return this builder
+         * @since 1.1.0
+         */
+        public @NonNull Builder requirePersistentNameId(@Nullable Boolean value) {
+            requirePersistentNameId = Boolean.TRUE.equals(value);
             return this;
         }
 

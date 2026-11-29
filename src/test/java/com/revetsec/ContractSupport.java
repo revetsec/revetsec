@@ -634,6 +634,11 @@ final class ContractSupport {
 	 * the result. Compilation errors fail the calling test.
 	 */
 	static <T> @NonNull T analyze(@NonNull Path sourceRoot, @NonNull Function<@NonNull SourceAnalysis, @NonNull T> function) throws IOException {
+		return analyze(sourceRoot, annotationClasspath(), function);
+	}
+
+	static <T> @NonNull T analyze(@NonNull Path sourceRoot, @NonNull String classpath,
+			@NonNull Function<@NonNull SourceAnalysis, @NonNull T> function) throws IOException {
 		List<Path> sources = javaSources(sourceRoot);
 		if (sources.isEmpty())
 			throw new IllegalArgumentException("No Java sources under " + sourceRoot);
@@ -646,7 +651,7 @@ final class ContractSupport {
 				StandardCharsets.UTF_8)) {
 			JavacTask task = (JavacTask) compiler.getTask(null, fileManager, diagnostics,
 					List.of("--release", "17", "-proc:none", "-implicit:none", "-Xlint:none", "-classpath",
-							annotationClasspath()),
+							classpath),
 					null, fileManager.getJavaFileObjectsFromPaths(sources));
 			List<CompilationUnitTree> compilationUnits = new ArrayList<>();
 			task.parse().forEach(compilationUnits::add);
@@ -669,9 +674,14 @@ final class ContractSupport {
 	 * nested in one, recursively. These are the types a caller outside Revetsec can name.
 	 */
 	static @NonNull List<@NonNull TypeElement> exportedTypes(@NonNull SourceAnalysis analysis) {
+		return exportedTypes(analysis, EXPORTED_PACKAGES);
+	}
+
+	static @NonNull List<@NonNull TypeElement> exportedTypes(@NonNull SourceAnalysis analysis,
+			@NonNull Set<@NonNull String> packages) {
 		List<TypeElement> exportedTypes = new ArrayList<>();
 		for (CompilationUnitTree compilationUnit : analysis.getCompilationUnits()) {
-			if (!EXPORTED_PACKAGES.contains(packageName(compilationUnit)))
+			if (!packages.contains(packageName(compilationUnit)))
 				continue;
 			for (Tree declaration : compilationUnit.getTypeDecls()) {
 				Element element = analysis.getTrees().getElement(TreePath.getPath(compilationUnit, declaration));

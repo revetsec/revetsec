@@ -63,8 +63,8 @@ public final class PlaygroundScimResources {
     @GET("/scim/v2/ResourceTypes") @GET("/scim/{tenant}/v2/ResourceTypes") public @NonNull MarshaledResponse types(@NonNull Request request) {
         return response(request, () -> legacy().prepared(legacy().provider.resourceTypesResponseResult(request.getRawQuery().orElse(""))));
     }
-    @GET("/scim/v2/ResourceTypes/{name}") @GET("/scim/{tenant}/v2/ResourceTypes/{name}") public @NonNull MarshaledResponse type(@NonNull Request request, @PathParameter(name="name") @NonNull String name) {
-        return response(request, () -> legacy().prepared(legacy().provider.resourceTypeResponseResult(name, request.getRawQuery().orElse(""))));
+    @GET("/scim/v2/ResourceTypes/{id}") @GET("/scim/{tenant}/v2/ResourceTypes/{id}") public @NonNull MarshaledResponse type(@NonNull Request request, @PathParameter(name="id") @NonNull String id) {
+        return response(request, () -> legacy().prepared(legacy().provider.resourceTypeResponseResult(id, request.getRawQuery().orElse(""))));
     }
     @GET("/scim/v2/Schemas") @GET("/scim/{tenant}/v2/Schemas") public @NonNull MarshaledResponse schemas(@NonNull Request request) {
         return response(request, () -> legacy().prepared(legacy().provider.schemasResponseResult(request.getRawQuery().orElse(""))));

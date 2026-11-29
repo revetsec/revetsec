@@ -227,6 +227,7 @@ class SokletBaselineRunnerTests(unittest.TestCase):
         self.maven.touch()
         for name in ("core-source", "adapter-source"):
             (self.work / name).mkdir()
+        (self.work / "core-source/pom.xml").write_bytes((self.examples.ROOT / "pom.xml").read_bytes())
 
     def postgres_arguments(self):
         result = ["run.py", "--java-home", str(self.java)]
@@ -299,7 +300,7 @@ class SokletBaselineRunnerTests(unittest.TestCase):
         def check_output(command, **unused):
             if command[-1] == "-version":
                 return "javac 27"
-            return "" if "ls-files" in command else PINS["core"]["revision"]
+            return "" if "ls-files" in command else "a" * 40
         def run(command, **unused):
             calls.append(command)
             return SimpleNamespace(returncode=0)
@@ -318,7 +319,7 @@ class SokletBaselineRunnerTests(unittest.TestCase):
         def check_output(command, **unused):
             if command[-1] == "-version":
                 return "javac 27"
-            return "" if "ls-files" in command else PINS["core"]["revision"]
+            return "" if "ls-files" in command else "a" * 40
         def run(command, **unused):
             calls.append(command)
             return SimpleNamespace(returncode=0)

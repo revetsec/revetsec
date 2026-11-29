@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -14,13 +15,16 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
+sys.path.insert(0, str(ROOT / "verification/examples"))
+from artifact_names import example_jars
+
 class SelectedArtifactTests(unittest.TestCase):
     def setUp(self):
         self.examples = Path(os.environ.get("PROVIDER_SOKLET_EXAMPLES_ROOT", ROOT / "examples")).resolve()
         self.java = Path(os.environ["PROVIDER_SOKLET_JAVA_HOME"])
         self.common = self.examples / "provider-backend-tokens/target/revetsec-provider-backend-tokens-1.0.0.jar"
         self.carrier = self.examples / "provider-backend-tokens-soklet/target/provider-backend-tokens-soklet-1.0.0.jar"
-        self.core = self.common.parent / "lib/revetsec-1.0.0.jar"
+        self.core = self.common.parent / "lib" / example_jars(self.examples / "pom.xml")["core"]
         self.framework = self.carrier.parent / "lib/soklet-4.0.0.jar"
         self.core_hash = hashlib.sha256(self.core.read_bytes()).hexdigest()
 
@@ -31,6 +35,8 @@ class SelectedArtifactTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=15)
 
     def copy_selected(self, tree):
+        tree.mkdir()
+        shutil.copyfile(self.examples / "pom.xml", tree / "pom.xml")
         for original in [self.common, self.core, self.carrier, self.framework]:
             selected = tree / original.relative_to(self.examples)
             selected.parent.mkdir(parents=True, exist_ok=True)
@@ -65,6 +71,7 @@ class SelectedArtifactTests(unittest.TestCase):
             tree = Path(work) / "examples"
             common = tree / self.common.relative_to(self.examples)
             common.parent.mkdir(parents=True)
+            shutil.copyfile(self.examples / "pom.xml", tree / "pom.xml")
             with zipfile.ZipFile(self.common) as before, zipfile.ZipFile(common, "w") as after:
                 for item in before.infolist():
                     data = before.read(item.filename)

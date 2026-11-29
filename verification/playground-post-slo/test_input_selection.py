@@ -10,13 +10,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Artifact identity failures must precede output and owned-resource creation."""
+import shutil
 import hashlib,subprocess,sys,tempfile,unittest,zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "verification/examples"))
+from artifact_names import EXAMPLES_POM, example_jars
 
 class InputSelectionTests(unittest.TestCase):
  def invoke(self,root,kind,value):
   examples=root/'examples';module=examples/'playground';libs=module/'target/lib';libs.mkdir(parents=True)
-  paths={'application':module/'target/playground-1.0.0.jar','core':libs/'revetsec-1.0.0.jar','adapter':libs/'revetsec-soklet-1.0.0.jar'}
+  shutil.copyfile(EXAMPLES_POM, examples / "pom.xml")
+  names = example_jars(examples / "pom.xml", "playground")
+  paths = {name: (module / 'target' if name == 'application' else libs) / names[name]
+           for name in ('application', 'core', 'adapter')}
   for name,p in paths.items():p.write_bytes(('private-placeholder-'+name).encode())
   framework=libs/'soklet-4.0.0.jar';version={'other-version':'4.0.1'}.get(value if kind=='framework' else '','4.0.0')
   if kind=='framework' and value=='no-coordinates':framework.write_bytes(b'private-placeholder-framework')

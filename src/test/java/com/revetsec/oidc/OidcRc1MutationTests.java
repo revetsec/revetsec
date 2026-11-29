@@ -380,7 +380,7 @@ final class OidcRc1MutationTests {
             OidcProviderCache<OidcProviderMetadata> cache = cache(server, clock, new AtomicLong());
             OAuthException first = onFreshCaller(() -> assertThrows(OAuthException.class,
                     () -> cache.get(Deadline.fromNow(Duration.ofSeconds(5)))));
-            assertEquals(OAuthException.Reason.NETWORK_FAILURE, first.getReason());
+            assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, first.getReason());
             assertNull(first.getCause());
             assertFalse(first.toString().contains("TEST-ONLY-clock-secret"));
             assertIndependentFailure(first, onFreshCaller(() -> assertThrows(OAuthException.class,

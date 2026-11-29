@@ -17,9 +17,12 @@
 package com.revetsec.oauth;
 
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 import javax.annotation.concurrent.Immutable;
 import java.net.URI;
+import java.time.Duration;
+import java.util.Optional;
 
 import static java.util.Objects.requireNonNull;
 
@@ -34,19 +37,37 @@ import static java.util.Objects.requireNonNull;
 public final class AuthorizationRedirect {
 	private final @NonNull URI authorizationUri;
 	private final @NonNull PendingAuthorization pendingAuthorization;
+	private final @Nullable PushedAuthorizationResponse pushed;
 
-	AuthorizationRedirect(@NonNull URI authorizationUri, @NonNull PendingAuthorization pendingAuthorization) {
+	AuthorizationRedirect(@NonNull URI authorizationUri, @NonNull PendingAuthorization pendingAuthorization,
+			@Nullable PushedAuthorizationResponse pushed) {
 		this.authorizationUri = requireNonNull(authorizationUri);
 		this.pendingAuthorization = requireNonNull(pendingAuthorization);
+		this.pushed = pushed;
 	}
 
 	/**
-	 * Returns the browser redirect URI, including state and PKCE challenge.
+	 * Returns the browser redirect URI. A direct authorization request carries state and the PKCE challenge
+	 * in the query. For PAR, those parameters were sent to the provider and the redirect carries the
+	 * client ID and opaque request URI.
 	 *
 	 * @return the URI
 	 * @since 1.0.0
 	 */
 	public @NonNull URI getAuthorizationUri() { return this.authorizationUri; }
+
+	/**
+	 * Returns the time remaining to redeem the provider's pushed request URI. Each call measures elapsed
+	 * time since the request was submitted. Check after saving pending state and before sending the browser
+	 * redirect. Start a new authorization if the duration is zero. Once the provider has redeemed the URI,
+	 * the pending authorization's own expiry governs callback completion.
+	 *
+	 * @return the remaining duration, zero when expired, or empty for a direct authorization request
+	 * @since 1.1.0
+	 */
+	public @NonNull Optional<@NonNull Duration> getRemainingPushedRequestUriLifetime() {
+		return this.pushed == null ? Optional.empty() : Optional.of(this.pushed.remainingLifetime());
+	}
 
 	/**
 	 * Returns the pending authorization to seal or store.

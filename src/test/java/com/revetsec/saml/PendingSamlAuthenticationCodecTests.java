@@ -43,6 +43,7 @@ final class PendingSamlAuthenticationCodecTests {
         assertEquals(EXPIRES, decoded.expiresAt());
         assertEquals(true, decoded.options().isForceAuthn());
         assertEquals(false, decoded.options().isPassive());
+        assertEquals(false, decoded.options().isPersistentNameIdRequired());
         assertEquals(List.of("urn:example:loa2"),
                 decoded.options().getRequestedAuthnContextClassRefs());
         assertEquals("return=/records", decoded.options().getApplicationData().orElseThrow());
@@ -53,10 +54,27 @@ final class PendingSamlAuthenticationCodecTests {
         PendingSamlAuthentication old = requireNonNull(PendingSamlAuthenticationCodec.decode(legacy));
         assertEquals(pending.requestId(), old.requestId());
         assertEquals(false, old.options().isForceAuthn());
+        assertEquals(false, old.options().isPersistentNameIdRequired());
         String previous = with(parts, 0, "2");
         previous = with(previous.split("\\.", -1), 7, ISSUED.toString());
         previous = with(previous.split("\\.", -1), 8, EXPIRES.toString());
         assertEquals(pending.requestId(), requireNonNull(PendingSamlAuthenticationCodec.decode(previous)).requestId());
+    }
+
+    @Test void persistentNameIdPolicyHasAnExplicitVersionAndMarker() {
+        var original = pending();
+        var options = SamlAuthenticationRequestOptions.builder().requirePersistentNameId(true);
+        var pending = new PendingSamlAuthentication(original.spEntityId(), original.requestId(),
+                original.relayState(), original.connectionId(), original.idpEntityId(), original.acs(),
+                ISSUED, EXPIRES, options.build());
+        String encoded = PendingSamlAuthenticationCodec.encode(pending);
+        String[] parts = encoded.split("\\.", -1);
+        assertEquals("4", parts[0]);
+        assertEquals(true, requireNonNull(PendingSamlAuthenticationCodec.decode(encoded))
+                .options().isPersistentNameIdRequired());
+        assertNull(PendingSamlAuthenticationCodec.decode(with(parts, 13, "0")));
+        assertNull(PendingSamlAuthenticationCodec.decode(with(parts, 0, "3")));
+        assertEquals(false, options.requirePersistentNameId(null).build().isPersistentNameIdRequired());
     }
 
     @Test void malformedSealedPayloadFieldsNeverBecomePendingAuthentication() {
@@ -65,7 +83,8 @@ final class PendingSamlAuthenticationCodecTests {
         Map<String, String> invalid = Map.ofEntries(
                 Map.entry("empty", ""),
                 Map.entry("oversized frame", "x".repeat(8193)),
-                Map.entry("unknown version", with(parts, 0, "4")),
+                Map.entry("unknown version", with(parts, 0, "5")),
+                Map.entry("missing NameID policy marker", with(parts, 0, "4")),
                 Map.entry("missing field", encoded.substring(0, encoded.lastIndexOf('.'))),
                 Map.entry("invalid Base64", with(parts, 1, "!")),
                 Map.entry("malformed UTF-8", with(parts, 1, "_w")),

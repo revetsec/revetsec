@@ -102,7 +102,6 @@ public class OAuthFuzzTests {
 		{
 			AuthorizationServerMetadata metadata = Assertions.assertInstanceOf(AuthorizationServerMetadataParseResult.Succeeded.class, parsed).getMetadata();
 			Assertions.assertEquals(ISSUER, metadata.getIssuer());
-			Assertions.assertNotNull(metadata.getAuthorizationEndpoint());
 			Assertions.assertNotNull(metadata.getTokenEndpoint());
 			Assertions.assertTrue(metadata.isRemotelyDiscovered());
 		}

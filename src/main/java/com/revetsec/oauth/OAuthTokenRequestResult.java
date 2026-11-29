@@ -17,7 +17,9 @@
 package com.revetsec.oauth;
 
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import javax.annotation.concurrent.Immutable;
+import java.time.Duration;
 import static java.util.Objects.requireNonNull;
 
 /**
@@ -35,7 +37,7 @@ public abstract sealed class OAuthTokenRequestResult permits OAuthTokenRequestRe
 		return new Succeeded(requireNonNull(tokens));
 	}
 	static @NonNull OAuthTokenRequestResult fromEndpoint(@NonNull OAuthErrorResponseException failure) {
-		return new Rejected(OAuthEndpointError.fromWireValue(failure.getErrorCode().orElse("")), failure.getStatus());
+		return new Rejected(OAuthEndpointError.fromWireValue(failure.getErrorCode().orElse("")), failure.getStatus(), failure.getRetryAfter().orElse(null));
 	}
 	/**
 	 * Returns the outcome kind with all values redacted.
@@ -71,8 +73,11 @@ public abstract sealed class OAuthTokenRequestResult permits OAuthTokenRequestRe
 	public static final class Rejected extends OAuthTokenRequestResult {
 		private final @NonNull OAuthEndpointError error;
 		private final int status;
-		private Rejected(@NonNull OAuthEndpointError error, int status) {
-			this.error = requireNonNull(error); this.status = status;
+		private final @Nullable Duration retryAfter;
+		private Rejected(@NonNull OAuthEndpointError error, int status, @Nullable Duration retryAfter) {
+			this.error = requireNonNull(error);
+			this.status = status;
+			this.retryAfter = retryAfter;
 		}
 		/**
 		 * Returns the fixed endpoint error; unrecognized or absent codes use the same fallback.
@@ -86,5 +91,6 @@ public abstract sealed class OAuthTokenRequestResult permits OAuthTokenRequestRe
 		 * @since 1.0.0
 		 */
 		public @NonNull Integer getStatus() { return this.status; }
+		@Nullable Duration retryAfter() { return this.retryAfter; }
 	}
 }

@@ -13,11 +13,21 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.revetsec.oauth.server;
+package com.revetsec.conformance.store;
+
+import com.revetsec.oauth.server.OAuthAuthorizationServerStore;
+import com.revetsec.oauth.server.OAuthStoreCommitReceipt;
+import com.revetsec.oauth.server.OAuthStoreCommitStatus;
+import com.revetsec.oauth.server.OAuthStoreEntry;
+import com.revetsec.oauth.server.OAuthStoreKey;
+import com.revetsec.oauth.server.OAuthStoreReadResult;
+import com.revetsec.oauth.server.OAuthStoreTransaction;
 
 import com.revetsec.StoreTemporalCondition;
 import com.revetsec.StoreTimeObservation;
 import com.revetsec.internal.StoreTimeAccess;
+import com.revetsec.internal.StoreTimeRules;
+import com.revetsec.internal.issuer.IssuerStoreTransactionAccess;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -37,45 +47,78 @@ import static org.junit.jupiter.api.Assertions.*;
 public abstract class OAuthStoreConformanceTests {
  private static final @NonNull Duration BUDGET=Duration.ofSeconds(5);
  protected static final @NonNull Instant NOW=Instant.parse("2026-10-04T00:00:00Z");
- private static final @NonNull String NS=nonce(1);
+ /** Encoded namespace identifier for provisioning the test backend. */
+ protected static final @NonNull String NAMESPACE=nonce(1);
  private static final @NonNull OAuthStoreKey ROOT=key(OAuthStoreKey.Kind.ISSUER_STATE,1);
  private static final @NonNull OAuthStoreKey SUBJECT=key(OAuthStoreKey.Kind.SUBJECT_STATE,2);
  private static final @NonNull OAuthStoreKey CODE=key(OAuthStoreKey.Kind.CODE,3);
 
  protected abstract @NonNull OAuthAuthorizationServerStore newStore();
- protected abstract @NonNull OAuthAuthorizationServerStore newStoreWithEntryLimit(int maximumEntries);
- protected abstract void setAuthorityHealthy(@NonNull OAuthAuthorizationServerStore store,boolean healthy);
+ protected abstract @NonNull OAuthAuthorizationServerStore newStoreWithEntryLimit(@NonNull Integer maximumEntries);
+ protected abstract void setAuthorityHealthy(@NonNull OAuthAuthorizationServerStore store, @NonNull Boolean healthy);
  protected abstract void advanceAuthorityTo(@NonNull OAuthAuthorizationServerStore store,@NonNull Instant instant);
  protected abstract void rotateClockGeneration(@NonNull OAuthAuthorizationServerStore store);
  protected abstract void rotateRecoveryGeneration(@NonNull OAuthAuthorizationServerStore store);
 
- @Test void changedUnrelatedConditionCancelsTheWholeMutationSet(){
+ @Test protected final void changedUnrelatedConditionCancelsTheWholeMutationSet(){
   OAuthAuthorizationServerStore store=initialized();
   StoreTimeObservation.Healthy time=healthy(store);
   OAuthStoreTransaction proposed=timed(time,List.of(present(ROOT,1),absent(CODE),absent(SUBJECT)),
-    List.of(put(entry(SUBJECT,4))));
+    List.of(put(entry(ROOT,2)),put(entry(SUBJECT,4))));
   assertEquals(OAuthStoreCommitStatus.COMMITTED,store.commit(timed(time,List.of(present(ROOT,1),absent(CODE)),
     List.of(put(entry(CODE,5)))),BUDGET).getStatus());
   assertEquals(OAuthStoreCommitStatus.CONFLICT,store.commit(proposed,BUDGET).getStatus());
   assertTrue(available(store,SUBJECT).getEntry().isEmpty());
+  assertEquals(nonce(1),available(store,ROOT).getEntry().orElseThrow().getVersion());
   assertEquals(nonce(5),available(store,CODE).getEntry().orElseThrow().getVersion());
  }
 
- @Test void conditionOnlyBarrierReturnsTimeWithoutRewritingData(){
+ @Test protected final void multiRecordTransactionCommitsEveryInsertionReplacementAndRemoval() {
+  OAuthAuthorizationServerStore store = initialized();
+  StoreTimeObservation.Healthy time = healthy(store);
+  OAuthStoreEntry subject = entry(SUBJECT,2);
+  OAuthStoreEntry code = entry(CODE,3);
+  OAuthStoreTransaction insert = timed(time, List.of(present(ROOT,1), absent(SUBJECT), absent(CODE)),
+    List.of(put(subject), put(code)));
+  OAuthStoreCommitReceipt committed = store.commit(insert, BUDGET);
+  assertEquals(OAuthStoreCommitStatus.COMMITTED, committed.getStatus());
+  StoreTimingAssertions.assertValidated(time, insert.getTemporalCondition().orElseThrow(), committed.getTiming().orElseThrow());
+  assertStoredEntry(store, subject);
+  assertStoredEntry(store, code);
+
+  OAuthStoreEntry replacement = entry(SUBJECT,4);
+  OAuthStoreTransaction replaceAndRemove = timed(healthy(store), List.of(present(ROOT,1), present(SUBJECT,2), present(CODE,3)),
+    List.of(put(replacement), IssuerStoreTransactionAccess.get().remove(CODE)));
+  assertEquals(OAuthStoreCommitStatus.COMMITTED, store.commit(replaceAndRemove, BUDGET).getStatus());
+  assertStoredEntry(store, replacement);
+  assertTrue(available(store, CODE).getEntry().isEmpty());
+ }
+
+ private static void assertStoredEntry(@NonNull OAuthAuthorizationServerStore store, @NonNull OAuthStoreEntry expected) {
+  OAuthStoreEntry stored = available(store, expected.getKey()).getEntry().orElseThrow();
+  assertEquals(expected.getKey(), stored.getKey());
+  assertEquals(expected.getVersion(), stored.getVersion());
+  assertEquals(expected.getRetainUntil(), stored.getRetainUntil());
+  assertEquals(expected.toSealedForm(), stored.toSealedForm());
+ }
+
+ @Test protected final void conditionOnlyBarrierReturnsTimeWithoutRewritingData(){
   OAuthAuthorizationServerStore store=initialized();
   OAuthStoreEntry before=available(store,ROOT).getEntry().orElseThrow();
-  OAuthStoreCommitReceipt receipt=store.commit(timed(healthy(store),List.of(present(ROOT,1)),List.of()),BUDGET);
+  StoreTimeObservation.Healthy time=healthy(store);
+  OAuthStoreTransaction barrier=timed(time,List.of(present(ROOT,1)),List.of());
+  OAuthStoreCommitReceipt receipt=store.commit(barrier,BUDGET);
   assertEquals(OAuthStoreCommitStatus.COMMITTED,receipt.getStatus());
-  assertTrue(receipt.getTiming().isPresent());
+  StoreTimingAssertions.assertValidated(time, barrier.getTemporalCondition().orElseThrow(), receipt.getTiming().orElseThrow());
   OAuthStoreEntry after=available(store,ROOT).getEntry().orElseThrow();
   assertEquals(before.getVersion(),after.getVersion());
   assertEquals(before.toSealedForm(),after.toSealedForm());
  }
 
- @Test void futureFloorAndNonpositiveBudgetRefuseWithoutEffect(){
+ @Test protected final void futureFloorAndNonpositiveBudgetRefuseWithoutEffect(){
   OAuthAuthorizationServerStore store=initialized();StoreTimeObservation.Healthy time=healthy(store);
   StoreTemporalCondition future=StoreTimeAccess.get().fromObservation(time,time.getObservedAt().plusSeconds(3600),null);
-  OAuthStoreTransaction tooEarly=OAuthStoreTransaction.fromConditions(OAuthStoreTransaction.Purpose.TIMED,
+  OAuthStoreTransaction tooEarly=IssuerStoreTransactionAccess.get().transaction(OAuthStoreTransaction.Purpose.TIMED,
     time.getAdmission(),future,List.of(present(ROOT,1),absent(CODE)),List.of(put(entry(CODE,6))));
   assertEquals(OAuthStoreCommitStatus.TIME_BEFORE_FLOOR,store.commit(tooEarly,BUDGET).getStatus());
   OAuthStoreTransaction valid=timed(time,List.of(present(ROOT,1),absent(CODE)),List.of(put(entry(CODE,6))));
@@ -84,18 +127,24 @@ public abstract class OAuthStoreConformanceTests {
   assertTrue(available(store,CODE).getEntry().isEmpty());
  }
 
- @Test void temporalBoundsAreInclusiveBelowAndExclusiveAboveAtNanosecondEdges(){
+ @Test protected final void temporalBoundsAreInclusiveBelowAndExclusiveAboveAtNanosecondEdges(){
   OAuthAuthorizationServerStore store=initialized();
   StoreTimeObservation.Healthy time=healthy(store);
   StoreTemporalCondition window=StoreTimeAccess.get().fromObservation(time,
     NOW.plusNanos(1),NOW.plusNanos(3));
-  OAuthStoreTransaction barrier=OAuthStoreTransaction.fromConditions(OAuthStoreTransaction.Purpose.TIMED,
+  OAuthStoreTransaction barrier=IssuerStoreTransactionAccess.get().transaction(OAuthStoreTransaction.Purpose.TIMED,
     time.getAdmission(),window,List.of(present(ROOT,1)),List.of());
   assertEquals(OAuthStoreCommitStatus.TIME_BEFORE_FLOOR,store.commit(barrier,BUDGET).getStatus());
   advanceAuthorityTo(store,NOW.plusNanos(1));
-  assertEquals(OAuthStoreCommitStatus.COMMITTED,store.commit(barrier,BUDGET).getStatus());
+  OAuthStoreCommitReceipt atFloor=store.commit(barrier,BUDGET);
+  assertEquals(OAuthStoreCommitStatus.COMMITTED,atFloor.getStatus());
+  StoreTimingAssertions.assertValidated(time, window, atFloor.getTiming().orElseThrow());
+  assertEquals(NOW.plusNanos(1),atFloor.getTiming().orElseThrow().getValidatedTime().getObservedAt());
   advanceAuthorityTo(store,NOW.plusNanos(2));
-  assertEquals(OAuthStoreCommitStatus.COMMITTED,store.commit(barrier,BUDGET).getStatus());
+  OAuthStoreCommitReceipt beforeEnd=store.commit(barrier,BUDGET);
+  assertEquals(OAuthStoreCommitStatus.COMMITTED,beforeEnd.getStatus());
+  StoreTimingAssertions.assertValidated(time, window, beforeEnd.getTiming().orElseThrow());
+  assertEquals(NOW.plusNanos(2),beforeEnd.getTiming().orElseThrow().getValidatedTime().getObservedAt());
   advanceAuthorityTo(store,NOW.plusNanos(3));
   assertEquals(OAuthStoreCommitStatus.TIME_EXPIRED,store.commit(barrier,BUDGET).getStatus());
   advanceAuthorityTo(store,NOW.plusNanos(4));
@@ -103,7 +152,7 @@ public abstract class OAuthStoreConformanceTests {
   assertEquals(nonce(1),available(store,ROOT).getEntry().orElseThrow().getVersion());
  }
 
- @Test void clockGenerationChangeFencesThePreparedTimedWrite(){
+ @Test protected final void clockGenerationChangeFencesThePreparedTimedWrite(){
   OAuthAuthorizationServerStore store=initialized();
   OAuthStoreTransaction stale=timed(healthy(store),List.of(present(ROOT,1),absent(CODE)),
     List.of(put(entry(CODE,9))));
@@ -114,33 +163,35 @@ public abstract class OAuthStoreConformanceTests {
     List.of(present(ROOT,1),absent(CODE)),List.of(put(entry(CODE,9)))),BUDGET).getStatus());
  }
 
- @Test void recoveryGenerationChangeFencesEvenTheClocklessPermanentMutation(){
+ @Test protected final void recoveryGenerationChangeFencesEvenTheClocklessPermanentMutation(){
   OAuthAuthorizationServerStore store=initialized();
   StoreTimeObservation.Healthy time=healthy(store);
-  OAuthStoreTransaction stale=OAuthStoreTransaction.fromConditions(OAuthStoreTransaction.Purpose.FENCE_ONLY,
+  OAuthStoreTransaction stale=IssuerStoreTransactionAccess.get().transaction(OAuthStoreTransaction.Purpose.FENCE_ONLY,
     time.getAdmission(),null,List.of(present(ROOT,1)),List.of(put(entry(ROOT,10))));
   rotateRecoveryGeneration(store);
   assertEquals(OAuthStoreCommitStatus.FENCED,store.commit(stale,BUDGET).getStatus());
   assertEquals(nonce(1),available(store,ROOT).getEntry().orElseThrow().getVersion());
  }
 
- @Test void capacityRefusalLeavesEveryPermanentAndAbsentFactIntact(){
-  OAuthAuthorizationServerStore store=newStoreWithEntryLimit(1);
+ @Test protected final void capacityRefusalLeavesEveryPermanentAndAbsentFactIntact(){
+  OAuthAuthorizationServerStore store=newStoreWithEntryLimit(2);
   StoreTimeObservation.Healthy time=healthy(store);
   assertEquals(OAuthStoreCommitStatus.COMMITTED,store.commit(timed(time,List.of(absent(ROOT)),
     List.of(put(entry(ROOT,1)))),BUDGET).getStatus());
   assertEquals(OAuthStoreCommitStatus.CAPACITY,store.commit(timed(healthy(store),
-    List.of(present(ROOT,1),absent(CODE)),List.of(put(entry(CODE,11)))),BUDGET).getStatus());
+    List.of(present(ROOT,1),absent(CODE),absent(SUBJECT)),
+    List.of(put(entry(CODE,11)),put(entry(SUBJECT,12)))),BUDGET).getStatus());
   assertEquals(nonce(1),available(store,ROOT).getEntry().orElseThrow().getVersion());
   assertTrue(available(store,CODE).getEntry().isEmpty());
+  assertTrue(available(store,SUBJECT).getEntry().isEmpty());
  }
 
- @Test void utcOutageBlocksTimedWriteButAllowsNarrowPermanentFence(){
+ @Test protected final void utcOutageBlocksTimedWriteButAllowsNarrowPermanentFence(){
   OAuthAuthorizationServerStore store=initialized();StoreTimeObservation.Healthy time=healthy(store);
   assertEquals(OAuthStoreCommitStatus.COMMITTED,store.commit(timed(time,List.of(present(ROOT,1),absent(SUBJECT)),
     List.of(put(entry(SUBJECT,2)))),BUDGET).getStatus());
   OAuthStoreTransaction timed=timed(time,List.of(present(ROOT,1),present(SUBJECT,2)),List.of(put(entry(SUBJECT,3))));
-  OAuthStoreTransaction fence=OAuthStoreTransaction.fromConditions(OAuthStoreTransaction.Purpose.FENCE_ONLY,
+  OAuthStoreTransaction fence=IssuerStoreTransactionAccess.get().transaction(OAuthStoreTransaction.Purpose.FENCE_ONLY,
     time.getAdmission(),null,List.of(present(ROOT,1),present(SUBJECT,2)),List.of(put(entry(SUBJECT,3))));
   setAuthorityHealthy(store,false);
   assertEquals(OAuthStoreCommitStatus.TIME_UNAVAILABLE,store.commit(timed,BUDGET).getStatus());
@@ -148,10 +199,11 @@ public abstract class OAuthStoreConformanceTests {
   OAuthStoreCommitReceipt receipt=store.commit(fence,BUDGET);
   assertEquals(OAuthStoreCommitStatus.COMMITTED,receipt.getStatus());
   assertTrue(receipt.getTiming().isEmpty());
+  assertTrue(StoreTimeRules.sameAdmission(fence.getExpectedAdmission(),receipt.getAdmission().orElseThrow()));
   assertEquals(nonce(3),available(store,SUBJECT).getEntry().orElseThrow().getVersion());
  }
 
- @Test void simultaneousExpectedVersionHasOneWinner()throws Exception{
+ @Test protected final void simultaneousExpectedVersionHasOneWinner()throws Exception{
   OAuthAuthorizationServerStore store=initialized();StoreTimeObservation.Healthy time=healthy(store);
   OAuthStoreTransaction one=timed(time,List.of(present(ROOT,1)),List.of(put(entry(ROOT,7))));
   OAuthStoreTransaction two=timed(time,List.of(present(ROOT,1)),List.of(put(entry(ROOT,8))));
@@ -185,15 +237,15 @@ public abstract class OAuthStoreConformanceTests {
    @NonNull List<OAuthStoreTransaction.@NonNull Condition> conditions,
    @NonNull List<OAuthStoreTransaction.@NonNull Mutation> mutations){
   StoreTemporalCondition condition=StoreTimeAccess.get().fromObservation(time,time.getObservedAt(),null);
-  return OAuthStoreTransaction.fromConditions(OAuthStoreTransaction.Purpose.TIMED,time.getAdmission(),condition,conditions,mutations);
+  return IssuerStoreTransactionAccess.get().transaction(OAuthStoreTransaction.Purpose.TIMED,time.getAdmission(),condition,conditions,mutations);
  }
- private static OAuthStoreTransaction.@NonNull Condition absent(@NonNull OAuthStoreKey key){return OAuthStoreTransaction.Condition.fromAbsent(key);}
- private static OAuthStoreTransaction.@NonNull Condition present(@NonNull OAuthStoreKey key,int version){return OAuthStoreTransaction.Condition.fromVersion(key,nonce(version));}
- private static OAuthStoreTransaction.@NonNull Mutation put(@NonNull OAuthStoreEntry entry){return OAuthStoreTransaction.Mutation.fromPut(entry);}
+ private static OAuthStoreTransaction.@NonNull Condition absent(@NonNull OAuthStoreKey key){return IssuerStoreTransactionAccess.get().condition(key,null);}
+ private static OAuthStoreTransaction.@NonNull Condition present(@NonNull OAuthStoreKey key,int version){return IssuerStoreTransactionAccess.get().condition(key,nonce(version));}
+ private static OAuthStoreTransaction.@NonNull Mutation put(@NonNull OAuthStoreEntry entry){return IssuerStoreTransactionAccess.get().put(entry);}
  private static @NonNull OAuthStoreEntry entry(@NonNull OAuthStoreKey key,int version){
   return OAuthStoreEntry.fromStoredForm(key,nonce(version),
-    key.getKind()==OAuthStoreKey.Kind.ISSUER_STATE||key.getKind()==OAuthStoreKey.Kind.SUBJECT_STATE?OAuthStoreFormat.PERMANENT:NOW.plusSeconds(3600),"opaque");
+    key.getKind()==OAuthStoreKey.Kind.ISSUER_STATE||key.getKind()==OAuthStoreKey.Kind.SUBJECT_STATE?Instant.ofEpochSecond(Instant.MAX.getEpochSecond()):NOW.plusSeconds(3600),"opaque-"+version);
  }
- private static @NonNull OAuthStoreKey key(OAuthStoreKey.@NonNull Kind kind,int id){return OAuthStoreFormat.key(NS,kind,nonce(id));}
+ private static @NonNull OAuthStoreKey key(OAuthStoreKey.@NonNull Kind kind,int id){return OAuthStoreKey.fromStoredForm("revetsec:as:1:"+NAMESPACE+":"+kind.name()+":"+nonce(id));}
  private static @NonNull String nonce(int value){byte[] bytes=new byte[32];Arrays.fill(bytes,(byte)value);return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);}
 }

@@ -28,7 +28,8 @@ plan section 10.2 statically, and fails closed on anything it cannot decide:
 - there are no <repositories>, so consumers are never pointed at another repository;
 - every <dependency> in <dependencies>, and in every <profile>'s <dependencies>
   (dependency POM profiles can activate during consumer resolution), has scope
-  provided or test. A missing scope means compile. A scope written as a property
+  provided or test. The store conformance kit additionally exposes the matching
+  core and the qualified JUnit Jupiter API. A missing scope means compile. A scope written as a property
   cannot be verified statically, so it fails.
 
 <dependencyManagement> and plugin dependencies never reach a consumer's class path,
@@ -39,6 +40,8 @@ import argparse
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
+
+from release_artifacts import STORE_KIT, kit_dependencies
 
 
 POM_NAMESPACE = "http://maven.apache.org/POM/4.0.0"
@@ -169,6 +172,8 @@ def verify_pom(path, expected_coordinates=None):
         if container is not None and len(container.findall("m:repository", NAMESPACES)) > 0:
             violations.append(f"{location}: declares a <repository>; consumers must resolve from Central only")
 
+    is_store_kit = (group_id, artifact_id) == ("com.revetsec", STORE_KIT)
+    compile_dependencies = {}
     dependencies = []
     for location, container in dependency_containers(project):
         if container is None:
@@ -179,10 +184,24 @@ def verify_pom(path, expected_coordinates=None):
             dependencies.append(DeclaredDependency(location, coordinates, scope))
             if "${" in scope:
                 violations.append(f"{location}: {coordinates} has scope {scope!r}, which cannot be verified statically")
+            elif is_store_kit and scope == "compile" and location == "dependencies":
+                key = ":".join(optional_text(dependency, field, "") for field in ("m:groupId", "m:artifactId"))
+                value = optional_text(dependency, "m:version", "")
+                if value == "${project.version}":
+                    value = version
+                if key in compile_dependencies or any(
+                    child.tag.rsplit("}", 1)[-1] not in ("groupId", "artifactId", "version", "scope")
+                    for child in dependency
+                ):
+                    violations.append(f"{location}: unexpected declaration for store kit dependency {key}")
+                compile_dependencies[key] = {"scope": scope, "version": value}
             elif scope not in ALLOWED_SCOPES:
                 violations.append(
                     f"{location}: {coordinates} has scope {scope!r}; only {' and '.join(ALLOWED_SCOPES)} are allowed"
                 )
+
+    if is_store_kit and compile_dependencies != kit_dependencies(version):
+        violations.append("store kit must expose exactly the matching core and the qualified JUnit Jupiter API")
 
     if violations:
         raise PomPolicyError(f"{path}:\n" + "\n".join(f"  - {violation}" for violation in violations))
@@ -212,7 +231,10 @@ def main(argv=None):
             print(f"  {dependency.scope:<8} {dependency.coordinates} ({dependency.location})")
     else:
         print("  (no dependencies declared)")
-    print("Consumers inherit zero compile, runtime and system dependencies.")
+    if verified.artifact_id == STORE_KIT:
+        print("Store kit compile dependencies verified.")
+    else:
+        print("Consumers inherit zero compile, runtime and system dependencies.")
     return 0
 
 

@@ -28,8 +28,12 @@ import re
 import shutil
 import sys
 import tempfile
-import zipfile
 import xml.etree.ElementTree as ET
+import zipfile
+
+from release_artifacts import ARTIFACTS, CANONICAL_REPOSITORIES, CORE, STORE_KIT, kit_classpath, kit_dependencies
+from release_plan import check_core_minimum
+from release_receipts import publish_receipt
 
 
 DIRECTORY = Path(__file__).resolve().parent
@@ -38,14 +42,8 @@ PACKAGED_SPEC = importlib.util.spec_from_file_location("verify_packaged_consumer
 PACKAGED = importlib.util.module_from_spec(PACKAGED_SPEC)
 PACKAGED_SPEC.loader.exec_module(PACKAGED)
 
-CANONICAL_REPOSITORY = "https://repo.maven.apache.org/maven2"
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-COMPONENTS = (
-	"revetsec",
-	"revetsec-soklet",
-	"revetsec-servlet-jakarta",
-	"revetsec-servlet-javax",
-)
+COMPONENTS = ARTIFACTS
 MAVEN_NAMESPACE = "http://maven.apache.org/POM/4.0.0"
 MAVEN_NS = {"m": MAVEN_NAMESPACE}
 
@@ -68,10 +66,29 @@ def literal_version(value, label):
 	return value
 
 
-def component_spec(component, version, soklet_version=None):
+def component_spec(component, version, soklet_version=None, core_version=None, minimum_core_version=None):
 	literal_version(version, "version")
-	core = f"com.revetsec:revetsec:{version}"
-	if component == "revetsec":
+	core_version = literal_version(core_version or version, "core-version")
+	minimum = literal_version(minimum_core_version or core_version, "minimum-core-version")
+	check_core_minimum(minimum, core_version, ConsumerPolicyError)
+	core = f"com.revetsec:revetsec:{core_version}"
+	if component in (CORE, STORE_KIT):
+		if version != core_version or version != minimum:
+			raise ConsumerPolicyError(f"core versions must equal the component version for {component}")
+	if component == STORE_KIT:
+		coordinates = f"com.revetsec:{STORE_KIT}:{version}"
+		return {
+			"coordinates": coordinates,
+			"dependencies": [coordinates],
+			"classpath": kit_classpath(version),
+			"classes": [
+				"com.revetsec.conformance.store.OAuthStoreConformanceTests",
+				"com.revetsec.conformance.store.PendingAuthorizationStoreConformanceTests",
+				"com.revetsec.conformance.store.TotpStoreConformanceTests",
+				"com.revetsec.conformance.store.WebAuthnStoreConformanceTests",
+			],
+		}
+	if component == CORE:
 		return {
 			"coordinates": core,
 			"dependencies": [core],
@@ -86,6 +103,7 @@ def component_spec(component, version, soklet_version=None):
 		coordinates = f"com.revetsec:revetsec-soklet:{version}"
 		return {
 			"coordinates": coordinates,
+			"minimumCoreVersion": minimum,
 			"dependencies": [coordinates, core, f"com.soklet:soklet:{soklet_version}"],
 			"classes": [
 				"com.revetsec.soklet.SokletOAuth",
@@ -97,6 +115,7 @@ def component_spec(component, version, soklet_version=None):
 		coordinates = f"com.revetsec:revetsec-servlet-jakarta:{version}"
 		return {
 			"coordinates": coordinates,
+			"minimumCoreVersion": minimum,
 			"dependencies": [coordinates, core, "jakarta.servlet:jakarta.servlet-api:6.1.0"],
 			"classes": [
 				"com.revetsec.servlet.jakarta.ServletOAuth",
@@ -108,6 +127,7 @@ def component_spec(component, version, soklet_version=None):
 		coordinates = f"com.revetsec:revetsec-servlet-javax:{version}"
 		return {
 			"coordinates": coordinates,
+			"minimumCoreVersion": minimum,
 			"dependencies": [coordinates, core, "javax.servlet:javax.servlet-api:4.0.1"],
 			"classes": [
 				"com.revetsec.servlet.javax.ServletOAuth",
@@ -154,24 +174,34 @@ def verify_component_pom(path, spec):
 		child.tag.rsplit("}", 1)[-1]: (child.text or "").strip()
 		for child in project.findall("m:properties/*", MAVEN_NS)
 	}
+	properties["project.version"] = pom_text(project, "m:version")
+	_, component, component_version = coordinates.split(":")
 	def resolve(value):
 		match = re.fullmatch(r"\$\{([^}]+)\}", value)
 		return properties.get(match.group(1), "") if match else value
 
 	functional_groups = {"com.revetsec", "com.soklet", "jakarta.servlet", "javax.servlet"}
+	if component == STORE_KIT:
+		functional_groups.add("org.junit.jupiter")
 	actual = {}
 	for dependency in project.findall("m:dependencies/m:dependency", MAVEN_NS):
 		group_id = pom_text(dependency, "m:groupId")
-		if group_id not in functional_groups:
+		scope = pom_text(dependency, "m:scope") or "compile"
+		if group_id not in functional_groups and not (component == STORE_KIT and scope in ("compile", "runtime")):
 			continue
 		artifact_id = pom_text(dependency, "m:artifactId")
-		actual[f"{group_id}:{artifact_id}"] = {
+		name = f"{group_id}:{artifact_id}"
+		if name in actual:
+			raise ConsumerPolicyError(f"duplicate component POM dependency: {name}")
+		actual[name] = {
 			"version": resolve(pom_text(dependency, "m:version")),
-			"scope": pom_text(dependency, "m:scope") or "compile",
+			"scope": scope,
 		}
-	expected = {}
+	expected = kit_dependencies(component_version) if component == STORE_KIT else {}
 	for dependency_coordinates in spec["dependencies"][1:]:
 		group_id, artifact_id, version = dependency_coordinates.split(":")
+		if (group_id, artifact_id) == ("com.revetsec", "revetsec"):
+			version = spec["minimumCoreVersion"]
 		expected[f"{group_id}:{artifact_id}"] = {"version": version, "scope": "provided"}
 	if actual != expected:
 		raise ConsumerPolicyError(
@@ -229,7 +259,7 @@ def dependency_xml(coordinates):
 	return "\n".join(items)
 
 
-def write_consumer_sources(root, spec):
+def write_consumer_sources(root, spec, repository_url):
 	source = root / "src" / "main" / "java" / "example" / "ReleasedConsumer.java"
 	source.parent.mkdir(parents=True)
 	source.write_text(java_source(spec["classes"]), encoding="utf-8")
@@ -282,12 +312,12 @@ tasks.register('writeClasspaths') {{
 	(root / "settings.xml").write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
 <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
   <mirrors><mirror><id>canonical-central-only</id><name>Canonical Central only</name>
-    <url>{CANONICAL_REPOSITORY}</url><mirrorOf>*</mirrorOf></mirror></mirrors>
+    <url>{repository_url}</url><mirrorOf>*</mirrorOf></mirror></mirrors>
 </settings>
 """, encoding="utf-8")
 
 
-def validate_central_receipt(path, spec, component_paths):
+def read_central_receipt(path, spec):
 	try:
 		data = path.read_bytes()
 		receipt = json.loads(data.decode("utf-8"))
@@ -307,7 +337,7 @@ def validate_central_receipt(path, spec, component_paths):
 		raise ConsumerPolicyError("Central receipt has an invalid verification timestamp") from exception
 	if verified_at.tzinfo is None:
 		raise ConsumerPolicyError("Central receipt verification timestamp lacks a timezone")
-	if receipt["coordinates"] != spec["coordinates"] or receipt["repository"] != CANONICAL_REPOSITORY:
+	if receipt["coordinates"] != spec["coordinates"] or receipt["repository"] not in CANONICAL_REPOSITORIES:
 		raise ConsumerPolicyError("Central receipt does not identify the selected canonical release")
 	if receipt["signaturesVerified"] is not True or receipt["exactBundleContent"] is not True:
 		raise ConsumerPolicyError("Central receipt does not verify exact signed content")
@@ -325,7 +355,7 @@ def validate_central_receipt(path, spec, component_paths):
 	if not isinstance(receipt["files"], dict):
 		raise ConsumerPolicyError("Central receipt files must be an object")
 	group_id, artifact_id, version = spec["coordinates"].split(":")
-	base = f"{CANONICAL_REPOSITORY}/{group_id.replace('.', '/')}/{artifact_id}/{version}"
+	base = f"{receipt['repository']}/{group_id.replace('.', '/')}/{artifact_id}/{version}"
 	prefix = f"{artifact_id}-{version}"
 	payload_names = {
 		f"{prefix}.pom", f"{prefix}.jar", f"{prefix}-sources.jar",
@@ -342,12 +372,16 @@ def validate_central_receipt(path, spec, component_paths):
 			or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
 		):
 			raise ConsumerPolicyError(f"Central receipt entry is invalid for {name}")
+	return receipt, hashlib.sha256(data).hexdigest()
+
+
+def verify_resolved_bytes(receipt, component_paths):
+	_, artifact_id, version = receipt["coordinates"].split(":")
 	for extension in ("jar", "pom"):
 		name = f"{artifact_id}-{version}.{extension}"
 		entry = receipt["files"].get(name)
 		if not component_paths[extension].is_file() or sha256(component_paths[extension]) != entry["sha256"]:
 			raise ConsumerPolicyError(f"resolved {name} differs from the signed Central receipt")
-	return hashlib.sha256(data).hexdigest()
 
 
 def run_java(java, classes, jars, expected_classes, java_home, description):
@@ -362,7 +396,11 @@ def run_java(java, classes, jars, expected_classes, java_home, description):
 
 
 def verify_consumers(arguments):
-	spec = component_spec(arguments.component, arguments.version, arguments.soklet_version)
+	spec = component_spec(
+		arguments.component, arguments.version, arguments.soklet_version,
+		arguments.core_version, arguments.minimum_core_version,
+	)
+	central_receipt, central_receipt_sha256 = read_central_receipt(arguments.central_receipt, spec)
 	java_home = arguments.java_home.resolve()
 	java = java_home / "bin" / "java"
 	if not java.is_file():
@@ -383,23 +421,30 @@ def verify_consumers(arguments):
 	try:
 		consumer = work / "consumer"
 		consumer.mkdir()
-		write_consumer_sources(consumer, spec)
+		write_consumer_sources(consumer, spec, central_receipt["repository"])
 		repository = work / "maven-repository"
 		repository.mkdir()
+		maven = [
+			arguments.maven, "-B", "-ntp", "-nsu", "--strict-checksums",
+			"-s", str(consumer / "settings.xml"), f"-Dmaven.repo.local={repository}",
+			"-f", str(consumer / "pom.xml"),
+		]
 		PACKAGED.run(
-			[
-				arguments.maven, "-B", "-ntp", "-nsu", "--strict-checksums",
-				"-s", str(consumer / "settings.xml"), f"-Dmaven.repo.local={repository}",
-				"-f", str(consumer / "pom.xml"), "clean", "compile",
-			],
-			env=PACKAGED.java_environment(java_home), description="Maven Central consumer build",
+			[*maven, "org.apache.maven.plugins:maven-dependency-plugin:3.11.0:resolve"],
+			env=PACKAGED.java_environment(java_home), description="Resolve Central consumer dependencies",
 		)
-		paths = {coordinates: artifact_paths(repository, coordinates) for coordinates in spec["dependencies"]}
+		paths = {coordinates: artifact_paths(repository, coordinates)
+		         for coordinates in spec.get("classpath", spec["dependencies"])}
 		for coordinates, artifact in paths.items():
 			for kind, path in artifact.items():
 				if not path.is_file():
 					raise ConsumerPolicyError(f"Maven did not resolve {kind} for {coordinates}: {path}")
+		verify_resolved_bytes(central_receipt, paths[spec["coordinates"]])
 		component_dependencies = verify_component_pom(paths[spec["coordinates"]]["pom"], spec)
+		PACKAGED.run(
+			[*maven, "clean", "compile"],
+			env=PACKAGED.java_environment(java_home), description="Maven Central consumer build",
+		)
 		expected_jars = {coordinates: artifact["jar"] for coordinates, artifact in paths.items()}
 		maven_coordinates = require_exact_classpath(
 			consumer / "target" / "runtime-classpath.txt", expected_jars, "Maven runtime",
@@ -438,10 +483,6 @@ def verify_consumers(arguments):
 			spec["classes"], java_home, "Gradle Central consumer",
 		)
 
-		component_paths = paths[spec["coordinates"]]
-		central_receipt_sha256 = validate_central_receipt(
-			arguments.central_receipt, spec, component_paths
-		)
 		artifacts = {
 			coordinates: {
 				"jarSha256": sha256(artifact["jar"]),
@@ -453,7 +494,7 @@ def verify_consumers(arguments):
 			"schema": "revetsec.central-consumer-verification.v1",
 			"verifiedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
 			"coordinates": spec["coordinates"],
-			"repository": CANONICAL_REPOSITORY,
+			"repository": central_receipt["repository"],
 			"javaHome": str(java_home),
 			"centralReceipt": {
 				"path": str(arguments.central_receipt),
@@ -475,17 +516,15 @@ def verify_consumers(arguments):
 
 
 def write_receipt(path, result):
-	if path.exists() or path.is_symlink():
-		raise ConsumerPolicyError(f"receipt path already exists: {path}")
-	if not path.parent.is_dir():
-		raise ConsumerPolicyError(f"receipt parent directory does not exist: {path.parent}")
-	path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+	publish_receipt(path, result, ConsumerPolicyError)
 
 
 def main(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--component", choices=COMPONENTS, required=True)
 	parser.add_argument("--version", required=True)
+	parser.add_argument("--core-version", help="core release on the consumer runtime classpath (defaults to --version)")
+	parser.add_argument("--minimum-core-version", help="provided core dependency in the adapter POM (defaults to --core-version)")
 	parser.add_argument("--soklet-version", help="qualified Soklet release; required for revetsec-soklet")
 	parser.add_argument("--central-receipt", type=Path, required=True)
 	parser.add_argument("--java-home", type=Path, default=os.environ.get("JAVA_HOME"))

@@ -98,6 +98,8 @@ public final class ScimResourceType {
         definitionCount = definitions;
     }
 
+    @NonNull String discoveryId() { return id == null ? name : id; }
+
     int definitionCount() { return definitionCount; }
     boolean hasStandardGroupSchema() { return standardGroupSchema; }
     boolean hasStandardUserSchema() { return standardUserSchema; }
@@ -155,7 +157,7 @@ public final class ScimResourceType {
     public @NonNull String getName() { return name; }
 
     /**
-     * Returns the optional trusted discovery identifier.
+     * Returns the configured discovery identifier. When absent, individual discovery uses the type name.
      * @return the optional trusted discovery identifier
      * @since 1.0.0
      */

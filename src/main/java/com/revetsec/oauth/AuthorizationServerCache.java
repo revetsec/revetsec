@@ -17,6 +17,8 @@
 package com.revetsec.oauth;
 
 import com.revetsec.OutboundUriPolicy;
+import com.revetsec.internal.oauth.DiscoveryAdmission;
+import com.revetsec.internal.oauth.DiscoveryBackoff;
 import com.revetsec.internal.ObserverDispatch;
 import com.revetsec.internal.encoding.EncodingException;
 import com.revetsec.internal.encoding.StrictUtf8;
@@ -28,6 +30,7 @@ import com.revetsec.internal.http.HttpExchangeRequest;
 import com.revetsec.internal.http.RawResponse;
 import com.revetsec.internal.http.ResponseProfile;
 import com.revetsec.internal.http.RetryAfter;
+import com.revetsec.internal.oauth.OAuthClock;
 import com.revetsec.internal.http.UriChecks;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -47,12 +50,14 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 
 import static java.util.Objects.requireNonNull;
 
 /** Lazy discovery with one in-flight candidate sequence, a failure backoff and a two-flight cooldown ceiling. */
 @ThreadSafe
 final class AuthorizationServerCache {
+	private final ReentrantLock observations = new ReentrantLock();
 	private final ReentrantLock lock = new ReentrantLock();
 	private final ArrayDeque<Long> attemptTimes = new ArrayDeque<>();
 	private final URI issuer;
@@ -61,6 +66,7 @@ final class AuthorizationServerCache {
 	private final boolean allowLoopback;
 	private final Duration requestTimeout;
 	private final Clock clock;
+	private final LongSupplier nanoTime;
 	private final OAuthObserver observer;
 	private final Duration minimumTtl;
 	private final Duration defaultTtl;
@@ -77,6 +83,15 @@ final class AuthorizationServerCache {
 	AuthorizationServerCache(@NonNull URI issuer, @NonNull HttpExchange exchange, @NonNull OutboundUriPolicy outboundPolicy,
 			boolean allowLoopback, @NonNull Duration requestTimeout, @NonNull Clock clock, @NonNull OAuthObserver observer,
 			@NonNull Duration minimumTtl, @NonNull Duration defaultTtl, @NonNull Duration maximumTtl, @NonNull Duration cooldown) {
+		this(issuer, exchange, outboundPolicy, allowLoopback, requestTimeout, clock, observer,
+				minimumTtl, defaultTtl, maximumTtl, cooldown, System::nanoTime);
+	}
+
+	AuthorizationServerCache(@NonNull URI issuer, @NonNull HttpExchange exchange, @NonNull OutboundUriPolicy outboundPolicy,
+			boolean allowLoopback, @NonNull Duration requestTimeout, @NonNull Clock clock, @NonNull OAuthObserver observer,
+			@NonNull Duration minimumTtl, @NonNull Duration defaultTtl, @NonNull Duration maximumTtl, @NonNull Duration cooldown,
+			@NonNull LongSupplier nanoTime) {
+		this.nanoTime = nanoTime;
 		this.issuer = issuer;
 		this.exchange = exchange;
 		this.outboundPolicy = outboundPolicy;
@@ -94,16 +109,15 @@ final class AuthorizationServerCache {
 		requireActive(deadline);
 		Flight mine = null;
 		Flight waitFor = null;
-		long nowNanos = System.nanoTime();
-		this.lock.lock();
-		try {
+		try (DiscoveryAdmission admission = DiscoveryAdmission.enter(this.observations, this.lock, this.clock, deadline)) {
 			requireActive(deadline);
-			Instant now = this.clock.instant();
-			requireActive(deadline);
+			Instant now = admission.now();
+			long nowNanos = this.nanoTime.getAsLong();
 			boolean rollback = this.lastClock != null && now.isBefore(this.lastClock);
 			this.lastClock = now;
 			if (this.snapshot != null) {
-				if (!rollback && !now.isBefore(this.snapshot.fetchedAt) && now.isBefore(this.snapshot.expiresAt))
+				if (!rollback && !now.isBefore(this.snapshot.fetchedAt) && now.isBefore(this.snapshot.expiresAt)
+						&& nowNanos - this.snapshot.expiresNanos < 0)
 					return this.snapshot.metadata;
 				this.snapshot = null;
 			}
@@ -116,7 +130,7 @@ final class AuthorizationServerCache {
 				waitFor = this.flight;
 			} else {
 				if (this.lastFailure != null && nowNanos - this.lastFailureNanos < this.failureBackoffNanos)
-					throw OAuthHttpErrors.copyForCaller(this.lastFailure);
+					throw OAuthHttpErrors.copyForCaller(this.lastFailure, nowNanos - this.lastFailureNanos);
 				while (!this.attemptTimes.isEmpty()
 						&& nowNanos - this.attemptTimes.peekFirst() >= this.cooldown.toNanos())
 					this.attemptTimes.removeFirst();
@@ -127,8 +141,6 @@ final class AuthorizationServerCache {
 				mine = new Flight(nowNanos, leaderBudget + this.requestTimeout.toNanos());
 				this.flight = mine;
 			}
-		} finally {
-			this.lock.unlock();
 		}
 		if (waitFor != null)
 			return await(waitFor.future, deadline);
@@ -163,10 +175,9 @@ final class AuthorizationServerCache {
 				if (this.flight == leader) {
 					if (!callerLocal) {
 						this.lastFailure = OAuthHttpErrors.copyForCaller(failure);
-						this.lastFailureNanos = System.nanoTime();
+						this.lastFailureNanos = this.nanoTime.getAsLong();
 						this.consecutiveFailures = Math.min(5, this.consecutiveFailures + 1);
-						this.failureBackoffNanos = Math.min(this.cooldown.toNanos() << (this.consecutiveFailures - 1),
-								Math.min(this.cooldown.toNanos() * 10, Duration.ofMinutes(10).toNanos()));
+						this.failureBackoffNanos = DiscoveryBackoff.delayNanos(this.cooldown, this.consecutiveFailures, failure);
 					}
 					this.flight = null;
 				}
@@ -186,7 +197,7 @@ final class AuthorizationServerCache {
 					this.flight = null;
 					if (!callerLocal) {
 						this.lastFailure = OAuthHttpErrors.copyForCaller(safe);
-						this.lastFailureNanos = System.nanoTime();
+						this.lastFailureNanos = this.nanoTime.getAsLong();
 						this.failureBackoffNanos = this.cooldown.toNanos();
 					}
 				}
@@ -234,26 +245,27 @@ final class AuthorizationServerCache {
 			}
 			URI safe = reduced(candidate);
 			ObserverDispatch.dispatch(this.observer, observer -> observer.willRequestEndpoint(OAuthEndpoint.METADATA, safe));
-			long started = System.nanoTime();
+			long started = this.nanoTime.getAsLong();
 			RawResponse response;
 			try {
 				response = this.exchange.execute(new HttpExchangeRequest(candidate, ResponseProfile.METADATA,
 						null, Map.of(), 256 * 1_024, 16 * 1_024, this.requestTimeout), deadline);
 			} catch (HttpExchangeException failure) {
 				OAuthException mapped = OAuthHttpErrors.fromExchange(failure);
-				Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+				Duration elapsed = Duration.ofNanos(this.nanoTime.getAsLong() - started);
 				ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(
 						OAuthEndpoint.METADATA, safe, mapped, elapsed));
 				throw mapped;
 			}
-			Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+			long receivedNanos = this.nanoTime.getAsLong();
+			Duration elapsed = Duration.ofNanos(receivedNanos - started);
 			ObserverDispatch.dispatch(this.observer, observer -> observer.didRequestEndpoint(
 					OAuthEndpoint.METADATA, safe, response.status(), elapsed));
 			if (response.status() == 404 || response.status() == 405 || response.status() == 410)
 				continue;
 			if (response.status() != 200)
 				throw OAuthErrorResponseException.fromMetadataResponse(response.status(),
-						RetryAfter.parse(response.headers(), this.clock.instant()));
+						RetryAfter.parseWithClock(response.headers(), () -> OAuthClock.read(this.clock)));
 			byte[] bytes = response.body();
 			try {
 				AuthorizationServerMetadataParseResult parsed = AuthorizationServerMetadata.fromJsonResult(this.issuer.toString(),
@@ -268,10 +280,10 @@ final class AuthorizationServerCache {
 				for (URI endpoint : allEndpoints(metadata))
 					if (!UriChecks.isPermitted(endpoint, this.outboundPolicy, this.allowLoopback))
 						throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID);
-				Instant now = this.clock.instant();
+				Instant now = OAuthClock.read(this.clock);
 				Duration lifetime = CacheLifetime.timeToLive(response.headers(), now, this.minimumTtl,
 						this.defaultTtl, this.maximumTtl);
-				return new MetadataSnapshot(metadata, now, now.plus(lifetime));
+				return new MetadataSnapshot(metadata, now, now.plus(lifetime), receivedNanos + lifetime.toNanos());
 			} catch (EncodingException invalid) {
 				throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 			} finally {
@@ -295,7 +307,9 @@ final class AuthorizationServerCache {
 
 	static @NonNull List<@NonNull URI> allEndpoints(@NonNull AuthorizationServerMetadata metadata) {
 		List<URI> endpoints = new ArrayList<>();
-		endpoints.add(metadata.getAuthorizationEndpoint());
+		metadata.getBrowserAuthorizationEndpoint().ifPresent(endpoints::add);
+		metadata.getPushedAuthorizationRequestEndpoint().ifPresent(endpoints::add);
+		metadata.getDeviceAuthorizationEndpoint().ifPresent(endpoints::add);
 		endpoints.add(metadata.getTokenEndpoint());
 		metadata.getRevocationEndpoint().ifPresent(endpoints::add);
 		metadata.getJwksUri().ifPresent(endpoints::add);
@@ -315,7 +329,7 @@ final class AuthorizationServerCache {
 	}
 
 	private record MetadataSnapshot(@NonNull AuthorizationServerMetadata metadata, @NonNull Instant fetchedAt,
-			@NonNull Instant expiresAt) { }
+			@NonNull Instant expiresAt, long expiresNanos) { }
 	private static final class Flight {
 		private final CompletableFuture<AuthorizationServerMetadata> future = new CompletableFuture<>();
 		private final long startedNanos;

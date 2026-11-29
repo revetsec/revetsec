@@ -20,6 +20,7 @@ import com.revetsec.BrowserRequestOriginPolicy;
 import com.revetsec.BrowserRequestOriginResult;
 import com.revetsec.RevetsecException;
 import com.revetsec.oauth.AuthorizationRedirect;
+import com.revetsec.oauth.AuthorizationStartResult;
 import com.revetsec.oauth.AuthorizationResponse;
 import com.revetsec.oauth.AuthorizationRequestOptions;
 import com.revetsec.oauth.PendingAuthorizationSource;
@@ -56,13 +57,14 @@ import static java.util.Objects.requireNonNull;
 @ThreadSafe
 public final class OidcApplication {
     static final @NonNull String SESSION_COOKIE = "__Host-revetsec-session";
-    static final @NonNull String PENDING_COOKIE = "__Host-revetsec-pending";
     private static final @NonNull Duration SESSION_AGE = Duration.ofMinutes(30);
     private final @NonNull OidcClient client;
     private final @NonNull URI origin;
     private final @NonNull URI callback;
     private final @NonNull BrowserRequestOriginPolicy browserOriginPolicy;
-    private final @NonNull String issuerOrigin;
+    private final @NonNull Set<@NonNull URI> authorizationOrigins;
+    private final @NonNull String formActionSources;
+    private final @NonNull BrowserRequestOriginPolicy providerOriginPolicy;
     private final @NonNull Clock clock;
     private final @NonNull PendingStore pending;
     private final @NonNull SecureRandom random = new SecureRandom();
@@ -72,14 +74,23 @@ public final class OidcApplication {
     private final int maximumSessions;
     private final AuthorizationRequestOptions.@NonNull ResponseMode responseMode;
 
-    OidcApplication(@NonNull OidcClient client, @NonNull URI origin, @NonNull URI issuer, @NonNull Clock clock,
+    OidcApplication(@NonNull OidcClient client, @NonNull URI origin, @NonNull Set<@NonNull URI> authorizationOrigins,
+                    @NonNull URI formPostOrigin, @NonNull Clock clock,
                     int maximumSessions, @NonNull PendingStore pending,
                     AuthorizationRequestOptions.@NonNull ResponseMode responseMode) {
         this.client = requireNonNull(client);
         this.origin = checkedOrigin(origin);
         this.browserOriginPolicy = BrowserRequestOriginPolicy.withAllowedOrigins(Set.of(this.origin)).build();
         this.callback = origin.resolve("/callback");
-        this.issuerOrigin = requireNonNull(issuer).getScheme() + "://" + issuer.getRawAuthority();
+        this.providerOriginPolicy = BrowserRequestOriginPolicy.withAllowedOrigins(Set.of(formPostOrigin)).build();
+        this.authorizationOrigins = Set.copyOf(authorizationOrigins);
+        if (this.authorizationOrigins.isEmpty()) throw new IllegalArgumentException("An authorization origin is required");
+        for (URI destination : this.authorizationOrigins) {
+            if (!"https".equals(destination.getScheme()) || !BrowserRequestOriginPolicy.originForEndpoint(destination)
+                    .toASCIIString().equals(destination.toASCIIString()))
+                throw new IllegalArgumentException("Authorization origins must be canonical HTTPS origins");
+        }
+        this.formActionSources = String.join(" ", this.authorizationOrigins.stream().map(URI::toASCIIString).sorted().toList());
         this.clock = requireNonNull(clock);
         if (maximumSessions < 1 || maximumSessions > 1024) throw new IllegalArgumentException("Invalid session limit");
         this.maximumSessions = maximumSessions;
@@ -150,9 +161,9 @@ public final class OidcApplication {
         Map<String, List<String>> htmlHeaders = new HashMap<>(headers("text/html; charset=UTF-8"));
         // Same-origin Fetch Metadata remains sufficient when this no-referrer page sends Origin:null.
         htmlHeaders.put("Referrer-Policy", List.of("no-referrer"));
-        // Some browsers apply form-action to redirect destinations. Only the configured provider origin is added.
+        // Browsers can enforce form-action throughout the authorization redirect chain.
         htmlHeaders.put("Content-Security-Policy", List.of("default-src 'none'; form-action 'self' "
-                + this.issuerOrigin + "; frame-ancestors 'none'; base-uri 'none'"));
+                + this.formActionSources + "; frame-ancestors 'none'; base-uri 'none'"));
         return Response.withStatusCode(200).headers(htmlHeaders).body(html).build();
     }
 
@@ -199,14 +210,34 @@ public final class OidcApplication {
             session.pendingUntil = this.clock.instant().plus(Duration.ofMinutes(5));
         }
         try {
-            AuthorizationRedirect redirect = this.client.beginAuthentication(OidcAuthenticationOptions.builder()
+            AuthorizationStartResult start = this.client.beginAuthenticationResult(OidcAuthenticationOptions.builder()
                     .responseMode(this.responseMode).build());
-            if (redirect.getPendingAuthorization().saveToResult(this.pending, binding)
-                    != com.revetsec.oauth.PendingAuthorizationSaveResult.SAVED) {
+            if (!(start instanceof AuthorizationStartResult.Prepared prepared)) {
                 clearPending(session, binding);
-                return failure(503, "Please try again later");
+                return failure(503, "Sign in is unavailable");
             }
-            return SokletOAuth.redirect(redirect.getAuthorizationUri(), Set.of(cookie(PENDING_COOKIE,
+            AuthorizationRedirect redirect = prepared.getRedirect();
+            if (!this.authorizationOrigins.contains(BrowserRequestOriginPolicy.originForEndpoint(redirect.getAuthorizationUri()))) {
+                clearPending(session, binding);
+                return failure(503, "Check the configured authorization origins");
+            }
+            String flowCookieName = redirect.getPerFlowCookieName();
+            synchronized (this.sessions) {
+                cleanup();
+                if (this.sessions.get(session.id) != session || session.binding != binding)
+                    return failure(400, "Sign in expired");
+                if (redirect.getPendingAuthorization().saveToResult(this.pending, binding)
+                        != com.revetsec.oauth.PendingAuthorizationSaveResult.SAVED) {
+                    clearPending(session, binding);
+                    return failure(503, "Please try again later");
+                }
+                if (redirect.getRemainingPushedRequestUriLifetime().filter(Duration::isZero).isPresent()) {
+                    clearPending(session, binding);
+                    return failure(503, "Sign in expired. Please start again.");
+                }
+                session.flowCookieName = flowCookieName;
+            }
+            return SokletOAuth.redirect(redirect.getAuthorizationUri(), Set.of(cookie(flowCookieName,
                     binding.toSecretString(), Duration.ofMinutes(5))));
         } catch (RevetsecException exception) {
             clearPending(session, binding);
@@ -234,33 +265,44 @@ public final class OidcApplication {
     public @NonNull Response formCallback(@NonNull Request request) { return complete(request); }
 
     private @NonNull Response complete(@NonNull Request request) {
-        List<ResponseCookie> deletion = List.of(cookie(PENDING_COOKIE, "", Duration.ZERO));
         Session session = sessionFor(request);
-        String bindingCandidate = cookieValue(request, PENDING_COOKIE);
-        if (!hostAllowed(request) || session == null || bindingCandidate == null
-                || !headerAbsentOr(request, "Origin", this.issuerOrigin))
-            return failure(400, "Sign in failed", deletion);
+        // Either delivery mode may carry Origin. Apply the exact form-post origin rule whenever it does.
+        List<String> origins = values(request, "Origin");
+        if (!hostAllowed(request) || session == null
+                || (!origins.isEmpty() && !(this.providerOriginPolicy.checkResult("POST", List.of(), origins)
+                        instanceof BrowserRequestOriginResult.Allowed)))
+            return failure(400, "Sign in failed");
+        var parsed = SokletOAuth.authorizationResponseResultFor(request);
+        if (!(parsed instanceof com.revetsec.soklet.SokletOAuthCallbackResult.Succeeded read))
+            return failure(400, "Sign in failed");
+        AuthorizationResponse response = read.getResponse();
+        String flowCookieName = response.getPerFlowCookieName().orElse(null);
+        if (flowCookieName == null) return failure(400, "Sign in failed");
+        String bindingCandidate = cookieValue(request, flowCookieName);
+        if (bindingCandidate == null) return failure(400, "Sign in failed");
         BrowserBinding binding;
         synchronized (this.sessions) {
-            if (this.sessions.get(session.id) != session || session.binding == null
-                    || !same(session.binding.toSecretString(), bindingCandidate))
-                return failure(400, "Sign in failed", deletion);
+            if (this.sessions.get(session.id) != session || session.completingLogin || session.binding == null
+                    || !same(session.binding.toSecretString(), bindingCandidate)
+                    || !flowCookieName.equals(session.flowCookieName))
+                return failure(400, "Sign in failed");
             binding = session.binding;
-            session.binding = null; // Reserve before network I/O; competing callbacks cannot start a token POST.
+            session.completingLogin = true;
             session.pendingUntil = null;
         }
+        ResponseCookie clearBinding = cookie(flowCookieName, "", Duration.ZERO);
+        List<ResponseCookie> deletion = List.of(clearBinding);
         try {
-            var parsed = SokletOAuth.authorizationResponseResultFor(request);
-            if (!(parsed instanceof com.revetsec.soklet.SokletOAuthCallbackResult.Succeeded read))
-                return failure(400, "Sign in failed", deletion);
-            AuthorizationResponse response = read.getResponse();
             OidcAuthenticationResult result = this.client.completeAuthenticationResult(response,
                     PendingAuthorizationSource.fromStore(this.pending, binding), this.callback);
+            if (result instanceof OidcAuthenticationResult.Failed)
+                return failure(503, "Please try again later", deletion);
             if (!(result instanceof OidcAuthenticationResult.Succeeded success))
                 return failure(400, "Sign in failed", deletion);
             String identity = pseudonym(success.getAuthentication().getIssuer(), success.getAuthentication().getSubject());
             Session authenticated;
             synchronized (this.sessions) {
+                cleanup();
                 if (this.sessions.get(session.id) != session) return failure(400, "Sign in failed", deletion);
                 this.sessions.remove(session.id);
                 this.sessionBytes -= session.chargedBytes;
@@ -268,13 +310,13 @@ public final class OidcApplication {
             }
             if (authenticated == null) return failure(503, "Please try again later", deletion);
             return SokletOAuth.redirect(this.origin.resolve("/"), Set.of(
-                    cookie(SESSION_COOKIE, authenticated.id, SESSION_AGE), cookie(PENDING_COOKIE, "", Duration.ZERO)));
+                    cookie(SESSION_COOKIE, authenticated.id, SESSION_AGE), clearBinding));
         } catch (RevetsecException exception) {
             return failure(503, "Please try again later", deletion);
         } catch (IllegalArgumentException exception) {
             return failure(400, "Sign in failed", deletion);
         } finally {
-            this.pending.discardBinding(binding.toSecretString());
+            clearPending(session, binding);
         }
     }
 
@@ -287,12 +329,14 @@ public final class OidcApplication {
     public @NonNull Response logout(@NonNull Request request) {
         Session session = sessionFor(request);
         if (!mutationAllowed(request, session)) return failure(403, "Invalid request");
+        Set<ResponseCookie> deletions = new HashSet<>();
+        deletions.add(cookie(SESSION_COOKIE, "", Duration.ZERO));
         synchronized (this.sessions) {
             if (this.sessions.remove(session.id, session)) this.sessionBytes -= session.chargedBytes;
             if (session.binding != null) this.pending.discardBinding(session.binding.toSecretString());
+            if (session.flowCookieName != null) deletions.add(cookie(session.flowCookieName, "", Duration.ZERO));
         }
-        return SokletOAuth.redirect(this.origin.resolve("/"), Set.of(cookie(SESSION_COOKIE, "", Duration.ZERO),
-                cookie(PENDING_COOKIE, "", Duration.ZERO)));
+        return SokletOAuth.redirect(this.origin.resolve("/"), deletions);
     }
 
     private boolean mutationAllowed(@NonNull Request request, @Nullable Session session) {
@@ -325,7 +369,12 @@ public final class OidcApplication {
 
     private void clearPending(@NonNull Session session, @NonNull BrowserBinding binding) {
         synchronized (this.sessions) {
-            if (binding == session.binding) { session.binding = null; session.pendingUntil = null; }
+            if (binding == session.binding) {
+                session.binding = null;
+                session.flowCookieName = null;
+                session.pendingUntil = null;
+                session.completingLogin = false;
+            }
         }
         this.pending.discardBinding(binding.toSecretString());
     }
@@ -342,7 +391,7 @@ public final class OidcApplication {
                     iterator.remove();
                 } else if (session.pendingUntil != null && !now.isBefore(session.pendingUntil)) {
                     if (session.binding != null) this.pending.discardBinding(session.binding.toSecretString());
-                    session.binding = null; session.pendingUntil = null;
+                    session.binding = null; session.flowCookieName = null; session.pendingUntil = null;
                 }
             }
         }
@@ -367,11 +416,6 @@ public final class OidcApplication {
 
     private static boolean singleHeader(@NonNull Request request, @NonNull String name, @NonNull String expected) {
         return values(request, name).equals(List.of(expected));
-    }
-
-    private static boolean headerAbsentOr(@NonNull Request request, @NonNull String name, @NonNull String expected) {
-        List<String> values = values(request, name);
-        return values.isEmpty() || values.equals(List.of(expected));
     }
 
     private static @Nullable String cookieValue(@NonNull Request request, @NonNull String name) {
@@ -440,6 +484,8 @@ public final class OidcApplication {
         final @Nullable String identity;
         final long chargedBytes;
         @Nullable BrowserBinding binding;
+        @Nullable String flowCookieName;
+        boolean completingLogin;
         @Nullable Instant pendingUntil;
         Session(@NonNull String id, @NonNull String csrf, @NonNull Instant createdAt, @Nullable String identity, long chargedBytes) {
             this.id = id; this.csrf = csrf; this.createdAt = createdAt; this.identity = identity;

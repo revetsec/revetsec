@@ -21,9 +21,11 @@ import com.revetsec.internal.ObserverDispatch;
 import com.revetsec.internal.encoding.StrictUtf8;
 import com.revetsec.internal.encoding.EncodingException;
 import com.revetsec.internal.http.Deadline;
+import com.revetsec.internal.jose.JwsVerifier;
 import com.revetsec.internal.jose.JwtValidationAccess;
 import com.revetsec.internal.json.JsonFieldException;
 import com.revetsec.internal.json.JsonFields;
+import com.revetsec.internal.oauth.OAuthClock;
 import com.revetsec.jose.JwksSource;
 import com.revetsec.jose.JoseException;
 import com.revetsec.jose.JoseObserver;
@@ -32,6 +34,7 @@ import com.revetsec.jose.Jwt;
 import com.revetsec.jose.JwtClaims;
 import com.revetsec.jose.JwtValidator;
 import com.revetsec.json.JsonArray;
+import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
 import org.jspecify.annotations.NonNull;
@@ -47,6 +50,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.Set;
+import java.util.HashSet;
 
 import static java.util.Objects.requireNonNull;
 
@@ -69,6 +73,7 @@ final class IdTokenValidator {
 	private final JoseObserver observer;
 	private final boolean hmacEnabled;
 	private final OidcIssuerPolicy issuerPolicy;
+	private final boolean requireBackChannelLogoutSessionId;
 
 	IdTokenValidator(@NonNull String issuer, @NonNull String clientId, @NonNull JwksSource jwksSource,
 			@NonNull Set<@NonNull JwsAlgorithm> algorithms, @NonNull Set<@NonNull String> trustedAudiences, @NonNull Set<@NonNull String> trustedAuthorizedParties,
@@ -91,7 +96,15 @@ final class IdTokenValidator {
 	IdTokenValidator(@NonNull String issuer, @NonNull String clientId, @NonNull JwksSource jwksSource,
 			@NonNull Set<@NonNull JwsAlgorithm> algorithms, @NonNull Set<@NonNull String> trustedAudiences, @NonNull Set<@NonNull String> trustedAuthorizedParties,
 			@NonNull Duration clockSkew, @NonNull Duration maximumIdTokenAge, @NonNull Clock clock, @NonNull JoseObserver observer, boolean hmacEnabled, @NonNull OidcIssuerPolicy issuerPolicy) {
+		this(issuer, clientId, jwksSource, algorithms, trustedAudiences, trustedAuthorizedParties, clockSkew,
+				maximumIdTokenAge, clock, observer, hmacEnabled, issuerPolicy, false);
+	}
+	IdTokenValidator(@NonNull String issuer, @NonNull String clientId, @NonNull JwksSource jwksSource,
+			@NonNull Set<@NonNull JwsAlgorithm> algorithms, @NonNull Set<@NonNull String> trustedAudiences, @NonNull Set<@NonNull String> trustedAuthorizedParties,
+			@NonNull Duration clockSkew, @NonNull Duration maximumIdTokenAge, @NonNull Clock clock, @NonNull JoseObserver observer, boolean hmacEnabled,
+			@NonNull OidcIssuerPolicy issuerPolicy, boolean requireBackChannelLogoutSessionId) {
 		this.issuerPolicy = requireNonNull(issuerPolicy); this.issuerPolicy.checkConfiguredIssuer(issuer);
+		this.requireBackChannelLogoutSessionId = requireBackChannelLogoutSessionId;
 		if (issuerPolicy.isMicrosoftEntra() && (hmacEnabled || algorithms.stream().anyMatch(IdTokenValidator::isHmac))) throw new IllegalArgumentException("Entra issuer policy requires asymmetric ID tokens.");
 		this.hmacEnabled = hmacEnabled;
 		this.issuer = requireNonNull(issuer);
@@ -134,6 +147,11 @@ final class IdTokenValidator {
 			@Nullable String clientSecret) {
 		return validateProfile(compactSerialization, requireNonNull(expectedNonce), accessToken, requireNonNull(code),
 				maximumAuthenticationAge, requiredAcrValues, deadline, null, clientSecret);
+	}
+
+	@NonNull IdToken validateDevice(@NonNull String compact, @NonNull String accessToken, @NonNull Set<@NonNull String> acrValues,
+			@NonNull Deadline deadline, @Nullable String clientSecret) {
+		return validateProfile(compact, null, accessToken, null, null, acrValues, deadline, null, clientSecret);
 	}
 
 	@NonNull IdToken validateRefresh(@NonNull String compact, @NonNull OidcSessionReference original, @NonNull String accessToken, @NonNull Set<@NonNull String> acrValues, @NonNull Deadline deadline) {
@@ -181,12 +199,15 @@ final class IdTokenValidator {
 					deadline == null ? () -> Long.MAX_VALUE : deadline::remainingNanos);
 		} catch (JoseException exception) {
 			throw OidcValidationException.fromJoseReason(exception.getReason());
-		} catch (EncodingException | IllegalArgumentException invalidSecret) {
+		} catch (EncodingException | JwsVerifier.ShortHmacSecretException invalidSecret) {
 			throw failure(OidcValidationException.Reason.HMAC_SECRET_INVALID);
 		} finally { if (secret != null) Arrays.fill(secret, (byte) 0); }
 		Instant now = validationClock.instant();
 
 		JwtClaims claims = jwt.getClaims();
+		// ID-token validators allow only the ordinary JWT type. Exclude event tokens even without typ.
+		if (claims.getClaim("events").isPresent())
+			throw failure(OidcValidationException.Reason.ID_TOKEN_MALFORMED);
 		if (isHmac(jwt.getAlgorithm()) && claims.getAudiences().size() != 1)
 			throw failure(OidcValidationException.Reason.HMAC_MULTIPLE_AUDIENCES);
 		for (String audience : claims.getAudiences())
@@ -207,15 +228,20 @@ final class IdTokenValidator {
 			throw failure(OidcValidationException.Reason.INVALID_SUBJECT);
 
 		String nonce = stringClaim(claims, "nonce");
-		if (original == null) {
+		if (expectedNonce != null) {
 			if (nonce == null) throw failure(OidcValidationException.Reason.NONCE_MISSING);
-			if (!sameSecret(requireNonNull(expectedNonce), nonce)) throw failure(OidcValidationException.Reason.NONCE_MISMATCH);
+			if (!sameSecret(expectedNonce, nonce)) throw failure(OidcValidationException.Reason.NONCE_MISMATCH);
 		}
 
 		String acr = stringClaim(claims, "acr");
 		if (!acrValues.isEmpty() && (acr == null || !acrValues.contains(acr)))
 			throw failure(OidcValidationException.Reason.INSUFFICIENT_ACR);
 		validateAuthenticationMethods(claims);
+		String sessionId = stringClaim(claims, "sid");
+		if (this.requireBackChannelLogoutSessionId && original == null) {
+			if (sessionId == null) throw failure(OidcValidationException.Reason.MISSING_CLAIM);
+			if (!validSessionSelector(sessionId)) throw failure(OidcValidationException.Reason.ID_TOKEN_MALFORMED);
+		}
 
 		Instant authenticationTime;
 		try {
@@ -246,6 +272,54 @@ final class IdTokenValidator {
 		return new IdToken(jwt);
 	}
 
+	@NonNull OidcBackChannelLogoutResult verifyBackChannelLogout(@NonNull String compact, @NonNull Deadline deadline) {
+		Set<JwsAlgorithm> asymmetric = new HashSet<>(this.algorithms);
+		asymmetric.removeIf(IdTokenValidator::isHmac);
+		if (asymmetric.isEmpty())
+			throw new IllegalStateException("The provider has no admitted asymmetric logout signing algorithm.");
+		ValidationClock validationClock = new ValidationClock(this.clock);
+		JwtValidator validator = JwtValidator.withIssuer(this.issuer).jwksSource(this.jwksSource)
+				.expectedAudiences(Set.of(this.clientId)).allowedAlgorithms(asymmetric)
+				.allowedTypes(Set.of("logout+jwt", "JWT")).requiredClaims(Set.of("iat", "events", "jti"))
+				.clockSkew(this.clockSkew).clock(validationClock).observer(this.observer).build();
+		JwtClaims claims;
+		try {
+			claims = JwtValidationAccess.get().validate(validator, compact, deadline::remainingNanos).getClaims();
+		} catch (JoseException rejected) {
+			return new OidcBackChannelLogoutResult.Rejected(OidcBackChannelLogoutResult.Reason.INVALID_TOKEN);
+		} catch (VirtualMachineError fatal) {
+			throw fatal;
+		} catch (RuntimeException | Error unavailable) {
+			// Key lookup and the validation clock are application-supplied dependencies.
+			return OidcBackChannelLogoutResult.Unavailable.INSTANCE;
+		}
+		if (deadline.isExpired() || Thread.currentThread().isInterrupted())
+			return OidcBackChannelLogoutResult.Unavailable.INSTANCE;
+
+		Instant issuedAt = claims.getIssuedAt().orElseThrow();
+		String tokenId = claims.getJwtId().orElseThrow();
+		String subject = claims.getSubject().orElse(null);
+		JsonValue session = claims.getClaim("sid").orElse(null);
+		String sessionId = session instanceof JsonString value ? value.getValue() : null;
+		JsonValue events = claims.getClaim("events").orElse(null);
+		if (claims.getAudiences().stream().anyMatch(audience ->
+				!audience.equals(this.clientId) && !this.trustedAudiences.contains(audience))
+				|| !(events instanceof JsonObject object)
+				|| !(object.getMembers().get("http://schemas.openid.net/event/backchannel-logout") instanceof JsonObject)
+				|| claims.getClaim("nonce").isPresent() || tokenId.isEmpty()
+				|| (sessionId == null && (this.requireBackChannelLogoutSessionId || subject == null))
+				|| (session != null && (sessionId == null || !validSessionSelector(sessionId)))
+				|| (subject != null && (subject.length() > 255 || !validSessionSelector(subject)))
+				|| !claims.getExpiresAt().orElseThrow().isAfter(issuedAt)
+				|| Duration.between(issuedAt, validationClock.instant()).compareTo(Duration.ofMinutes(5).plus(this.clockSkew)) > 0)
+			return new OidcBackChannelLogoutResult.Rejected(OidcBackChannelLogoutResult.Reason.INVALID_TOKEN);
+		return new OidcBackChannelLogoutResult.Verified(this.issuer, subject, sessionId, tokenId, issuedAt);
+	}
+
+	private static boolean validSessionSelector(@NonNull String value) {
+		return !value.isEmpty() && value.chars().allMatch(c -> c >= 0x20 && c <= 0x7e);
+	}
+
 	private boolean exceedsAuthenticationAge(@NonNull Instant authenticationTime, @NonNull Instant now, @NonNull Duration maximumAge) {
 		// Compare by subtraction to avoid overflow from a caller's very large maximum age.
 		Duration ageAfterSkew = Duration.between(authenticationTime, now).minus(this.clockSkew);
@@ -257,7 +331,6 @@ final class IdTokenValidator {
 		if (value != null && (!(value instanceof JsonArray array)
 				|| array.getElements().stream().anyMatch(element -> !(element instanceof JsonString))))
 			throw failure(OidcValidationException.Reason.ID_TOKEN_MALFORMED);
-		stringClaim(claims, "sid");
 	}
 
 	private static @Nullable String stringClaim(@NonNull JwtClaims claims, @NonNull String name) {
@@ -323,7 +396,7 @@ final class IdTokenValidator {
 		public @NonNull Instant instant() {
 			Instant instant = this.snapshot;
 			if (instant == null) {
-				instant = this.delegate.instant();
+				instant = OAuthClock.read(this.delegate);
 				this.snapshot = instant;
 			}
 			return instant;

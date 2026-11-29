@@ -28,6 +28,8 @@ import subprocess
 import sys
 import tempfile
 
+from release_receipts import publish_receipt
+
 
 DIRECTORY = Path(__file__).resolve().parent
 RECORD_PATH = DIRECTORY / "verify-release-record.py"
@@ -197,11 +199,7 @@ def verify_seal(
 
 
 def write_receipt(path, result):
-	if path.exists() or path.is_symlink():
-		raise RecordSealPolicyError(f"receipt path already exists: {path}")
-	if not path.parent.is_dir():
-		raise RecordSealPolicyError(f"receipt parent directory does not exist: {path.parent}")
-	path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+	publish_receipt(path, result, RecordSealPolicyError)
 
 
 def main(argv=None):

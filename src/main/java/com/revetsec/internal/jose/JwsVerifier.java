@@ -28,6 +28,7 @@ import com.revetsec.internal.crypto.VerifyResult;
 import com.revetsec.jose.JwsAlgorithm;
 import org.jspecify.annotations.NonNull;
 
+import javax.annotation.concurrent.NotThreadSafe;
 import javax.annotation.concurrent.ThreadSafe;
 import java.security.PublicKey;
 import java.util.Optional;
@@ -151,7 +152,17 @@ public final class JwsVerifier {
 		try {
 			return Hmac.verifyTag(hash(algorithm), secret, signingInput, tag);
 		} catch (KeyRejectedException e) {
-			throw new IllegalArgumentException("An HMAC secret must be at least as long as its hash output.");
+			throw new ShortHmacSecretException();
+		}
+	}
+
+	/** The configured HMAC secret is shorter than the selected algorithm requires. */
+	@NotThreadSafe
+	public static final class ShortHmacSecretException extends IllegalArgumentException {
+		private static final long serialVersionUID = 1L;
+
+		private ShortHmacSecretException() {
+			super("An HMAC secret must be at least as long as its hash output.");
 		}
 	}
 

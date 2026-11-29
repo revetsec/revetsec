@@ -29,17 +29,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from release_artifacts import CANONICAL_REPOSITORIES, DEFAULT_REPOSITORY
+from release_receipts import publish_receipt
+
 
 BUNDLE_VERIFIER_PATH = Path(__file__).resolve().parent / "verify-central-bundle.py"
 SPEC = importlib.util.spec_from_file_location("verify_central_bundle", BUNDLE_VERIFIER_PATH)
 BUNDLE_VERIFIER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUNDLE_VERIFIER)
 
-DEFAULT_REPOSITORY = "https://repo.maven.apache.org/maven2"
-CANONICAL_REPOSITORIES = {
-	DEFAULT_REPOSITORY,
-	"https://repo1.maven.org/maven2",
-}
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 MAX_SIGNATURE_BYTES = 256 * 1024
@@ -179,11 +177,7 @@ def verify_publication(
 
 
 def write_receipt(path, result):
-	if path.exists() or path.is_symlink():
-		raise PublicationPolicyError(f"receipt path already exists: {path}")
-	if not path.parent.is_dir():
-		raise PublicationPolicyError(f"receipt parent directory does not exist: {path.parent}")
-	path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+	publish_receipt(path, result, PublicationPolicyError)
 
 
 def main(argv=None):

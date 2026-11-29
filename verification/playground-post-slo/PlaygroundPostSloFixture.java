@@ -86,7 +86,7 @@ public final class PlaygroundPostSloFixture implements AutoCloseable {
         Path metadataFile = work.resolve("idp.xml"); Files.writeString(metadataFile, metadata);
         this.config = PlaygroundConfig.fromEnvironment(Map.of("PLAYGROUND_ORIGIN", origin.toString(), "PLAYGROUND_HTTP_PORT", Integer.toString(port), "PLAYGROUND_MCP_PORT", "0", "PLAYGROUND_ISSUER", "https://oidc.example.test", "PLAYGROUND_SECRET_REFERENCE", "none", "PLAYGROUND_PROBE_SECRET_REFERENCE", "none"));
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC); this.sessions = new BrowserSessions(clock, 64); this.views = new SafeViews(LocalSecrets.randomBytes());
-        PlaygroundSaml saml = Objects.requireNonNull(PlaygroundSaml.fromEnvironment(Map.of("PLAYGROUND_SAML_METADATA_FILE", metadataFile.toString(), "PLAYGROUND_SAML_IDP_ENTITY_ID", this.idpEntity, "PLAYGROUND_SAML_CONNECTION_ID", "fixture-idp", "PLAYGROUND_SAML_SIGNING_KEY_FILE", keys.resolve("sp-signing-rsa-2048-key.pem").toString(), "PLAYGROUND_SAML_SIGNING_CERT_FILE", keys.resolve("sp-signing-rsa-2048-cert.pem").toString(), "PLAYGROUND_SAML_LOGOUT_BINDING", binding), this.config, this.sessions, this.views, clock));
+        PlaygroundSaml saml = Objects.requireNonNull(PlaygroundSaml.fromEnvironment(Map.of("PLAYGROUND_SAML_METADATA_FILE", metadataFile.toString(), "PLAYGROUND_SAML_METADATA_ACQUIRED_AT", NOW.toString(), "PLAYGROUND_SAML_IDP_ENTITY_ID", this.idpEntity, "PLAYGROUND_SAML_CONNECTION_ID", "fixture-idp", "PLAYGROUND_SAML_SIGNING_KEY_FILE", keys.resolve("sp-signing-rsa-2048-key.pem").toString(), "PLAYGROUND_SAML_SIGNING_CERT_FILE", keys.resolve("sp-signing-rsa-2048-cert.pem").toString(), "PLAYGROUND_SAML_LOGOUT_BINDING", binding), this.config, this.sessions, this.views, clock));
         this.resources = new PlaygroundResources(this.config, this.sessions, this.views, new PlaygroundOidc(this.sessions, this.views, clock), HttpClient.newHttpClient(), token -> { throw new IllegalStateException("No fixture resource-token path"); }, saml);
         // Spy only: the actual backend mark happens before a bounded test wait. No proof/result is fabricated.
         Field spField = PlaygroundSaml.class.getDeclaredField("sp"); spField.setAccessible(true); SamlServiceProvider sp = (SamlServiceProvider) spField.get(saml);
@@ -111,12 +111,16 @@ public final class PlaygroundPostSloFixture implements AutoCloseable {
                     String expected = required("REVETSEC_SLO_FIXTURE_CREDENTIAL"), actual = one(request, "X-Fixture-Credential");
                     if (actual == null || !MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII), actual.getBytes(StandardCharsets.US_ASCII))) writer.accept(MarshaledResponse.fromResponse(json(401, JsonObject.builder().put("error", "Fixture denied").build()))); else writer.accept(handler.apply(request));
                 } }).build();
-        Soklet server = Soklet.fromConfig(configured); Runtime.getRuntime().addShutdownHook(new Thread(() -> { fixture.close(); server.close(); })); server.start(); System.out.println("READY"); new CountDownLatch(1).await();
+        Runtime.getRuntime().addShutdownHook(new Thread(fixture::close));
+        Soklet server = Soklet.run(configured);
+        System.out.println("READY");
+        if (!server.awaitShutdown().isComplete()) throw new IllegalStateException("Fixture shutdown incomplete");
     }
 
     @GET("/fixture/state") public @NonNull Response state(@NonNull Request request) { return json(200, JsonObject.builder().put("marks", this.marks.longValue()).put("blocked", this.blocked.get() != null).put("sessions", (long) this.sessions.size()).put("charged_bytes", this.sessions.chargedBytes()).put("selected_origins", true).put("java_version", Runtime.version().toString()).put("last_mark", this.lastMark.get()).put("blocked_remaining_ms", Math.max(0L, (this.blockedDeadline.get() - System.nanoTime()) / 1_000_000L)).build()); }
     @GET("/fixture/current") public @NonNull Response current(@NonNull Request request) {
-        BrowserSessions.Session session = this.sessions.findForSamlLogout(request).orElse(null);
+        String relay = PlaygroundAdmission.headerValues(request, "X-Fixture-Relay").stream().findFirst().orElse("");
+        BrowserSessions.Session session = this.sessions.findForSamlLogout(request, relay).orElse(null);
         return json(200, JsonObject.builder().put("logout_pending", session != null && session.samlLogout != null).put("authentication_closed", session != null && session.authenticationClosed).put("normal_lookup", this.sessions.find(request).isPresent()).build());
     }
     @POST("/fixture/check-logout-response") public @NonNull Response checkLogoutResponse(@NonNull Request request) {

@@ -134,9 +134,7 @@ public final class InMemoryPendingAuthorizationStore implements PendingAuthoriza
 		catch (PendingAuthorizationStoreException unavailable) { return PendingAuthorizationSaveResult.UNAVAILABLE; }
 		try {
 			if (deadline.isExpired() || Thread.currentThread().isInterrupted()) return PendingAuthorizationSaveResult.UNAVAILABLE;
-			Instant clockNow;
-			try { clockNow = this.clock.instant(); }
-			catch (RuntimeException unavailable) { return PendingAuthorizationSaveResult.UNAVAILABLE; }
+			Instant clockNow = readClockIfAvailable();
 			if (clockNow == null || deadline.isExpired() || Thread.currentThread().isInterrupted())
 				return PendingAuthorizationSaveResult.UNAVAILABLE;
 			Instant now = observedTime(clockNow);
@@ -176,14 +174,15 @@ public final class InMemoryPendingAuthorizationStore implements PendingAuthoriza
 		checkLookupInputs(browserBinding, state);
 		acquire(deadline);
 		try {
-			if (deadline.isExpired()) throw unavailable();
-			Instant clockNow = this.clock.instant();
-			if (deadline.isExpired()) throw unavailable();
+			if (deadline.isExpired() || Thread.currentThread().isInterrupted()) throw unavailable();
+			Instant clockNow = readClockIfAvailable();
+			if (clockNow == null || deadline.isExpired() || Thread.currentThread().isInterrupted()) throw unavailable();
 			Instant now = observedTime(clockNow);
 			Entry removed = this.entries.remove(new Key(browserBinding, state));
+			if (removed != null) this.chargedBytes.addAndGet(-removed.chargedBytes);
+			if (deadline.isExpired() || Thread.currentThread().isInterrupted()) throw unavailable();
 			if (removed == null)
 				return Optional.empty();
-			this.chargedBytes.addAndGet(-removed.chargedBytes);
 			return now.isBefore(removed.expiresAt) ? Optional.of(removed.record) : Optional.empty();
 		} finally {
 			this.lock.unlock();
@@ -207,6 +206,12 @@ public final class InMemoryPendingAuthorizationStore implements PendingAuthoriza
 
 	private static @NonNull PendingAuthorizationStoreException unavailable() {
 		return PendingAuthorizationStoreException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_STORE_UNAVAILABLE);
+	}
+
+	private @Nullable Instant readClockIfAvailable() {
+		try { return this.clock.instant(); }
+		catch (VirtualMachineError fatal) { throw fatal; }
+		catch (RuntimeException | Error unavailable) { return null; }
 	}
 
 	private @NonNull Instant observedTime(@NonNull Instant now) {

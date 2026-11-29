@@ -16,7 +16,6 @@
 package example.playground;
 
 import com.soklet.*;
-import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Clock;
 import java.time.Duration;
@@ -83,9 +82,8 @@ public final class Playground {
                 })
                 .corsAuthorizer(CorsAuthorizer.fromWhitelistAuthorizer(origin -> {
                     PlaygroundConfig current = resources.profile().config;
-                    URI provider = URI.create(current.issuer);
                     return origin.equals(current.origin.toString())
-                            || origin.equals(provider.getScheme() + "://" + provider.getRawAuthority());
+                            || origin.equals(current.formPostOrigin.toString());
                 }))
                 .lifecycleObserver(new LifecycleObserver() {
                     @Override public void didReceiveLogEvent(@NonNull LogEvent event) {

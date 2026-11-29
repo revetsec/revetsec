@@ -63,7 +63,8 @@ public sealed interface SamlLogoutRequestResult permits SamlLogoutRequestResult.
         /** No session data is released. */ INSTANCE
     }
     /**
-     * The replay write outcome is uncertain.
+     * A replay write may have succeeded. This includes a managed snapshot retiring
+     * after the replay cache confirmed the write.
      *
      * @since 1.0.0
      */

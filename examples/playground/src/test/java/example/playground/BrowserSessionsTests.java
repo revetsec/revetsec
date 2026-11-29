@@ -37,7 +37,8 @@ final class BrowserSessionsTests {
         assertTrue(BrowserSessions.csrfMatches(original, original.csrf));
         assertFalse(BrowserSessions.csrfMatches(original, "foreign"));
         assertFalse(BrowserSessions.csrfMatches(original, null));
-        BrowserSessions.Session rotated = sessions.rotate(original, JsonObject.builder().put("subject", "redacted").build());
+        var cookie = sessions.rotate(original, JsonObject.builder().put("subject", "redacted").build());
+        BrowserSessions.Session rotated = sessions.find(request(cookie.getValue().orElseThrow())).orElseThrow();
         assertNotEquals(original.id, rotated.id); assertNotEquals(original.csrf, rotated.csrf);
         assertTrue(sessions.find(request(original.id)).isEmpty());
         assertSame(rotated, sessions.find(request(rotated.id)).orElseThrow());
@@ -47,9 +48,23 @@ final class BrowserSessionsTests {
         assertNotNull(sessions.begin());
     }
 
+    @Test void samlLoginRequiresEnoughTimeToSetTheBrowserCookie() {
+        MutableClock clock = new MutableClock();
+        BrowserSessions sessions = new BrowserSessions(clock, 1);
+        BrowserSessions.Session session = sessions.begin();
+        for (Instant expires : List.of(clock.now.minusSeconds(1), clock.now, clock.now.plusMillis(999))) {
+            assertFalse(sessions.saveSamlFlow(session, new PlaygroundSaml.Flow("relay", "sealed", "context", expires)));
+            assertNull(session.samlFlow);
+        }
+        var current = new PlaygroundSaml.Flow("relay", "sealed", "context", clock.now.plusSeconds(1));
+        assertTrue(sessions.saveSamlFlow(session, current));
+        assertSame(current, session.samlFlow);
+    }
+
     @Test void cookieAlwaysHasSecureHttpOnlyHostPathAndCrossSiteCallbackPolicy() {
-        BrowserSessions.Session session = new BrowserSessions(Clock.systemUTC(), 1).begin();
-        String cookie = BrowserSessions.cookie(session).toSetCookieHeaderRepresentation();
+        BrowserSessions sessions = new BrowserSessions(Clock.systemUTC(), 1);
+        BrowserSessions.Session session = sessions.begin();
+        String cookie = sessions.cookie(session).toSetCookieHeaderRepresentation();
         assertTrue(cookie.startsWith("__Host-"));
         assertTrue(cookie.contains("Secure")); assertTrue(cookie.contains("HttpOnly"));
         assertTrue(cookie.contains("Path=/")); assertTrue(cookie.contains("SameSite=None"));
@@ -94,7 +109,8 @@ final class BrowserSessionsTests {
         assertEquals(BrowserSessions.SESSION_CHARGE_BYTES, sessions.chargedBytes());
         assertThrows(IllegalArgumentException.class, () -> sessions.rotate(original, JsonObject.builder().put("subject", "s".repeat(2048)).build()));
         assertSame(original, sessions.find(request(original.id)).orElseThrow());
-        BrowserSessions.Session rotated = sessions.rotate(original, JsonObject.builder().put("subject", "redacted").build());
+        var cookie = sessions.rotate(original, JsonObject.builder().put("subject", "redacted").build());
+        BrowserSessions.Session rotated = sessions.find(request(cookie.getValue().orElseThrow())).orElseThrow();
         assertEquals(BrowserSessions.SESSION_CHARGE_BYTES, sessions.chargedBytes());
         assertEquals(1, sessions.size());
         assertThrows(IllegalStateException.class, sessions::begin); // entry cap is four; byte reservation denies

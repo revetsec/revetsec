@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static java.util.Objects.requireNonNull;
 
@@ -86,10 +87,24 @@ public final class RetryAfter {
 	@NonNull
 	public static Optional<@NonNull Duration> parse(@NonNull List<@NonNull String> fieldValues,
 																				 @NonNull Instant now) {
-		requireNonNull(fieldValues);
 		requireNonNull(now);
+		return parseValues(fieldValues, () -> now);
+	}
 
-		if (fieldValues.size() != 1)
+	/**
+	 * Reads the response header, consulting the supplied clock only for the HTTP-date form.
+	 * @param headers the response headers
+	 * @param dateReference the current time for computing a date-based delay
+	 * @return the parsed delay, or empty for a missing or invalid header
+	 */
+	public static @NonNull Optional<@NonNull Duration> parseWithClock(@NonNull HttpHeaders headers,
+			@NonNull Supplier<@NonNull Instant> dateReference) {
+		return parseValues(requireNonNull(headers).allValues("Retry-After"), requireNonNull(dateReference));
+	}
+
+	private static @NonNull Optional<@NonNull Duration> parseValues(@NonNull List<@NonNull String> fieldValues,
+			@NonNull Supplier<@NonNull Instant> dateReference) {
+		if (requireNonNull(fieldValues).size() != 1)
 			return Optional.empty();
 
 		String value = HttpDate.trimOws(requireNonNull(fieldValues.get(0)));
@@ -100,6 +115,7 @@ public final class RetryAfter {
 		if (HttpDate.isAllDigits(value, 0, value.length()))
 			return delaySeconds(value);
 
+		Instant now = dateReference.get();
 		Optional<Instant> date = HttpDate.parse(value, now);
 
 		if (date.isEmpty())

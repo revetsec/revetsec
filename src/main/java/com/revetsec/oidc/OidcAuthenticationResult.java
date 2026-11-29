@@ -18,6 +18,7 @@ package com.revetsec.oidc;
 
 import org.jspecify.annotations.NonNull;
 import javax.annotation.concurrent.Immutable;
+import java.util.Map;
 import static java.util.Objects.requireNonNull;
 import com.revetsec.oauth.OAuthException;
 import com.revetsec.oauth.OAuthEndpointError;
@@ -43,10 +44,6 @@ public abstract sealed class OidcAuthenticationResult permits OidcAuthentication
 		return new Succeeded(requireNonNull(authentication));
 	}
 
-	static @NonNull OidcAuthenticationResult fromDenial() {
-		return new Denied();
-	}
-
 	static @NonNull OidcAuthenticationResult fromAuthorizationReason(OAuthException.@NonNull Reason reason) {
 		return new RejectedAuthorization(requireNonNull(reason));
 	}
@@ -59,8 +56,10 @@ public abstract sealed class OidcAuthenticationResult permits OidcAuthentication
 		return new Failed(requireNonNull(reason));
 	}
 
-	static @NonNull OidcAuthenticationResult fromAuthorizationError(@NonNull OAuthEndpointError error) {
-		return new RejectedAuthorizationError(requireNonNull(error));
+	static @NonNull OidcAuthenticationResult fromAuthorizationError(@NonNull OAuthEndpointError error,
+			@NonNull Map<@NonNull String, @NonNull String> applicationData) {
+		return error == OAuthEndpointError.ACCESS_DENIED ? new Denied(applicationData)
+				: new RejectedAuthorizationError(error, applicationData);
 	}
 	static @NonNull OidcAuthenticationResult fromEndpoint(@NonNull OAuthErrorResponseException failure) {
 		return new RejectedEndpoint(OAuthEndpointError.fromWireValue(failure.getErrorCode().orElse("")), failure.getStatus());
@@ -101,7 +100,17 @@ public abstract sealed class OidcAuthenticationResult permits OidcAuthentication
 	 */
 	@Immutable
 	public static final class Denied extends OidcAuthenticationResult {
-		private Denied() {  }
+		private final @NonNull Map<@NonNull String, @NonNull String> applicationData;
+		private Denied(@NonNull Map<@NonNull String, @NonNull String> applicationData) {
+			this.applicationData = Map.copyOf(applicationData);
+		}
+
+		/**
+		 * Returns the application data saved when this browser transaction began.
+		 * @return immutable application data from the checked pending authorization
+		 * @since 1.1.0
+		 */
+		public @NonNull Map<@NonNull String, @NonNull String> getApplicationData() { return this.applicationData; }
 	}
 
 	/**
@@ -174,7 +183,19 @@ public abstract sealed class OidcAuthenticationResult permits OidcAuthentication
 	@Immutable
 	public static final class RejectedAuthorizationError extends OidcAuthenticationResult {
 		private final @NonNull OAuthEndpointError error;
-		private RejectedAuthorizationError(@NonNull OAuthEndpointError error) { this.error = requireNonNull(error); }
+		private final @NonNull Map<@NonNull String, @NonNull String> applicationData;
+		private RejectedAuthorizationError(@NonNull OAuthEndpointError error, @NonNull Map<@NonNull String, @NonNull String> applicationData) {
+			this.error = requireNonNull(error);
+			this.applicationData = Map.copyOf(applicationData);
+		}
+
+		/**
+		 * Returns the application data saved when this browser transaction began.
+		 * @return immutable application data from the checked pending authorization
+		 * @since 1.1.0
+		 */
+		public @NonNull Map<@NonNull String, @NonNull String> getApplicationData() { return this.applicationData; }
+
 		/**
 		 * Returns the fixed authorization error; unknown extension codes share one fallback.
 		 * @return authorization error

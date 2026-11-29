@@ -25,15 +25,21 @@ import com.revetsec.jose.JwsAlgorithm;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Trusted process origin and an immutable, application-owned provider selection. */
 final class PlaygroundConfig {
     static final Set<@NonNull String> SCOPES = Set.of("mcp:discover", "mcp:whoami");
     final URI origin;
     final String issuer;
+    final Set<@NonNull URI> authorizationOrigins;
+    final URI formPostOrigin;
+    private final @Nullable String configuredAuthorizationOrigins;
+    private final @Nullable String configuredFormPostOrigin;
     final String clientId;
     final String secretReference;
     final String probeClientId;
@@ -52,6 +58,15 @@ final class PlaygroundConfig {
             @NonNull String secretReference, @NonNull String probeClientId,
             @NonNull String probeSecretReference, @NonNull String strategy,
             boolean loopbackHttp, boolean replayEnabled, int httpPort, int mcpPort) {
+        this(origin, issuer, clientId, secretReference, probeClientId, probeSecretReference, strategy,
+                loopbackHttp, replayEnabled, httpPort, mcpPort, null, null);
+    }
+
+    private PlaygroundConfig(@NonNull URI origin, @NonNull String issuer, @NonNull String clientId,
+            @NonNull String secretReference, @NonNull String probeClientId,
+            @NonNull String probeSecretReference, @NonNull String strategy,
+            boolean loopbackHttp, boolean replayEnabled, int httpPort, int mcpPort,
+            @Nullable String configuredAuthorizationOrigins, @Nullable String configuredFormPostOrigin) {
         requireOrigin(origin);
         URI provider = URI.create(bounded(issuer, 512));
         if (!provider.isAbsolute() || provider.getHost() == null || provider.getUserInfo() != null
@@ -74,9 +89,19 @@ final class PlaygroundConfig {
         // MCP clients may send no browser metadata; browser metadata, when present, is still checked.
         this.mcpOriginPolicy = BrowserRequestOriginPolicy.withAllowedOrigins(Set.of(origin))
                 .allowInsecureLoopback(loopbackHttp).allowMissingMetadata(true).build();
-        URI providerOrigin = URI.create(provider.getScheme() + "://" + provider.getRawAuthority());
+        this.configuredAuthorizationOrigins = configuredAuthorizationOrigins;
+        this.configuredFormPostOrigin = configuredFormPostOrigin;
+        URI issuerOrigin = BrowserRequestOriginPolicy.originForEndpoint(provider);
+        Set<URI> navigation = new LinkedHashSet<>();
+        if (configuredAuthorizationOrigins == null) navigation.add(issuerOrigin);
+        else for (String value : bounded(configuredAuthorizationOrigins, 2048).strip().split(" +"))
+            navigation.add(URI.create(value));
+        // Apply the same canonical scheme, host and port requirements to configured navigation origins.
+        BrowserRequestOriginPolicy.withAllowedOrigins(navigation).allowInsecureLoopback(loopbackHttp).build();
+        this.authorizationOrigins = Set.copyOf(navigation);
+        this.formPostOrigin = configuredFormPostOrigin == null ? issuerOrigin : URI.create(bounded(configuredFormPostOrigin, 512));
         this.providerReturnOriginPolicy = BrowserRequestOriginPolicy
-                .withAllowedOrigins(origin.equals(providerOrigin) ? Set.of(origin) : Set.of(origin, providerOrigin))
+                .withAllowedOrigins(origin.equals(formPostOrigin) ? Set.of(origin) : Set.of(origin, formPostOrigin))
                 .allowInsecureLoopback(loopbackHttp).allowMissingMetadata(true).build();
     }
 
@@ -93,7 +118,8 @@ final class PlaygroundConfig {
                 Boolean.parseBoolean(env.getOrDefault("PLAYGROUND_ALLOW_LOOPBACK_HTTP", "false")),
                 Boolean.parseBoolean(env.getOrDefault("PLAYGROUND_REPLAY_JOURNAL", "false")),
                 Integer.parseInt(env.getOrDefault("PLAYGROUND_HTTP_PORT", "8080")),
-                Integer.parseInt(env.getOrDefault("PLAYGROUND_MCP_PORT", "8081")));
+                Integer.parseInt(env.getOrDefault("PLAYGROUND_MCP_PORT", "8081")),
+                env.get("PLAYGROUND_OIDC_AUTHORIZATION_ORIGINS"), env.get("PLAYGROUND_OIDC_FORM_POST_ORIGIN"));
     }
 
     @NonNull PlaygroundConfig withForm(@NonNull Map<@NonNull String, @NonNull String> values) {
@@ -101,7 +127,8 @@ final class PlaygroundConfig {
                 values.getOrDefault("clientId", clientId), values.getOrDefault("secretReference", secretReference),
                 values.getOrDefault("probeClientId", probeClientId),
                 values.getOrDefault("probeSecretReference", probeSecretReference),
-                values.getOrDefault("strategy", strategy), loopbackHttp, replayEnabled, httpPort, mcpPort);
+                values.getOrDefault("strategy", strategy), loopbackHttp, replayEnabled, httpPort, mcpPort,
+                configuredAuthorizationOrigins, configuredFormPostOrigin);
     }
 
     @NonNull URI callbackUri() { return origin.resolve("/oidc/callback"); }

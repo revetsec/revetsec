@@ -55,7 +55,8 @@ final class OAuthRequestWriter {
 	@NonNull URI appendTo(@NonNull URI endpoint) {
 		String raw = endpoint.toASCIIString();
 		if (this.encodedPairs.isEmpty()) return endpoint;
-		return URI.create(raw + (endpoint.getRawQuery() == null ? "?" : raw.endsWith("?") || raw.endsWith("&") ? "" : "&")
-				+ body());
+		String query = endpoint.getRawQuery();
+		String separator = query == null ? "?" : query.isEmpty() || query.endsWith("&") ? "" : "&";
+		return URI.create(raw + separator + body());
 	}
 }

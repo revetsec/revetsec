@@ -235,7 +235,7 @@ final class OAuthRc1MutationTests {
                 new com.revetsec.internal.http.RawResponse(400,
                         java.net.http.HttpHeaders.of(Map.of(), (name, value) -> true),
                         ("{\"error\":\"" + code + "\"}").getBytes(StandardCharsets.UTF_8), null, false, Duration.ZERO),
-                java.time.Instant.parse("2026-10-14T12:00:00Z"));
+                () -> java.time.Instant.parse("2026-10-14T12:00:00Z"));
         assertEquals(code, failure.getErrorCode().orElseThrow());
     }
 

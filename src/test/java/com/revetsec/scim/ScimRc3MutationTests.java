@@ -302,7 +302,7 @@ class ScimRc3MutationTests {
         ScimServiceProvider p=ScimServiceProvider.builder().baseUri(URI.create("https://example.invalid/scim/")).resourceTypes(List.of(type)).build();
         String schemaBody=new String(assertInstanceOf(ScimResponseResult.Prepared.class,p.schemaResponseResult(urn,"")).getResponse().toHttpBodyWithPersonalData(),StandardCharsets.UTF_8);
         assertTrue(schemaBody.contains("SCHEMA_DESCRIPTION"));assertTrue(schemaBody.contains("\"referenceTypes\""));assertTrue(schemaBody.contains("\"external\""));
-        String typeBody=new String(assertInstanceOf(ScimResponseResult.Prepared.class,p.resourceTypeResponseResult("DiscoveryProbe","")).getResponse().toHttpBodyWithPersonalData(),StandardCharsets.UTF_8);
+        String typeBody=new String(assertInstanceOf(ScimResponseResult.Prepared.class,p.resourceTypeResponseResult("DISCOVERY_ID","")).getResponse().toHttpBodyWithPersonalData(),StandardCharsets.UTF_8);
         assertTrue(typeBody.contains("\"id\":\"DISCOVERY_ID\""));assertTrue(typeBody.contains("TYPE_DESCRIPTION"));
     }
 

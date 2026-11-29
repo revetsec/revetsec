@@ -62,6 +62,93 @@ final class OidcDiscoveryTests {
 		}
 	}
 	@TestFactory
+	@NonNull Stream<@NonNull DynamicTest> providerHostedSignupCompletesWithDiscoveredPrompts() {
+		return Stream.of(false, true).map(pushed -> DynamicTest.dynamicTest(pushed ? "PAR with stored state" : "Direct with sealed state", () -> {
+			try (TestHttpsServer server = TestHttpsServer.start()) {
+				Map<String, String> metadata = fields(server);
+				metadata.put("prompt_values_supported", "[\"login\",\"create\",\"consent\"]");
+				if (pushed) {
+					metadata.put("pushed_authorization_request_endpoint", JsonText.string(server.uri("/par").toString()));
+					metadata.put("require_pushed_authorization_requests", "true");
+					server.script("/par", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(201,
+							"{\"request_uri\":\"urn:signup:123\",\"expires_in\":120}")));
+				}
+				script(server, metadata, "max-age=60");
+				Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+				OidcClient client = builder(server, clock).build();
+				String prompt = pushed ? "create consent" : "create";
+				AuthorizationRedirect redirect = assertInstanceOf(AuthorizationStartResult.Prepared.class,
+						client.beginAuthenticationResult(OidcAuthenticationOptions.builder().prompt(prompt).build())).getRedirect();
+				QueryParameters query = QueryParameters.parse(redirect.getAuthorizationUri().getRawQuery());
+				PendingAuthorizationSource source;
+				if (pushed) {
+					assertEquals(Set.of("client_id", "request_uri"), query.getValuesByName().keySet());
+					query = QueryParameters.parse(server.getRequests("/par").get(0).getBodyAsString());
+					var store = InMemoryPendingAuthorizationStore.builder().clock(clock).build();
+					var binding = com.revetsec.BrowserBinding.fresh();
+					assertEquals(PendingAuthorizationSaveResult.SAVED, redirect.getPendingAuthorization().saveToResult(store, binding));
+					source = PendingAuthorizationSource.fromStore(store, binding);
+				} else {
+					source = source(redirect, clock);
+				}
+				assertEquals(List.of(prompt), query.getValues("prompt"));
+				String compact = token(issuer(server), query.getValues("nonce").get(0), NOW);
+				server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
+						"{\"access_token\":\"test-only-access\",\"token_type\":\"Bearer\",\"id_token\":" + JsonText.string(compact) + "}")));
+				var callback = assertInstanceOf(AuthorizationResponseParseResult.Succeeded.class,
+						AuthorizationResponse.fromQueryStringResult("code=signup&state=" + query.getValues("state").get(0))).getResponse();
+				var auth = assertInstanceOf(OidcAuthenticationResult.Succeeded.class,
+						client.completeAuthenticationResult(callback, source, CALLBACK)).getAuthentication();
+				assertEquals("subject", auth.getSubject());
+				assertEquals(1, server.getHitCount("/token"));
+			}
+		}));
+	}
+
+	@Test void onlySignupRequiresPromptAdvertisementBeforeProviderContact() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			var metadata = OidcProviderMetadata.withIssuer(issuer(server)).authorizationEndpoint(server.uri("/authorize"))
+					.tokenEndpoint(server.uri("/token")).jwksUri(server.uri("/jwks")).pushedAuthorizationRequestEndpoint(server.uri("/par"));
+			var names = new HashSet<>(Set.of("create", "future"));
+			var initial = metadata.promptValuesSupported(names).build();
+			names.remove("create");
+			assertEquals(Set.of("create", "future"), initial.getPromptValuesSupported().orElseThrow());
+			assertTrue(metadata.promptValuesSupported(null).build().getPromptValuesSupported().isEmpty());
+			for (var advertisement : List.of(metadata.build(), metadata.promptValuesSupported(Set.of()).build(),
+					metadata.promptValuesSupported(Set.of("login")).build())) {
+				OidcClient client = OidcClient.withProviderMetadata(advertisement).clientId(CLIENT).redirectUri(CALLBACK)
+						.requirePushedAuthorizationRequests(true).httpClient(TestTls.httpClient()).build();
+				var signup = OidcAuthenticationOptions.builder().prompt("create").build();
+				assertEquals(OAuthException.Reason.PROMPT_UNSUPPORTED, assertInstanceOf(AuthorizationStartResult.Rejected.class,
+						client.beginAuthenticationResult(signup)).getReason());
+			}
+			OidcClient client = OidcClient.withProviderMetadata(initial).clientId(CLIENT).redirectUri(CALLBACK).build();
+			assertEquals(OAuthException.Reason.PROMPT_UNSUPPORTED, assertThrows(OAuthValidationException.class,
+					() -> client.beginAuthentication(OidcAuthenticationOptions.builder().prompt("create consent").build())).getReason());
+			assertEquals(List.of("login consent"), QueryParameters.parse(client.beginAuthentication(
+					OidcAuthenticationOptions.builder().prompt("login consent").build()).getAuthorizationUri().getRawQuery()).getValues("prompt"));
+			assertThrows(IllegalArgumentException.class, () -> OidcAuthenticationOptions.builder().prompt("none create"));
+			assertThrows(IllegalArgumentException.class, () -> OidcAuthenticationOptions.builder().prompt("create create"));
+			assertEquals(0, server.getHitCount("/par"));
+		}
+	}
+
+	@Test void promptAdvertisementPreservesPresenceAndUnknownNamesAndChecksTheWireShape() {
+		Map<String, String> document = publicFields();
+		String issuer = "https://issuer.example";
+		for (String invalid : List.of("null", "\"create\"", "[42]", "[\"\"]", "[\"create create\"]", "[\"create\",\"create\"]")) {
+			document.put("prompt_values_supported", invalid);
+			assertInstanceOf(OidcProviderMetadataParseResult.Rejected.class, OidcProviderMetadata.fromJsonResult(issuer, json(document)));
+		}
+		document.put("prompt_values_supported", "[]");
+		assertEquals(Optional.of(Set.of()), assertInstanceOf(OidcProviderMetadataParseResult.Succeeded.class,
+				OidcProviderMetadata.fromJsonResult(issuer, json(document))).getMetadata().getPromptValuesSupported());
+		document.put("prompt_values_supported", "[\"create\",\"future\"]");
+		assertEquals(Optional.of(Set.of("create", "future")), assertInstanceOf(OidcProviderMetadataParseResult.Succeeded.class,
+				OidcProviderMetadata.fromJsonResult(issuer, json(document))).getMetadata().getPromptValuesSupported());
+	}
+
+	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> rejectsMissingMistypedDuplicateAndMalformedRequiredMembers() {
 		List<Consumer<Map<String,String>>> changes = new ArrayList<>();
 		for (String name : List.of("issuer", "authorization_endpoint", "token_endpoint", "jwks_uri", "subject_types_supported", "id_token_signing_alg_values_supported", "response_types_supported")) {
@@ -198,6 +285,31 @@ final class OidcDiscoveryTests {
 		}
 	}
 	@Test
+	void deviceAuthenticationUsesOidcDiscoveryAndRejectsDeviceEndpointDriftBeforeTokenSubmission() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var clock = RewindableClock.fromInstant(NOW);
+			var metadata = fields(server);
+			metadata.put("device_authorization_endpoint", JsonText.string(server.uri("/device").toString()));
+			script(server, metadata, "max-age=30");
+			server.script("/device", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
+					"{\"device_code\":\"fixture-device-code\",\"user_code\":\"FIXTURE-CODE\",\"interval\":1,\"expires_in\":90,\"verification_uri\":" + JsonText.string(server.uri("/verify").toString()) + "}")));
+			var client = shortTtl(builder(server, clock)).enableDeviceAuthentication(true).build();
+			var grant = assertInstanceOf(OidcDeviceAuthenticationStartResult.Started.class, client.beginDeviceAuthenticationResult()).getDeviceAuthentication();
+			assertEquals(1, server.getHitCount(PATH));
+			assertEquals(1, server.getHitCount("/device"));
+			var wait = assertInstanceOf(OidcDevicePollResult.Retryable.class, grant.pollResult()).getRetryAfter();
+			clock.advance(Duration.ofSeconds(31));
+			metadata.put("device_authorization_endpoint", JsonText.string(server.uri("/changed-device").toString()));
+			script(server, metadata, "max-age=30");
+			java.util.concurrent.TimeUnit.NANOSECONDS.sleep(wait.toNanos());
+			assertEquals(OAuthException.Reason.METADATA_ENDPOINT_DRIFT, assertThrows(OAuthValidationException.class, grant::pollResult).getReason());
+			assertInstanceOf(OidcDevicePollResult.Closed.class, grant.pollResult());
+			assertEquals(2, server.getHitCount(PATH));
+			assertEquals(0, server.getHitCount("/token"));
+		}
+	}
+
+	@Test
 	void expiredMetadataDriftPreventsTokenPost() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			RewindableClock clock = RewindableClock.fromInstant(NOW); script(server, fields(server), "max-age=30");
@@ -224,6 +336,24 @@ final class OidcDiscoveryTests {
 			client.warmUp(); assertEquals(2,server.getHitCount(PATH)); assertEquals(1, server.getHitCount("/new-jwks")); assertEquals(1,server.getHitCount("/jwks"));
 		}
 	}
+	@Test
+	void monotonicDeadlineExpiresMetadataWithAFrozenWallClock() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			RewindableClock clock = RewindableClock.fromInstant(NOW);
+			AtomicLong nanos = new AtomicLong(Long.MAX_VALUE - Duration.ofSeconds(30).toNanos());
+			script(server, fields(server), "max-age=3600");
+			var cache = cache(server, clock, nanos);
+			var first = cache.get(deadline());
+
+			nanos.addAndGet(Duration.ofSeconds(60).toNanos() - 1);
+			assertSame(first, cache.get(deadline()));
+			assertEquals(1, server.getHitCount(PATH));
+			nanos.incrementAndGet();
+			assertNotSame(first, cache.get(deadline()));
+			assertEquals(2, server.getHitCount(PATH));
+		}
+	}
+
 	@Test
 	void cacheHonorsFreshnessBoundsRollbackAndNeverServesStaleAfterFailure() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
@@ -256,7 +386,11 @@ final class OidcDiscoveryTests {
 			RewindableClock clock = RewindableClock.fromInstant(NOW); AtomicLong nanos = new AtomicLong();
 			server.script(PATH,TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromRetryAfter(503,"99999")));
 			OidcProviderCache<OidcProviderMetadata> cache = cache(server,clock,nanos); OAuthException first = assertThrows(OAuthException.class, () -> cache.get(deadline()));
-			nanos.addAndGet(Duration.ofMinutes(9).toNanos()); assertIndependentFailure(first,assertThrows(OAuthException.class, () -> cache.get(deadline())));
+			nanos.addAndGet(Duration.ofMinutes(9).toNanos());
+			var cached = assertThrows(OAuthErrorResponseException.class, () -> cache.get(deadline()));
+			assertNotSame(first, cached);
+			assertEquals(503, cached.getStatus());
+			assertEquals(Duration.ofSeconds(99_999).minusMinutes(9), cached.getRetryAfter().orElseThrow());
 			nanos.addAndGet(Duration.ofMinutes(1).toNanos()); server.script(PATH,TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromStatus(503)));
 			OAuthException second = assertThrows(OAuthException.class, () -> cache.get(deadline()));
 			nanos.addAndGet(Duration.ofSeconds(59).toNanos()); assertIndependentFailure(second,assertThrows(OAuthException.class, () -> cache.get(deadline())));

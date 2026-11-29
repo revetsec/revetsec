@@ -43,6 +43,72 @@ import static com.revetsec.oauth.Phase2Fixtures.*;
 final class ResourceServerMetadataCacheTests {
     private static final String PATH="/.well-known/oauth-authorization-server/tenant";
 	@Test
+	void successfulResponseClockFailureDoesNotStartProviderBackoff() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			AtomicBoolean unavailable = new AtomicBoolean();
+			InstantSource time = () -> {
+				if (unavailable.get()) throw new IllegalStateException("test clock diagnostic");
+				return NOW;
+			};
+			server.script(PATH, exchange -> {
+				unavailable.set(true);
+				exchange.send(TestHttpsServer.Response.fromJson(200, json(fields(server))));
+			});
+			var cache = cache(server, time.withZone(ZoneOffset.UTC), new AtomicLong());
+			var failure = assertThrows(OAuthConfigurationException.class, () -> cache.get(deadline()));
+			assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, failure.getReason());
+			assertNull(failure.getCause());
+
+			unavailable.set(false);
+			script(server, fields(server), "max-age=60");
+			assertEquals(server.uri("/jwks"), cache.get(deadline()).endpoint());
+			assertEquals(2, server.getHitCount(PATH));
+		}
+	}
+
+	@Test
+	void providerThrottleSurvivesClockFailureWhileInterpretingRetryDate() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			AtomicBoolean unavailable = new AtomicBoolean();
+			InstantSource time = () -> {
+				if (unavailable.get()) throw new IllegalStateException("test clock diagnostic");
+				return NOW;
+			};
+			server.script(PATH, exchange -> {
+				unavailable.set(true);
+				exchange.send(TestHttpsServer.Response.fromRetryAfter(429, "Thu, 01 Oct 2026 12:01:00 GMT"));
+			});
+			var cache = cache(server, time.withZone(ZoneOffset.UTC), new AtomicLong());
+			var failure = assertThrows(OAuthErrorResponseException.class, () -> cache.get(deadline()));
+			assertEquals(429, failure.getStatus());
+			assertTrue(failure.getRetryAfter().isEmpty());
+			unavailable.set(false);
+			var cached = assertThrows(OAuthErrorResponseException.class, () -> cache.get(deadline()));
+			assertEquals(429, cached.getStatus());
+			assertTrue(cached.getRetryAfter().isEmpty());
+			assertEquals(1, server.getHitCount(PATH));
+		}
+	}
+
+	@Test
+	void monotonicDeadlineExpiresMetadataWithAFrozenWallClock() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			RewindableClock clock = RewindableClock.fromInstant(NOW);
+			AtomicLong nanos = new AtomicLong(Long.MAX_VALUE - Duration.ofSeconds(30).toNanos());
+			script(server, fields(server), "max-age=3600");
+			var cache = cache(server, clock, nanos);
+			var first = cache.get(deadline());
+
+			nanos.addAndGet(Duration.ofSeconds(60).toNanos() - 1);
+			assertSame(first, cache.get(deadline()));
+			assertEquals(1, server.getHitCount(PATH));
+			nanos.incrementAndGet();
+			assertNotSame(first, cache.get(deadline()));
+			assertEquals(2, server.getHitCount(PATH));
+		}
+	}
+
+	@Test
 	void cacheHonorsFreshnessBoundsRollbackAndNeverServesStaleAfterFailure() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			RewindableClock clock = RewindableClock.fromInstant(NOW); AtomicLong nanos = new AtomicLong();
@@ -74,7 +140,11 @@ final class ResourceServerMetadataCacheTests {
 			RewindableClock clock = RewindableClock.fromInstant(NOW); AtomicLong nanos = new AtomicLong();
 			server.script(PATH,TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromRetryAfter(503,"99999")));
 			ResourceServerMetadataCache<ResourceServerMetadata> cache = cache(server,clock,nanos); OAuthException first = assertThrows(OAuthException.class, () -> cache.get(deadline()));
-			nanos.addAndGet(Duration.ofMinutes(9).toNanos()); assertIndependentFailure(first,assertThrows(OAuthException.class, () -> cache.get(deadline())));
+			nanos.addAndGet(Duration.ofMinutes(9).toNanos());
+			var cached = assertThrows(OAuthErrorResponseException.class, () -> cache.get(deadline()));
+			assertNotSame(first, cached);
+			assertEquals(503, cached.getStatus());
+			assertEquals(Duration.ofSeconds(99_999).minusMinutes(9), cached.getRetryAfter().orElseThrow());
 			nanos.addAndGet(Duration.ofMinutes(1).toNanos()); server.script(PATH,TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromStatus(503)));
 			OAuthException second = assertThrows(OAuthException.class, () -> cache.get(deadline()));
 			nanos.addAndGet(Duration.ofSeconds(59).toNanos()); assertIndependentFailure(second,assertThrows(OAuthException.class, () -> cache.get(deadline())));

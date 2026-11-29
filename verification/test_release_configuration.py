@@ -149,6 +149,12 @@ class ReleaseConfigurationTests(unittest.TestCase):
         workflow_path = repository / ".github" / "workflows" / "release-evidence.yml"
         workflow = workflow_path.read_text(encoding="utf-8")
         required = (
+            "artifact: revetsec-store-conformance",
+            "project: store-conformance",
+            'ET.parse(pathlib.Path(project) / "pom.xml")',
+            'cp "${PROJECT_DIR}/pom.xml"',
+            "name: Build and attest ${{ matrix.artifact }}",
+            'cp "${PROJECT_DIR}/target/${ARTIFACT_ID}-${VERSION}-cyclonedx.json"',
             "tags: ['v*']",
             "id-token: write",
             "attestations: write",
@@ -164,6 +170,10 @@ class ReleaseConfigurationTests(unittest.TestCase):
             "ATTESTATIONS.json",
             "outputs.attestation-id",
             "outputs.attestation-url",
+            "steps.provenance.outputs.bundle-path",
+            "steps.sbom.outputs.bundle-path",
+            "release-evidence/provenance.sigstore.json",
+            "release-evidence/sbom.sigstore.json",
         )
         for value in required:
             self.assertIn(value, workflow)

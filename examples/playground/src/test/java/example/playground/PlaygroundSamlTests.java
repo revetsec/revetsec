@@ -38,9 +38,11 @@ import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -111,7 +113,60 @@ final class PlaygroundSamlTests {
                 fixture.config, fixture.sessions, fixture.views, CLOCK));
     }
 
-    @Test void beginRequiresAppCsrfAndARejectedAcsConsumesBrowserPendingState() throws IOException {
+    @Test void theInstalledConnectionStopsAtTheMetadataDeadline() throws IOException {
+        var clock = new MutableClock(CLOCK.instant());
+        Fixture fixture = fixture(clock);
+        Path path = directory.resolve("idp.xml");
+        Instant expiry = clock.instant().plusSeconds(10);
+        Files.writeString(path, Files.readString(path).replace("<md:EntityDescriptor ",
+                "<md:EntityDescriptor validUntil='" + expiry + "' "));
+        var installed = requireNonNull(PlaygroundSaml.fromEnvironment(fixture.environment, fixture.config,
+                fixture.sessions, fixture.views, clock));
+        assertEquals(302, installed.begin(fixture.sessions.begin()).getStatusCode());
+        clock.now.set(expiry);
+        assertEquals(503, installed.begin(fixture.sessions.begin()).getStatusCode());
+        clock.now.set(expiry.minusSeconds(1));
+        assertEquals(503, installed.begin(fixture.sessions.begin()).getStatusCode());
+    }
+
+    @Test void undatedMetadataExpiresFromItsOriginalAcquisitionIncludingAcrossRestarts() throws IOException {
+        var clock = new MutableClock(CLOCK.instant());
+        Fixture fixture = fixture(clock);
+        var environment = new LinkedHashMap<>(fixture.environment);
+        String setting = "PLAYGROUND_SAML_METADATA_ACQUIRED_AT";
+        for (String invalid : List.of("", "yesterday", clock.instant().plusSeconds(1).toString())) {
+            environment.put(setting, invalid);
+            assertThrows(IllegalArgumentException.class, () -> PlaygroundSaml.fromEnvironment(
+                    environment, fixture.config, fixture.sessions, fixture.views, clock));
+        }
+        environment.remove(setting);
+        assertThrows(IllegalArgumentException.class, () -> PlaygroundSaml.fromEnvironment(
+                environment, fixture.config, fixture.sessions, fixture.views, clock));
+        Instant acquiredAt = clock.instant().minus(Duration.ofDays(1)).plusSeconds(1);
+        environment.put(setting, acquiredAt.toString());
+        var installed = requireNonNull(PlaygroundSaml.fromEnvironment(environment, fixture.config,
+                fixture.sessions, fixture.views, clock));
+        assertEquals(302, installed.begin(fixture.sessions.begin()).getStatusCode());
+        clock.now.set(acquiredAt.plus(Duration.ofDays(1)));
+        assertEquals(503, installed.begin(fixture.sessions.begin()).getStatusCode());
+        assertThrows(IllegalArgumentException.class, () -> PlaygroundSaml.fromEnvironment(
+                environment, fixture.config, fixture.sessions, fixture.views, clock));
+    }
+
+    @Test void beginWithholdsRedirectAndCookieWhenThePendingFlowExpiresBeforeSaving() throws IOException {
+        Fixture fixture = fixture();
+        var sessions = new BrowserSessions(Clock.offset(CLOCK, Duration.ofHours(1)), 4);
+        var saml = requireNonNull(PlaygroundSaml.fromEnvironment(fixture.environment, fixture.config,
+                sessions, fixture.views, CLOCK));
+        var browser = sessions.begin();
+        Response response = saml.begin(browser);
+        assertEquals(400, response.getStatusCode());
+        assertFalse(response.getHeaders().containsKey("Location"));
+        assertTrue(response.getCookies().isEmpty());
+        assertNull(browser.samlFlow);
+    }
+
+    @Test void beginRequiresAppCsrfAndOnlyACorrelatedAcsConsumesBrowserPendingState() throws IOException {
         Fixture fixture = fixture();
         BrowserSessions.Session session = fixture.sessions.begin();
         Request begin = form("/saml/begin", session, "csrf=" + session.csrf);
@@ -120,7 +175,8 @@ final class PlaygroundSamlTests {
         assertEquals(302, started.getStatusCode());
         assertTrue(started.getHeaders().get("Location").get(0).startsWith("https://idp.example.test/sso?"));
         ResponseCookie pending = started.getCookies().get(0);
-        assertEquals(PlaygroundSaml.LOGIN_COOKIE, pending.getName());
+        String relay = outboundRelayState(started.getHeaders().get("Location").get(0));
+        assertEquals("__Host-RevetsecSamlPending-" + relay, pending.getName());
         assertTrue(pending.getSecure());
         assertTrue(pending.getHttpOnly());
         assertEquals(ResponseCookie.SameSite.NONE, pending.getSameSite().orElseThrow());
@@ -135,10 +191,50 @@ final class PlaygroundSamlTests {
         Response rejected = fixture.resources.samlAcs(malformed);
         assertEquals(400, rejected.getStatusCode());
         assertNull(session.identity);
+        assertNotNull(session.samlFlow);
+        assertTrue(rejected.getCookies().isEmpty());
+
+        Request correlated = malformed.copy().body(("SAMLResponse=PHJlamVjdGVkLz4%3D&RelayState=" + relay)
+                .getBytes(StandardCharsets.US_ASCII)).finish();
+        Response terminal = fixture.resources.samlAcs(correlated);
+        assertEquals(400, terminal.getStatusCode());
         assertNull(session.samlFlow);
-        assertTrue(rejected.getCookies().stream().anyMatch(cookie -> cookie.getName().equals(PlaygroundSaml.LOGIN_COOKIE)
+        assertTrue(terminal.getCookies().stream().anyMatch(cookie -> cookie.getName().equals(pending.getName())
                 && cookie.getMaxAge().orElseThrow().isZero()));
-        assertEquals(400, fixture.resources.samlAcs(malformed).getStatusCode());
+        assertTrue(fixture.resources.samlAcs(correlated).getCookies().isEmpty());
+    }
+
+    @Test void delayedLoginReturnPreservesTheNextTabsCookieAndSignedLogin() throws Exception {
+        MutableClock clock = new MutableClock(CLOCK.instant().minusSeconds(300));
+        Fixture fixture = fixture(clock);
+        BrowserSessions.Session browser = fixture.sessions.begin();
+        Response first = fixture.saml.begin(browser);
+        assertEquals(302, first.getStatusCode());
+        Request firstReturn = signedAuthenticationCallback(browser, first);
+        clock.now.set(CLOCK.instant().plusSeconds(1));
+        fixture.sessions.cleanup();
+
+        Response second = fixture.saml.begin(browser);
+        assertEquals(302, second.getStatusCode());
+        String firstCookie = first.getCookies().get(0).getName();
+        String secondCookie = second.getCookies().get(0).getName();
+        assertNotEquals(firstCookie, secondCookie);
+        Request secondReturn = signedAuthenticationCallback(browser, second);
+        var currentFlow = browser.samlFlow;
+        // One old POST was already in flight. Another carries the browser's current cookies.
+        for (Request late : List.of(firstReturn, firstReturn.copy().headers(headers ->
+                headers.put("Cookie", secondReturn.getHeaders().get("Cookie"))).finish())) {
+            Response ignored = fixture.resources.samlAcs(late);
+            assertEquals(400, ignored.getStatusCode());
+            assertTrue(ignored.getCookies().isEmpty());
+            assertSame(currentFlow, browser.samlFlow);
+        }
+        Response signedIn = fixture.resources.samlAcs(secondReturn);
+        assertEquals(302, signedIn.getStatusCode());
+        assertTrue(signedIn.getCookies().stream().anyMatch(cookie -> cookie.getName().equals(secondCookie)
+                && cookie.getMaxAge().orElseThrow().isZero()));
+        assertTrue(signedIn.getCookies().stream().noneMatch(cookie -> cookie.getName().equals(firstCookie)));
+        assertEquals(400, fixture.resources.samlAcs(secondReturn).getStatusCode());
     }
 
     @Test void callbackRejectsForeignOriginAndMalformedLogoutWithoutChangingSession() throws IOException {
@@ -173,7 +269,7 @@ final class PlaygroundSamlTests {
                 .body("SAMLResponse=%25".getBytes(StandardCharsets.US_ASCII)).build();
         assertEquals(400, fixture.resources.samlAcs(malformed).getStatusCode());
         assertNull(session.identity);
-        assertNull(session.samlFlow);
+        assertNotNull(session.samlFlow);
         assertEquals(400, fixture.resources.samlAcs(malformed).getStatusCode());
         assertEquals(403, fixture.resources.samlLogoutCallback(Request.withPath(HttpMethod.GET, "/saml/slo")
                 .headers(Map.of("Host", List.of("localhost:8443"), "Origin", List.of("null")))
@@ -190,7 +286,8 @@ final class PlaygroundSamlTests {
             Response begin = simulator.performHttpRequest(form("/saml/begin", session, "csrf=" + session.csrf))
                     .getResponse().orElseThrow();
             assertEquals(302, begin.getStatusCode());
-            assertEquals(PlaygroundSaml.LOGIN_COOKIE, begin.getCookies().get(0).getName());
+            assertEquals("__Host-RevetsecSamlPending-" + outboundRelayState(begin.getHeaders().get("Location").get(0)),
+                    begin.getCookies().get(0).getName());
             Response rejected = simulator.performHttpRequest(Request.withPath(HttpMethod.POST, "/saml/acs")
                     .headers(Map.of("Host", List.of("localhost:8443"),
                             "Content-Type", List.of("application/x-www-form-urlencoded")))
@@ -235,9 +332,62 @@ final class PlaygroundSamlTests {
         Response completed = fixture.resources.samlLogoutCallback(logoutCallback(session, genuine, flow.sealed));
         assertEquals(302, completed.getStatusCode());
         assertNull(session.samlLogout);
-        assertLogoutCookieCleared(completed);
+        assertLogoutCookieCleared(completed, flow.relayState);
         assertNull(session.identity);
         assertNull(session.samlReference);
+    }
+
+    @Test void delayedLogoutResponseHeadersPreserveASecondLogout() throws Exception {
+        for (boolean post : List.of(false, true)) {
+            Fixture fixture = fixture(CLOCK, post);
+            Map<String, String> jar = new LinkedHashMap<>();
+            BrowserSessions.Session first = authenticatedSession(fixture);
+            Response firstStart = fixture.saml.beginLogout(first);
+            applyCookies(jar, firstStart);
+            Request firstReturn = genuineLogoutReturn(first, firstStart, post, "_first-tab");
+
+            BrowserSessions.Session second = authenticatedSession(fixture);
+            Response secondStart = fixture.saml.beginLogout(second);
+            applyCookies(jar, secondStart);
+            Request secondReturn = genuineLogoutReturn(second, secondStart, post, "_second-tab");
+            String firstRelay = requireNonNull(first.samlLogout).relayState;
+            String secondRelay = requireNonNull(second.samlLogout).relayState;
+            assertNotEquals(firstRelay, secondRelay);
+
+            Response firstDone = fixture.resources.samlLogoutCallback(withCookies(firstReturn, jar));
+            assertEquals(302, firstDone.getStatusCode());
+            assertLogoutCookieCleared(firstDone, firstRelay);
+            applyCookies(jar, firstDone);
+            assertEquals(2, jar.size());
+            Response secondDone = fixture.resources.samlLogoutCallback(withCookies(secondReturn, jar));
+            assertEquals(302, secondDone.getStatusCode());
+            assertLogoutCookieCleared(secondDone, secondRelay);
+            applyCookies(jar, secondDone);
+            assertTrue(jar.isEmpty());
+        }
+    }
+
+    private static @NonNull Request genuineLogoutReturn(BrowserSessions.@NonNull Session session,
+            @NonNull Response start, boolean post, @NonNull String responseId) throws Exception {
+        String destination = "https://localhost:8443/saml/slo";
+        assertEquals(post ? 200 : 302, start.getStatusCode());
+        if (post) return postLogout(session, start, signedResponse(
+                postReturnXml(start, responseId, destination, "Success"), idpPrivateKey()), postFields(start).get("RelayState"));
+        return logoutCallback(session, logoutResponseQuery(start, responseId, destination, "Success"),
+                requireNonNull(session.samlLogout).sealed);
+    }
+
+    private static void applyCookies(@NonNull Map<String, String> jar, @NonNull Response response) {
+        for (ResponseCookie cookie : response.getCookies()) {
+            if (cookie.getMaxAge().orElseThrow().isZero()) jar.remove(cookie.getName());
+            else jar.put(cookie.getName(), cookie.getValue().orElseThrow());
+        }
+    }
+
+    private static @NonNull Request withCookies(@NonNull Request request, @NonNull Map<String, String> jar) {
+        String header = jar.entrySet().stream().map(pair -> pair.getKey() + "=" + pair.getValue())
+                .collect(java.util.stream.Collectors.joining("; "));
+        return request.copy().headers(headers -> headers.put("Cookie", List.of(header))).finish();
     }
 
     @Test void missingWrongOrDuplicatePendingCookiesDoNotBurnTheLogoutAttempt() throws Exception {
@@ -247,7 +397,7 @@ final class PlaygroundSamlTests {
         PlaygroundSaml.LogoutFlow flow = requireNonNull(session.samlLogout);
         String genuine = logoutResponseQuery(started, "_cookie-bound-completion",
                 "https://localhost:8443/saml/slo", "Success");
-        for (String cookie : List.of("", "wrong", flow.sealed + "; " + PlaygroundSaml.LOGOUT_COOKIE + "=duplicate")) {
+        for (String cookie : List.of("", "wrong", flow.sealed + "; " + PlaygroundSaml.LOGOUT_COOKIE_PREFIX + flow.relayState + "=duplicate")) {
             Response rejected = fixture.resources.samlLogoutCallback(logoutCallback(session, genuine,
                     cookie.isEmpty() ? null : cookie));
             assertEquals(400, rejected.getStatusCode());
@@ -256,7 +406,7 @@ final class PlaygroundSamlTests {
         Response completed = fixture.resources.samlLogoutCallback(logoutCallback(session, genuine, flow.sealed));
         assertEquals(302, completed.getStatusCode());
         assertNull(session.samlLogout);
-        assertLogoutCookieCleared(completed);
+        assertLogoutCookieCleared(completed, flow.relayState);
     }
 
     @Test void verifiedNonSuccessStatusEndsTheAttemptAndClearsItsCookie() throws Exception {
@@ -270,12 +420,12 @@ final class PlaygroundSamlTests {
         assertEquals(400, completed.getStatusCode());
         assertTrue(completed.getBody().orElseThrow().toString().contains("unsuccessful logout"));
         assertNull(session.samlLogout);
-        assertLogoutCookieCleared(completed);
+        assertLogoutCookieCleared(completed, flow.relayState);
         assertNull(session.identity);
         assertNull(session.samlReference);
     }
 
-    @Test void expiredLogoutAttemptClearsStateAndCookieOnEitherCallbackPath() throws Exception {
+    @Test void expiryRetiresTheMarkerAndOnlyARecognizedReturnClearsItsCookies() throws Exception {
         for (boolean malformed : new boolean[] {false, true}) {
             MutableClock clock = new MutableClock(CLOCK.instant());
             Fixture fixture = fixture(clock);
@@ -288,7 +438,8 @@ final class PlaygroundSamlTests {
             Response rejected = fixture.resources.samlLogoutCallback(logoutCallback(session, query, flow.sealed));
             assertEquals(400, rejected.getStatusCode());
             assertNull(session.samlLogout);
-            assertLogoutCookieCleared(rejected);
+            if (malformed) assertTrue(rejected.getCookies().isEmpty());
+            else assertLogoutCookieCleared(rejected, flow.relayState);
             assertNull(session.identity);
             assertNull(session.samlReference);
         }
@@ -321,7 +472,7 @@ final class PlaygroundSamlTests {
             Response completed = fixture.resources.samlLogoutCallback(logoutCallback(session, query, flow.sealed));
             assertEquals(302, completed.getStatusCode());
             assertNull(session.samlLogout);
-            assertLogoutCookieCleared(completed);
+            assertLogoutCookieCleared(completed, flow.relayState);
             assertNull(session.identity);
             assertNull(session.samlReference);
         }
@@ -416,8 +567,210 @@ final class PlaygroundSamlTests {
         assertEquals(400, fixture.resources.samlLogoutCallback(valid).getStatusCode()); assertNotNull(fresh.identity); assertEquals(200, protectedControl(fixture, fresh).getStatusCode());
     }
 
+    @Test void firstLoginChecksOverlappingLogoutWithOrWithoutAnExistingProviderSession() throws Exception {
+        for (boolean previouslyLoggedIn : List.of(false, true)) {
+            for (String index : List.of("different-session", "session-123", "")) {
+                Fixture fixture = fixture();
+                BrowserSessions.Session prior = previouslyLoggedIn ? authenticatedSession(fixture) : null;
+                BrowserSessions.Session browser = fixture.sessions.begin();
+                Response begun = fixture.saml.begin(browser);
+                assertEquals(302, begun.getStatusCode());
+                Request logout = signedLogoutRequest("_overlapping-logout", index, idpPrivateKey());
+                assertEquals(302, fixture.resources.samlLogoutCallback(logout).getStatusCode());
+                Response callback = fixture.resources.samlAcs(signedAuthenticationCallback(browser, begun));
+                if (index.equals("different-session")) {
+                    assertEquals(302, callback.getStatusCode());
+                    if (prior != null) assertNotNull(prior.identity);
+                } else {
+                    assertEquals(400, callback.getStatusCode());
+                    assertNull(browser.identity);
+                    assertNull(browser.samlFlow);
+                    assertTrue(callback.getCookies().stream().noneMatch(c -> c.getName().equals(BrowserSessions.COOKIE)));
+                    if (prior != null) assertNoAccess(fixture, prior);
+                    Response fresh = fixture.saml.begin(browser);
+                    assertEquals(302, fixture.resources.samlAcs(signedAuthenticationCallback(browser, fresh)).getStatusCode());
+                }
+            }
+        }
+    }
+
+    @Test void selectorCapacityCancelsOnlyOlderAttemptsAndMakesRoomForFreshLogin() throws Exception {
+        Fixture fixture = fixture();
+        BrowserSessions.Session older = fixture.sessions.begin();
+        Response oldRequest = fixture.saml.begin(older);
+        PrivateKey key = idpPrivateKey();
+        for (int batch = 0; batch < 4; batch++) {
+            List<String> indexes = new ArrayList<>();
+            for (int index = 0; index < 32; index++) indexes.add("other-" + batch + "-" + index);
+            assertEquals(302, fixture.resources.samlLogoutCallback(
+                    signedLogoutRequest("_batch-" + batch, indexes, key)).getStatusCode());
+        }
+        BrowserSessions.Session newer = fixture.sessions.begin();
+        Response newRequest = fixture.saml.begin(newer);
+        assertEquals(302, fixture.resources.samlLogoutCallback(
+                signedLogoutRequest("_duplicate-selector", "other-0-0", key)).getStatusCode());
+        assertNotNull(older.samlFlow);
+        assertEquals(302, fixture.resources.samlLogoutCallback(
+                signedLogoutRequest("_one-more", "other-extra", key)).getStatusCode());
+        assertNull(older.samlFlow);
+        assertEquals(400, fixture.resources.samlAcs(signedAuthenticationCallback(older, oldRequest)).getStatusCode());
+        assertEquals(302, fixture.resources.samlAcs(signedAuthenticationCallback(newer, newRequest)).getStatusCode());
+        Response fresh = fixture.saml.begin(older);
+        assertEquals(302, fixture.resources.samlAcs(signedAuthenticationCallback(older, fresh)).getStatusCode());
+    }
+
+    @Test void providerSessionDeadlineBoundsTheLocalSessionAndItsCookie() throws Exception {
+        var clock = new MutableClock(CLOCK.instant());
+        Fixture fixture = fixture(clock);
+        BrowserSessions.Session browser = fixture.sessions.begin();
+        Response tooShort = fixture.resources.samlAcs(signedAuthenticationCallback(
+                browser, fixture.saml.begin(browser), clock.instant().plusMillis(999)));
+        assertEquals(400, tooShort.getStatusCode());
+        assertTrue(tooShort.getCookies().stream().noneMatch(value -> value.getName().equals(BrowserSessions.COOKIE)));
+        assertTrue(fixture.sessions.isActive(browser));
+        assertNull(browser.identity);
+        assertNull(browser.samlFlow);
+        Instant deadline = clock.instant().plusSeconds(1);
+        Response completed = fixture.resources.samlAcs(signedAuthenticationCallback(
+                browser, fixture.saml.begin(browser), deadline));
+        assertEquals(302, completed.getStatusCode());
+        ResponseCookie cookie = completed.getCookies().stream()
+                .filter(value -> value.getName().equals(BrowserSessions.COOKIE)).findFirst().orElseThrow();
+        assertEquals(Duration.ofSeconds(1), cookie.getMaxAge().orElseThrow());
+        Request request = Request.withPath(HttpMethod.GET, "/").headers(Map.of("Cookie",
+                List.of(BrowserSessions.COOKIE + "=" + cookie.getValue().orElseThrow()))).build();
+        clock.now.set(deadline.minusNanos(1));
+        assertTrue(fixture.sessions.find(request).isPresent());
+        clock.now.set(deadline);
+        assertTrue(fixture.sessions.find(request).isEmpty());
+        BrowserSessions.Session late = fixture.sessions.begin();
+        Response refused = fixture.resources.samlAcs(signedAuthenticationCallback(late, fixture.saml.begin(late), deadline));
+        assertEquals(400, refused.getStatusCode());
+        assertTrue(refused.getCookies().stream().noneMatch(value -> value.getName().equals(BrowserSessions.COOKIE)));
+    }
+
+    @Test void logoutWithholdsBothBindingsWhenTheirCookiesExpireDuringPreparation() throws Exception {
+        for (boolean post : List.of(false, true)) {
+            var sessionClock = new MutableClock(CLOCK.instant());
+            Fixture fixture = fixture(sessionClock, post);
+            var session = authenticatedSession(fixture);
+            var saml = requireNonNull(PlaygroundSaml.fromEnvironment(fixture.environment, fixture.config,
+                    fixture.sessions, fixture.views, CLOCK));
+            Response login = saml.begin(session);
+            assertEquals(302, login.getStatusCode());
+            String loginCookie = login.getCookies().get(0).getName();
+
+            // The SP prepares a five-minute request; the session store publishes it with 999ms left.
+            sessionClock.now.set(CLOCK.instant().plus(Duration.ofMinutes(5)).minusMillis(999));
+            Response response = saml.beginLogout(session);
+            assertEquals(503, response.getStatusCode());
+            assertFalse(response.getHeaders().containsKey("Location"));
+            assertEquals(1, response.getCookies().size());
+            ResponseCookie cleared = response.getCookies().get(0);
+            assertEquals(loginCookie, cleared.getName());
+            assertEquals(Duration.ZERO, cleared.getMaxAge().orElseThrow());
+            assertNull(session.samlLogout);
+            assertNull(session.identity);
+            assertTrue(session.authenticationClosed);
+            assertEquals(0, fixture.sessions.size());
+        }
+    }
+
+    @Test void logoutBindingOutlivesAuthenticationAndIsRetiredAfterTheSignedReturn() throws Exception {
+        for (boolean post : List.of(false, true)) {
+            var clock = new MutableClock(CLOCK.instant());
+            Fixture fixture = fixture(clock, post);
+            Instant deadline = clock.instant().plusSeconds(37);
+            BrowserSessions.Session session = authenticatedSession(fixture, deadline);
+            clock.now.set(deadline.minusSeconds(1));
+            Response started = fixture.resources.samlBeginLogout(form("/saml/logout", session, "csrf=" + session.csrf));
+            assertEquals(post ? 200 : 302, started.getStatusCode());
+            PlaygroundSaml.LogoutFlow flow = requireNonNull(session.samlLogout);
+            ResponseCookie binding = started.getCookies().stream()
+                    .filter(cookie -> cookie.getName().equals(PlaygroundSaml.LOGOUT_BINDING_PREFIX + flow.relayState)).findFirst().orElseThrow();
+            assertEquals(session.id, binding.getValue().orElseThrow());
+            assertEquals(Duration.between(clock.instant(), flow.expires), binding.getMaxAge().orElseThrow());
+            assertTrue(started.getCookies().stream().noneMatch(cookie -> cookie.getName().equals(BrowserSessions.COOKIE)));
+
+            clock.now.set(deadline.plusSeconds(1));
+            assertNoAccess(fixture, session);
+            BrowserSessions.Session replacement = fixture.sessions.begin();
+            String receiver = "https://localhost:8443/saml/slo";
+            Request callback = post
+                    ? postLogout(session, started, signedResponse(postReturnXml(started, "_late-return", receiver, "Success"),
+                            idpPrivateKey()), postFields(started).get("RelayState"))
+                    : logoutCallback(session, logoutResponseQuery(started, "_late-return", receiver, "Success"), flow.sealed);
+            // A newly opened browser session can coexist with the outstanding logout.
+            callback = callback.copy().headers(headers -> headers.put("Cookie", List.of(headers.get("Cookie").get(0)
+                    + "; " + BrowserSessions.COOKIE + "=" + replacement.id))).finish();
+            assertSame(session, fixture.sessions.findForSamlLogout(callback, flow.relayState).orElseThrow());
+            Response completed = fixture.resources.samlLogoutCallback(callback);
+            assertEquals(302, completed.getStatusCode());
+            assertLogoutCookieCleared(completed, flow.relayState);
+            assertTrue(fixture.sessions.findForSamlLogout(callback, flow.relayState).isEmpty());
+            assertSame(replacement, fixture.sessions.find(callback).orElseThrow());
+            assertEquals(1, fixture.sessions.size());
+        }
+    }
+
+    @Test void homeFormActionsIncludeSelectedLogoutAndExcludeOtherBindingAndReturnOnlyOrigins() throws Exception {
+        for (boolean post : List.of(false, true)) {
+            Fixture fixture = fixture(CLOCK, post);
+            Path metadata = Path.of(fixture.environment.get("PLAYGROUND_SAML_METADATA_FILE"));
+            Files.writeString(metadata, Files.readString(metadata)
+                    .replace("https://idp.example.test/slo-post", "https://post.example.test/end")
+                    .replace("https://idp.example.test/slo", "https://redirect.example.test/end"));
+            PlaygroundConfig config = PlaygroundConfig.fromEnvironment(Map.of(
+                    "PLAYGROUND_OIDC_AUTHORIZATION_ORIGINS", "https://authorize.example.test https://login.example.test",
+                    "PLAYGROUND_OIDC_FORM_POST_ORIGIN", "https://return.example.test"));
+            PlaygroundSaml saml = requireNonNull(PlaygroundSaml.fromEnvironment(fixture.environment, config,
+                    fixture.sessions, fixture.views, CLOCK));
+            PlaygroundResources resources = new PlaygroundResources(config, fixture.sessions, fixture.views,
+                    new PlaygroundOidc(fixture.sessions, fixture.views, CLOCK), HttpClient.newHttpClient(),
+                    token -> { throw new AssertionError(); }, saml);
+            Response home = resources.index(Request.withPath(HttpMethod.GET, "/")
+                    .headers(Map.of("Host", List.of("localhost:8443"))).build());
+            String csp = home.getHeaders().get("Content-Security-Policy").get(0);
+            Request logoutOriginAtAcs = Request.withPath(HttpMethod.POST, "/saml/acs").headers(Map.of(
+                    "Host", List.of("localhost:8443"), "Origin", List.of(saml.logoutOrigin().toString()))).build();
+            assertEquals(403, resources.samlAcs(logoutOriginAtAcs).getStatusCode());
+            Request redirectOriginAtSlo = Request.withPath(HttpMethod.GET, "/saml/slo").headers(Map.of(
+                    "Host", List.of("localhost:8443"), "Origin", List.of("https://redirect.example.test"))).build();
+            assertEquals(400, resources.samlLogoutCallback(redirectOriginAtSlo).getStatusCode());
+            assertTrue(csp.contains("form-action 'self' https://authorize.example.test https://idp.example.test "
+                    + "https://login.example.test " + (post ? "https://post.example.test;" : "https://redirect.example.test;")), csp);
+        }
+    }
+
+    @Test void metadataEndpointOriginsMatchBrowserCallbacksAndPostFormPolicy() throws Exception {
+        Fixture fixture = fixture(CLOCK, true);
+        Path metadata = Path.of(fixture.environment.get("PLAYGROUND_SAML_METADATA_FILE"));
+        Files.writeString(metadata, Files.readString(metadata).replace("Location=\"https://idp.example.test/sso",
+                "Location=\"HTTPS://IDP.EXAMPLE.TEST:443/sso").replace("Location=\"https://idp.example.test/slo-post",
+                "Location=\"https://LOGOUT.EXAMPLE.TEST:443/slo-post"));
+        PlaygroundSaml app = requireNonNull(PlaygroundSaml.fromEnvironment(fixture.environment,
+                fixture.config, fixture.sessions, fixture.views, CLOCK));
+        assertEquals("https://idp.example.test", app.identityProviderOrigin().toString());
+        BrowserSessions.Session initial = fixture.sessions.begin();
+        Response callback = app.callback(signedAuthenticationCallback(initial, app.begin(initial)));
+        assertEquals(302, callback.getStatusCode());
+        BrowserSessions.Session signedIn = authenticatedSession(fixture);
+        Response logout = app.beginLogout(signedIn);
+        assertEquals(200, logout.getStatusCode());
+        assertTrue(logout.getHeaders().get("Content-Security-Policy").get(0).contains("form-action https://logout.example.test;"));
+        Request request = postIdpRequest("_canonical-post", "unrelated", idpPrivateKey())
+                .copy().headers(h -> h.put("Origin", List.of("https://logout.example.test"))).finish();
+        assertEquals(200, app.logoutCallback(request).getStatusCode());
+    }
+
     @Test void cancellationAfterRealValidationBeforeRotationWithholdsAuthorityWithoutStoreSessionDeadlock() throws Exception {
-        Fixture fixture = fixture(); BrowserSessions.Session session = authenticatedSession(fixture);
+        for (boolean initialLogin : List.of(false, true))
+            verifyLogoutDuringCallback(initialLogin);
+    }
+
+    private void verifyLogoutDuringCallback(boolean initialLogin) throws Exception {
+        Fixture fixture = fixture();
+        BrowserSessions.Session session = initialLogin ? fixture.sessions.begin() : authenticatedSession(fixture);
         Response pending = fixture.resources.samlBegin(form("/saml/begin", session, "csrf=" + session.csrf));
         Request genuine = signedAuthenticationCallback(session, pending);
         Field spField = PlaygroundSaml.class.getDeclaredField("sp"); spField.setAccessible(true);
@@ -438,7 +791,9 @@ final class PlaygroundSamlTests {
             Future<Response> closing = workers.submit(() -> fixture.resources.samlLogoutCallback(logout));
             assertEquals(302, closing.get(1, TimeUnit.SECONDS).getStatusCode());
             release.countDown(); Response refused = callback.get(2, TimeUnit.SECONDS);
-            assertEquals(400, refused.getStatusCode()); assertTrue(refused.getCookies().stream().noneMatch(c -> c.getName().equals(BrowserSessions.COOKIE))); assertNoAccess(fixture, session);
+            assertEquals(400, refused.getStatusCode()); assertTrue(refused.getCookies().stream().noneMatch(c -> c.getName().equals(BrowserSessions.COOKIE))); assertNull(session.samlFlow);
+            if (initialLogin) assertNull(session.identity);
+            else assertNoAccess(fixture, session);
         } finally { release.countDown(); cacheField.set(sp, original); workers.shutdownNow(); assertTrue(workers.awaitTermination(3, TimeUnit.SECONDS)); }
     }
 
@@ -454,7 +809,7 @@ final class PlaygroundSamlTests {
 
     @Test void localCloseCancelsOtherAuthPendingAndHeldObjectCannotRotateButFreshBootstrapCan() throws Exception {
         Fixture fixture = fixture(); BrowserSessions.Session old = authenticatedSession(fixture); JsonObject priorIdentity = requireNonNull(old.identity);
-        URI issuer = URI.create("https://oidc-fixture.invalid");
+        URI issuer = URI.create(fixture.config.issuer);
         var metadata = OidcProviderMetadata.withIssuer(issuer.toString()).authorizationEndpoint(issuer.resolve("/authorize")).tokenEndpoint(issuer.resolve("/token")).jwksUri(issuer.resolve("/jwks")).tokenEndpointAuthMethodsSupported(Set.of("none")).build();
         OidcClient client = OidcClient.withProviderMetadata(metadata).clientId("fixture").redirectUri(fixture.config.callbackUri()).clientAuthentication(ClientAuthentication.noneInstance()).clock(CLOCK).build();
         PlaygroundOidc oidc = new PlaygroundOidc(fixture.sessions, fixture.views, CLOCK);
@@ -514,8 +869,12 @@ final class PlaygroundSamlTests {
         assertNull(session.identity); assertNull(session.samlReference);
     }
 
-    @Test void postSloIsSelectedAtTrustedStartupAndCompletesGenuineCorrelatedReturn() throws Exception {
-        Fixture fixture = fixture(CLOCK, true);
+    @Test void postOnlyLogoutProviderCompletesGenuineCorrelatedReturn() throws Exception {
+        Fixture fixture = fixture(CLOCK, true, false);
+        Map<String, String> redirect = new LinkedHashMap<>(fixture.environment);
+        redirect.remove("PLAYGROUND_SAML_LOGOUT_BINDING");
+        assertThrows(IllegalArgumentException.class,
+                () -> PlaygroundSaml.fromEnvironment(redirect, fixture.config, fixture.sessions, fixture.views, CLOCK));
         BrowserSessions.Session session = authenticatedSession(fixture);
         Response begun = fixture.resources.samlBeginLogout(form("/saml/logout", session, "csrf=" + session.csrf));
         assertEquals(200, begun.getStatusCode(), "Trusted POST profile must render the actual SLO form");
@@ -529,7 +888,7 @@ final class PlaygroundSamlTests {
                 + "IssueInstant='2026-10-10T00:00:00Z' Destination='https://localhost:8443/saml/slo' InResponseTo='" + id.group(1) + "'>"
                 + "<a:Issuer>https://idp.example.test/</a:Issuer><p:Status><p:StatusCode Value='urn:oasis:names:tc:SAML:2.0:status:Success'/></p:Status></p:LogoutResponse>";
         Response completed = fixture.resources.samlLogoutCallback(postLogout(session, begun, signedResponse(xml, idpPrivateKey()), fields.get("RelayState")));
-        assertEquals(302, completed.getStatusCode()); assertNull(session.samlLogout); assertLogoutCookieCleared(completed);
+        assertEquals(302, completed.getStatusCode()); assertNull(session.samlLogout); assertLogoutCookieCleared(completed, fields.get("RelayState"));
         assertEquals(400, fixture.resources.samlLogoutCallback(postLogout(session, begun, signedResponse(xml, idpPrivateKey()), fields.get("RelayState"))).getStatusCode());
     }
 
@@ -543,18 +902,24 @@ final class PlaygroundSamlTests {
     }
 
     private static @NonNull Request postLogout(BrowserSessions.@NonNull Session session, @NonNull Response begun, @NonNull String xml, @Nullable String relay) {
-        String pending = begun.getCookies().stream().filter(c -> c.getName().equals(PlaygroundSaml.LOGOUT_COOKIE)).findFirst().orElseThrow().getValue().orElseThrow();
+        String handle = postFields(begun).get("RelayState");
+        String pending = begun.getCookies().stream().filter(c -> c.getName().equals(PlaygroundSaml.LOGOUT_COOKIE_PREFIX + handle)).findFirst().orElseThrow().getValue().orElseThrow();
         String body = "SAMLResponse=" + URLEncoder.encode(Base64.getEncoder().encodeToString(xml.getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8)
                 + (relay == null ? "" : "&RelayState=" + URLEncoder.encode(relay, StandardCharsets.UTF_8));
         return Request.withPath(HttpMethod.POST, "/saml/slo").headers(Map.of("Host", List.of("localhost:8443"), "Origin", List.of("https://idp.example.test"),
-                "Cookie", List.of(BrowserSessions.COOKIE + "=" + session.id + "; " + PlaygroundSaml.LOGOUT_COOKIE + "=" + pending), "Content-Type", List.of("application/x-www-form-urlencoded"))).body(body.getBytes(StandardCharsets.US_ASCII)).build();
+                "Cookie", List.of(PlaygroundSaml.LOGOUT_BINDING_PREFIX + handle + "=" + session.id + "; " + PlaygroundSaml.LOGOUT_COOKIE_PREFIX + handle + "=" + pending), "Content-Type", List.of("application/x-www-form-urlencoded"))).body(body.getBytes(StandardCharsets.US_ASCII)).build();
     }
 
     private static BrowserSessions.@NonNull Session authenticatedSession(@NonNull Fixture fixture) throws Exception {
+        return authenticatedSession(fixture, null);
+    }
+
+    private static BrowserSessions.@NonNull Session authenticatedSession(@NonNull Fixture fixture,
+            @Nullable Instant deadline) throws Exception {
         BrowserSessions.Session initial = fixture.sessions.begin();
         Response begun = fixture.resources.samlBegin(form("/saml/begin", initial, "csrf=" + initial.csrf));
         assertEquals(302, begun.getStatusCode());
-        Request callback = signedAuthenticationCallback(initial, begun);
+        Request callback = signedAuthenticationCallback(initial, begun, deadline);
         Response completed = fixture.resources.samlAcs(callback);
         assertEquals(302, completed.getStatusCode());
         ResponseCookie browserCookie = completed.getCookies().stream()
@@ -568,6 +933,11 @@ final class PlaygroundSamlTests {
     }
 
     private static @NonNull Request signedAuthenticationCallback(BrowserSessions.@NonNull Session initial, @NonNull Response begun) throws Exception {
+        return signedAuthenticationCallback(initial, begun, null);
+    }
+
+    private static @NonNull Request signedAuthenticationCallback(BrowserSessions.@NonNull Session initial,
+            @NonNull Response begun, @Nullable Instant providerExpiry) throws Exception {
         String requestId = outboundRequestId(begun.getHeaders().get("Location").get(0));
         ResponseCookie pendingCookie = begun.getCookies().get(0);
         String assertion = "<a:Assertion ID='_playground-assertion' Version='2.0' "
@@ -582,7 +952,8 @@ final class PlaygroundSamlTests {
                 + "<a:Conditions NotBefore='2026-10-09T23:59:00Z' NotOnOrAfter='2026-10-10T00:05:00Z'>"
                 + "<a:AudienceRestriction><a:Audience>https://localhost:8443/saml/metadata</a:Audience>"
                 + "</a:AudienceRestriction></a:Conditions>"
-                + "<a:AuthnStatement AuthnInstant='2026-10-10T00:00:00Z' SessionIndex='session-123'>"
+                + "<a:AuthnStatement AuthnInstant='2026-10-10T00:00:00Z' SessionIndex='session-123'"
+                + (providerExpiry == null ? "" : " SessionNotOnOrAfter='" + providerExpiry + "'") + ">"
                 + "<a:AuthnContext><a:AuthnContextClassRef>urn:example:password"
                 + "</a:AuthnContextClassRef></a:AuthnContext></a:AuthnStatement>"
                 + "</a:Assertion>";
@@ -621,20 +992,22 @@ final class PlaygroundSamlTests {
     private static void assertPreserved(BrowserSessions.@NonNull Session session,
             PlaygroundSaml.@NonNull LogoutFlow flow, @NonNull Response response) {
         assertSame(flow, session.samlLogout);
-        assertTrue(response.getCookies().stream().noneMatch(cookie -> cookie.getName().equals(PlaygroundSaml.LOGOUT_COOKIE)));
+        assertTrue(response.getCookies().stream().noneMatch(cookie -> cookie.getName().equals(PlaygroundSaml.LOGOUT_COOKIE_PREFIX + flow.relayState)));
         assertNull(session.identity);
         assertNull(session.samlReference);
     }
 
-    private static void assertLogoutCookieCleared(@NonNull Response response) {
-        assertTrue(response.getCookies().stream().anyMatch(cookie -> cookie.getName().equals(PlaygroundSaml.LOGOUT_COOKIE)
-                && cookie.getMaxAge().orElseThrow().isZero()));
+    private static void assertLogoutCookieCleared(@NonNull Response response, @NonNull String relay) {
+        for (String name : List.of(PlaygroundSaml.LOGOUT_COOKIE_PREFIX + relay, PlaygroundSaml.LOGOUT_BINDING_PREFIX + relay))
+            assertTrue(response.getCookies().stream().anyMatch(cookie -> cookie.getName().equals(name)
+                    && cookie.getMaxAge().orElseThrow().isZero()));
     }
 
     private static @NonNull Request logoutCallback(BrowserSessions.@NonNull Session session,
             @NonNull String query, @Nullable String pendingCookie) {
-        String cookies = BrowserSessions.COOKIE + "=" + session.id
-                + (pendingCookie == null ? "" : "; " + PlaygroundSaml.LOGOUT_COOKIE + "=" + pendingCookie);
+        String relay = requireNonNull(session.samlLogout).relayState;
+        String cookies = PlaygroundSaml.LOGOUT_BINDING_PREFIX + relay + "=" + session.id
+                + (pendingCookie == null ? "" : "; " + PlaygroundSaml.LOGOUT_COOKIE_PREFIX + relay + "=" + pendingCookie);
         // Browser navigations may omit Origin; a callback still has to prove its SAML and pending bindings.
         return Request.withRawUrl(HttpMethod.GET, "/saml/slo" + (query.isEmpty() ? "" : "?" + query))
                 .headers(Map.of("Host", List.of("localhost:8443"), "Cookie", List.of(cookies))).build();
@@ -718,13 +1091,21 @@ final class PlaygroundSamlTests {
 
     private static @NonNull Request signedLogoutRequest(@NonNull String id, @NonNull String sessionIndex,
             @NonNull PrivateKey key) throws Exception {
+        return signedLogoutRequest(id, sessionIndex.isEmpty() ? List.of() : List.of(sessionIndex), key);
+    }
+
+    private static @NonNull Request signedLogoutRequest(@NonNull String id,
+            @NonNull List<@NonNull String> sessionIndexes, @NonNull PrivateKey key) throws Exception {
+        StringBuilder indexes = new StringBuilder();
+        for (String index : sessionIndexes)
+            indexes.append("<p:SessionIndex>").append(index).append("</p:SessionIndex>");
         String xml = "<p:LogoutRequest xmlns:p='urn:oasis:names:tc:SAML:2.0:protocol' "
                 + "xmlns:a='urn:oasis:names:tc:SAML:2.0:assertion' ID='" + id + "' Version='2.0' "
                 + "IssueInstant='2026-10-10T00:00:00Z' Destination='https://localhost:8443/saml/slo'>"
                 + "<a:Issuer>https://idp.example.test/</a:Issuer>"
                 + "<a:NameID Format='urn:oasis:names:tc:SAML:2.0:nameid-format:persistent' "
                 + "NameQualifier='https://idp.example.test/'>alice</a:NameID>"
-                + "<p:SessionIndex>" + sessionIndex + "</p:SessionIndex></p:LogoutRequest>";
+                + indexes + "</p:LogoutRequest>";
         return Request.withRawUrl(HttpMethod.GET, "/saml/slo?" + signedRedirectQuery("SAMLRequest", xml, null, key))
                 .headers(Map.of("Host", List.of("localhost:8443"),
                         "Origin", List.of("https://idp.example.test"))).build();
@@ -762,6 +1143,10 @@ final class PlaygroundSamlTests {
     }
 
     private @NonNull Fixture fixture(@NonNull Clock clock, boolean post) throws IOException {
+        return fixture(clock, post, true);
+    }
+
+    private @NonNull Fixture fixture(@NonNull Clock clock, boolean post, boolean redirectLogout) throws IOException {
         String idpCertificate = resource("idp-signing-rsa-2048-cert.pem");
         String encoded = idpCertificate.replace("-----BEGIN CERTIFICATE-----", "")
                 .replace("-----END CERTIFICATE-----", "").replaceAll("\\s", "");
@@ -773,8 +1158,8 @@ final class PlaygroundSamlTests {
                 + encoded + "</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>"
                 + "<md:SingleSignOnService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\" "
                 + "Location=\"https://idp.example.test/sso\"/>"
-                + "<md:SingleLogoutService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\" "
-                + "Location=\"https://idp.example.test/slo\"/>"
+                + (redirectLogout ? "<md:SingleLogoutService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\" "
+                + "Location=\"https://idp.example.test/slo\"/>" : "")
                 + "<md:SingleLogoutService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" Location=\"https://idp.example.test/slo-post\"/>"
                 + "</md:IDPSSODescriptor></md:EntityDescriptor>";
         Path metadataFile = Files.writeString(directory.resolve("idp.xml"), metadata);
@@ -782,6 +1167,7 @@ final class PlaygroundSamlTests {
         Path signingCertificate = Files.writeString(directory.resolve("sp.crt"), resource("sp-signing-rsa-2048-cert.pem"));
         Map<String, String> environment = new LinkedHashMap<>(Map.of(
                 "PLAYGROUND_SAML_METADATA_FILE", metadataFile.toString(),
+                "PLAYGROUND_SAML_METADATA_ACQUIRED_AT", clock.instant().toString(),
                 "PLAYGROUND_SAML_IDP_ENTITY_ID", "https://idp.example.test/",
                 "PLAYGROUND_SAML_CONNECTION_ID", "example-connection",
                 "PLAYGROUND_SAML_SIGNING_KEY_FILE", signingKey.toString(),

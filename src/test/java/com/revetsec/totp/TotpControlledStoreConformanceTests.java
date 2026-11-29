@@ -15,6 +15,8 @@
  */
 package com.revetsec.totp;
 
+import com.revetsec.conformance.store.TotpStoreConformanceTests;
+
 import com.revetsec.StoreTemporalCondition;
 import com.revetsec.StoreTimeObservation;
 import com.revetsec.internal.StoreTimeAccess;

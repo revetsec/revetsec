@@ -22,6 +22,7 @@ import com.revetsec.jose.*;
 import com.revetsec.json.*;
 import java.time.*;
 import java.util.*;
+import java.util.function.Supplier;
 import javax.annotation.concurrent.ThreadSafe;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -68,9 +69,9 @@ final class IntrospectionResponse {
 		this.notBefore = notBefore;
 	}
 
-	static @NonNull IntrospectionResponse parse(@NonNull RawResponse response, @NonNull Instant requestStart) {
+	static @NonNull IntrospectionResponse parse(@NonNull RawResponse response, @NonNull Supplier<@NonNull Instant> dateReference) {
 		if (response.status() != 200)
-			throw TokenResponseParser.error(response, requestStart);
+			throw TokenResponseParser.error(response, dateReference);
 		byte[] body = response.body();
 		try {
 			JsonValue value = com.revetsec.internal.json.JsonCodec.parse(body, com.revetsec.internal.json.JsonLimits.protocolDocument(Limits.HTTP_RESPONSE_BODY_SIZE.getDefaultIntValue()));

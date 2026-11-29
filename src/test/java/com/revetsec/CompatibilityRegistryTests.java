@@ -33,6 +33,7 @@ final class CompatibilityRegistryTests {
         for (String name : new String[] {
                 "AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS",
                 "ClientAssertionAudience.TOKEN_ENDPOINT",
+                "OAuthClient.Builder.googleDeviceAuthorizationCompatibility(true)",
                 "OidcIssuerPolicy.fromMicrosoftEntraMultiTenant",
                 "ScimCompatibility.strictInstance()",
                 "microsoftEntraIdInstance()",

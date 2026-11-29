@@ -10,7 +10,7 @@ Include the affected Revetsec artifact and version (or commit), a concise descri
 
 You should receive an acknowledgment within 3 business days. We will work with you on a coordinated disclosure timeline appropriate to the severity of the issue. Fixed vulnerabilities are published as GitHub Security Advisories, and the CHANGELOG entry for the fixing release names the GHSA or CVE ID.
 
-GitHub private vulnerability reporting is planned for these repositories but is not enabled yet. Once it is, you can also report through a repository's **Security** tab. A `security.txt` will be published at `https://revetsec.com/.well-known/security.txt` once the website exists.
+GitHub private vulnerability reporting is planned for these repositories but is not enabled yet. Once it is, you can also report through a repository's **Security** tab. The website’s [security contact file](https://www.revetsec.com/.well-known/security.txt) lists the reporting address and disclosure policy.
 
 ## Supported Versions
 

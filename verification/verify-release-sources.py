@@ -26,6 +26,10 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+from release_artifacts import ARTIFACTS, source_repository
+from release_claims import check_claims_audit
+from release_plan import component_plan
+
 
 NAMESPACE = "http://maven.apache.org/POM/4.0.0"
 NS = {"m": NAMESPACE}
@@ -42,7 +46,7 @@ ACTIVE_TEXT_SUFFIXES = {
 }
 ACTIVE_RELEASE_ROOTS = (
 	".github", "src/main", "docs", "examples", "conformance", "differential", "fuzz",
-	"interop", "verification", "scripts",
+	"interop", "verification", "scripts", "store-conformance",
 )
 ACTIVE_RELEASE_FILES = (
 	"pom.xml", "README.md", "CONTRIBUTING.md", "CHANGELOG.md", "COMPATIBILITY.md", "SECURITY.md",
@@ -89,16 +93,96 @@ def require_release_changelog(path, version):
 		raise SourcePolicyError(f"{path} still describes {version}-SNAPSHOT as unreleased")
 
 
-def require_claims_audit(path):
+def require_claims_audit(path, version):
 	if path.is_symlink() or not path.is_file():
 		raise SourcePolicyError(f"security claims audit is missing: {path}")
 	try:
-		contents = path.read_text(encoding="utf-8")
-	except (OSError, UnicodeError) as exception:
+		data = path.read_bytes()
+	except OSError as exception:
 		raise SourcePolicyError(f"cannot read security claims audit {path}: {exception}") from exception
-	for heading in ("Approved", "Narrowed", "Rejected"):
-		if not re.search(rf"^## {heading}\s*$", contents, re.MULTILINE):
-			raise SourcePolicyError(f"security claims audit is missing the {heading} section")
+	check_claims_audit(data, version, SourcePolicyError)
+
+
+def require_store_kit(repository, expected_version):
+	kit = repository / "store-conformance"
+	if kit.is_symlink() or (kit / "consumer").is_symlink():
+		raise SourcePolicyError("store kit sources must be part of the core checkout")
+	artifact = "revetsec-store-conformance"
+	project = load_pom(kit / "pom.xml")
+	consumer = load_pom(kit / "consumer/pom.xml")
+	if (text(project, "m:groupId"), text(project, "m:artifactId")) != ("com.revetsec", artifact):
+		raise SourcePolicyError("store kit coordinates differ from its published artifact")
+	for pom, dependency_name, scope in ((project, "revetsec", "compile"), (consumer, artifact, "test")):
+		if text(pom, "m:version") != expected_version:
+			raise SourcePolicyError(f"store kit and consumer must match core {expected_version}")
+		dependencies = [item for item in pom.findall("m:dependencies/m:dependency", NS)
+			if text(item, "m:groupId") == "com.revetsec" and text(item, "m:artifactId") == dependency_name]
+		if len(dependencies) != 1:
+			raise SourcePolicyError(f"store kit or consumer lacks its direct {dependency_name} dependency")
+		dependency = dependencies[0]
+		version = text(dependency, "m:version")
+		if version == "${revetsec.version}":
+			version = text(pom, "m:properties/m:revetsec.version")
+		if (version not in ("${project.version}", expected_version)
+				or (text(dependency, "m:scope") or "compile") != scope):
+			raise SourcePolicyError(f"store kit or consumer selects the wrong {dependency_name} dependency")
+	if text(project, "m:scm/m:url") != "https://github.com/revetsec/revetsec":
+		raise SourcePolicyError("store kit must name the core SCM repository")
+	if not expected_version.endswith("-SNAPSHOT") and text(project, "m:scm/m:tag") != f"v{expected_version}":
+		raise SourcePolicyError("store kit must name the core release SCM tag")
+
+	readme_path = kit / "README.md"
+	if readme_path.is_symlink() or not readme_path.is_file():
+		raise SourcePolicyError("store kit installation README is missing")
+	try:
+		readme = readme_path.read_text(encoding="utf-8")
+	except (OSError, UnicodeError) as exception:
+		raise SourcePolicyError(f"cannot read store kit installation README: {exception}") from exception
+	versions = []
+	for snippet in re.findall(r"^```xml[ \t]*\n(.*?)^```[ \t]*$", readme, re.MULTILINE | re.DOTALL):
+		try:
+			example = ET.fromstring(f"<example>{snippet}</example>")
+		except ET.ParseError as exception:
+			raise SourcePolicyError("invalid XML in the store kit installation example") from exception
+		for item in example.iter("dependency"):
+			if item.findtext("groupId") == "com.revetsec" and item.findtext("artifactId") == artifact:
+				if item.findtext("scope") != "test":
+					raise SourcePolicyError("store kit installation example must use test scope")
+				versions.append(item.findtext("version"))
+	if set(versions) != {expected_version}:
+		raise SourcePolicyError(f"store kit installation example must use {expected_version}")
+
+
+def require_installation_examples(repository, expected):
+	"""Check the dependencies an application is told to install in each build tool."""
+	path = repository / "README.md"
+	if path.is_symlink() or not path.is_file():
+		raise SourcePolicyError(f"installation README is missing: {path}")
+	readme = path.read_text(encoding="utf-8")
+	section = re.search(r"^### Installation[ \t]*\n(.*?)(?=^#{1,3} |\Z)", readme, re.MULTILINE | re.DOTALL)
+	if not section:
+		raise SourcePolicyError(f"{path} has no Installation section")
+	for language in ("xml", "groovy"):
+		snippets = re.findall(rf"^```{language}[ \t]*\n(.*?)^```[ \t]*$", section[1], re.MULTILINE | re.DOTALL)
+		if not snippets:
+			raise SourcePolicyError(f"{path} lacks its {language} installation example")
+		for snippet in snippets:
+			if language == "xml":
+				try:
+					xml = ET.fromstring(f"<example>{snippet}</example>")
+				except ET.ParseError as exception:
+					raise SourcePolicyError(f"{path} has malformed installation XML") from exception
+				found = []
+				for item in xml.iter("dependency"):
+					coordinate = ":".join((item.findtext(key) or "").strip() for key in ("groupId", "artifactId", "version"))
+					found.append((coordinate, (item.findtext("scope") or "compile").strip()))
+			else:
+				scopes = {"implementation": "compile", "compileOnly": "provided"}
+				decl = r"""^\s*(\w+)\s*\(?\s*["']([^"']+:[^"']+:[^"']+)["']"""
+				found = [(coordinate, scopes.get(config, config)) for config, coordinate in
+					re.findall(decl, snippet, re.MULTILINE)]
+			if sorted(found) != sorted(expected):
+				raise SourcePolicyError(f"{path} {language} installation dependencies must match {expected}")
 
 
 def require_no_active_snapshot(repository, version):
@@ -156,9 +240,9 @@ def require_git_state(repository, version, require_clean, require_tag):
 	return head
 
 
-def require_adapter_core_pins(workspace, expected_core_head):
+def require_adapter_core_pins(workspace, expected_core_head, plan):
 	for repository_name in REPOSITORIES:
-		if repository_name == "revetsec":
+		if repository_name == "revetsec" or not plan[repository_name]["publish"]:
 			continue
 		path = workspace / repository_name / ".github" / "workflows" / "ci.yml"
 		if path.is_symlink() or not path.is_file():
@@ -170,40 +254,54 @@ def require_adapter_core_pins(workspace, expected_core_head):
 		pins = re.findall(r"^\s*REVETSEC_CORE_SHA:\s*'([0-9a-f]{40})'\s*$", contents, re.MULTILINE)
 		if len(pins) != 1:
 			raise SourcePolicyError(f"{repository_name} CI must declare exactly one literal REVETSEC_CORE_SHA")
-		if pins[0] != expected_core_head:
+		minimum = plan[repository_name]["minimumCoreVersion"]
+		expected_pin = expected_core_head
+		if minimum != plan["revetsec"]["version"]:
+			try:
+				expected_pin = subprocess.check_output(
+					["git", "-C", str(workspace / "revetsec"), "rev-parse", "--verify", f"refs/tags/v{minimum}^{{commit}}"],
+					text=True, stderr=subprocess.PIPE,
+				).strip()
+			except subprocess.CalledProcessError as exception:
+				raise SourcePolicyError(f"cannot resolve the adapter minimum core tag v{minimum}") from exception
+		if pins[0] != expected_pin:
 			raise SourcePolicyError(
-				f"{repository_name} CI core pin {pins[0]} does not match release core HEAD {expected_core_head}"
+				f"{repository_name} CI core pin {pins[0]} does not match release core HEAD {expected_pin}"
 			)
 
 
-def verify_template(core_repository, version, external_dependencies):
-	path = core_repository / "release" / "RELEASE_RECORD.template.json"
+def read_template(path, version):
 	try:
 		record = json.loads(path.read_text(encoding="utf-8"))
 	except (OSError, UnicodeError, json.JSONDecodeError) as exception:
 		raise SourcePolicyError(f"cannot read release-record template {path}: {exception}") from exception
-	if record.get("version") != version or record.get("disposition") != "TEMPLATE":
+	if not isinstance(record, dict) or record.get("version") != version or record.get("disposition") != "TEMPLATE":
 		raise SourcePolicyError("release-record template version or disposition differs from the source set")
+	return record
+
+
+def verify_template(record, plan, external_dependencies):
 	repositories = record.get("repositories")
 	if not isinstance(repositories, list):
 		raise SourcePolicyError("release-record template repositories are missing")
 	actual_repositories = {
 		item.get("name"): item.get("tag") for item in repositories if isinstance(item, dict)
 	}
-	expected_repositories = {name: f"v{version}" for name in REPOSITORIES}
-	if actual_repositories != expected_repositories:
+	expected_repositories = {name: f"v{plan[name]['version']}" for name in REPOSITORIES}
+	if len(repositories) != len(expected_repositories) or actual_repositories != expected_repositories:
 		raise SourcePolicyError("release-record template repository tags differ from the source set")
 	components = record.get("components")
 	if not isinstance(components, list):
 		raise SourcePolicyError("release-record template components are missing")
-	actual_components = {
-		item.get("repository"): item.get("coordinates") for item in components if isinstance(item, dict)
-	}
 	expected_components = {
-		name: f"com.revetsec:{artifact_id}:{version}"
-		for name, artifact_id in REPOSITORIES.items()
+		(source_repository(artifact), f"com.revetsec:{artifact}:{plan[source_repository(artifact)]['version']}")
+		for artifact in ARTIFACTS
 	}
-	if actual_components != expected_components:
+	actual_components = {
+		(item["repository"], item["coordinates"]) for item in components if isinstance(item, dict)
+		and isinstance(item.get("repository"), str) and isinstance(item.get("coordinates"), str)
+	}
+	if len(components) != len(expected_components) or actual_components != expected_components:
 		raise SourcePolicyError("release-record template coordinates differ from the source set")
 	external = record.get("externalDependencies")
 	if not isinstance(external, list):
@@ -216,7 +314,8 @@ def verify_template(core_repository, version, external_dependencies):
 		raise SourcePolicyError("release-record template external dependencies differ from the source set")
 
 
-def verify_source_set(workspace, version, phase, require_clean=False, require_tag=False):
+def verify_source_set(workspace, version, phase, require_clean=False, require_tag=False, record_template=None,
+		claims_audit=None):
 	if not VERSION.fullmatch(version):
 		raise SourcePolicyError("version must be a literal X.Y.Z release version")
 	workspace = Path(workspace).resolve()
@@ -224,7 +323,14 @@ def verify_source_set(workspace, version, phase, require_clean=False, require_ta
 		raise SourcePolicyError(f"workspace is not a directory: {workspace}")
 	if require_tag and phase != "release":
 		raise SourcePolicyError("--require-tag is valid only in the release phase")
-	expected_project_version = version if phase == "release" else f"{version}-SNAPSHOT"
+	template = read_template(record_template or workspace / "revetsec" / "release" / "RELEASE_RECORD.template.json", version)
+	plan = component_plan(template, REPOSITORIES, SourcePolicyError)
+	if claims_audit is not None and (phase != "release" or plan["revetsec"]["publish"]):
+		raise SourcePolicyError("--claims-audit is only for a release with a retained core checkout")
+	if phase == "release" and not plan["revetsec"]["publish"] and claims_audit is None:
+		raise SourcePolicyError("a release with a retained core checkout requires --claims-audit")
+	core_version = plan["revetsec"]["version"]
+	core_snapshot = phase == "snapshot" and plan["revetsec"]["publish"]
 	report = {
 		"schema": "revetsec.release-sources.v1",
 		"phase": phase,
@@ -234,6 +340,10 @@ def verify_source_set(workspace, version, phase, require_clean=False, require_ta
 		"sourceSetCoherent": True,
 	}
 	for repository_name, artifact_id in REPOSITORIES.items():
+		component_version = plan[repository_name]["version"]
+		expected_project_version = component_version
+		if phase == "snapshot" and plan[repository_name]["publish"]:
+			expected_project_version += "-SNAPSHOT"
 		repository = workspace / repository_name
 		if repository.is_symlink() or not repository.is_dir():
 			raise SourcePolicyError(f"release repository is missing or symbolic: {repository}")
@@ -252,13 +362,19 @@ def verify_source_set(workspace, version, phase, require_clean=False, require_ta
 			raise SourcePolicyError(f"{repository_name} coordinates do not match the {phase} source set")
 		if actual["scmUrl"] != f"https://github.com/revetsec/{repository_name}":
 			raise SourcePolicyError(f"{repository_name} has the wrong SCM URL")
-		if phase == "release" and actual["scmTag"] != f"v{version}":
+		if phase == "release" and actual["scmTag"] != f"v{component_version}":
 			raise SourcePolicyError(f"{repository_name} has the wrong release SCM tag")
+		installation = [(f"com.revetsec:{artifact_id}:{component_version}", "compile")]
 		if repository_name == "revetsec":
 			if actual["coreVersion"]:
 				raise SourcePolicyError("core must not declare revetsec.version")
+			require_store_kit(repository, expected_project_version)
 		else:
-			if actual["coreVersion"] != expected_project_version:
+			expected_minimum = plan[repository_name]["minimumCoreVersion"]
+			installation.append((f"com.revetsec:revetsec:{expected_minimum}", "compile"))
+			if core_snapshot and expected_minimum == core_version and plan[repository_name]["publish"]:
+				expected_minimum += "-SNAPSHOT"
+			if actual["coreVersion"] != expected_minimum:
 				raise SourcePolicyError(f"{repository_name} does not select the exact core source-set version")
 			core_dependencies = [
 				dependency for dependency in project.findall("m:dependencies/m:dependency", NS)
@@ -282,6 +398,7 @@ def verify_source_set(workspace, version, phase, require_clean=False, require_ta
 			soklet_dependency = soklet_dependencies[0]
 			if text(soklet_dependency, "m:version") != "${soklet.version}" or text(soklet_dependency, "m:scope") != "provided":
 				raise SourcePolicyError("Soklet dependency must use the provided soklet.version property")
+			installation.append((f"com.soklet:soklet:{soklet_version}", "compile"))
 			report["externalDependencies"].append({
 				"coordinates": f"com.soklet:soklet:{soklet_version}",
 				"releaseGate": "published Central artifacts plus owner externalQualification acceptance",
@@ -298,6 +415,7 @@ def verify_source_set(workspace, version, phase, require_clean=False, require_ta
 				platform_artifact = "javax.servlet-api"
 				expected_platform_version = "4.0.1"
 			platform_version = text(project, f"m:properties/m:{property_name}")
+			installation.append((f"{platform_group}:{platform_artifact}:{platform_version}", "provided"))
 			platform_dependencies = [
 				dependency for dependency in project.findall("m:dependencies/m:dependency", NS)
 				if text(dependency, "m:groupId") == platform_group
@@ -316,19 +434,21 @@ def verify_source_set(workspace, version, phase, require_clean=False, require_ta
 					f"{repository_name} platform dependency must use its provided version property"
 				)
 		if phase == "release":
-			require_release_changelog(repository / "CHANGELOG.md", version)
-			require_no_active_snapshot(repository, version)
-		head = require_git_state(repository, version, require_clean, require_tag)
+			require_release_changelog(repository / "CHANGELOG.md", component_version)
+			require_no_active_snapshot(repository, component_version)
+			if plan[repository_name]["publish"]:
+				require_installation_examples(repository, installation)
+		head = require_git_state(repository, component_version, require_clean, require_tag)
 		report["repositories"][repository_name] = {
 			"coordinates": f"com.revetsec:{artifact_id}:{expected_project_version}",
 			"head": head,
 			"scmTag": actual["scmTag"],
 		}
-	verify_template(workspace / "revetsec", version, report["externalDependencies"])
+	verify_template(template, plan, report["externalDependencies"])
 	if phase == "release":
-		require_claims_audit(workspace / "revetsec" / "release" / "SECURITY_CLAIMS_AUDIT.md")
+		require_claims_audit(claims_audit or workspace / "revetsec" / "release" / "SECURITY_CLAIMS_AUDIT.md", version)
 		if require_clean:
-			require_adapter_core_pins(workspace, report["repositories"]["revetsec"]["head"])
+			require_adapter_core_pins(workspace, report["repositories"]["revetsec"]["head"], plan)
 	return report
 
 
@@ -336,6 +456,8 @@ def main(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("workspace", type=Path, help="directory containing all four repositories")
 	parser.add_argument("--version", required=True, help="literal release version, for example 1.0.0")
+	parser.add_argument("--record-template", type=Path, help="release-record template for the selected component set")
+	parser.add_argument("--claims-audit", type=Path, help="release-specific audit when the core checkout is retained")
 	parser.add_argument("--phase", choices=("snapshot", "release"), required=True)
 	parser.add_argument("--require-clean", action="store_true", help="require every repository worktree to be clean")
 	parser.add_argument("--require-tag", action="store_true", help="require annotated vVERSION tags at each HEAD")
@@ -343,7 +465,8 @@ def main(argv=None):
 	try:
 		result = verify_source_set(
 			arguments.workspace, arguments.version, arguments.phase,
-			require_clean=arguments.require_clean, require_tag=arguments.require_tag,
+			require_clean=arguments.require_clean, require_tag=arguments.require_tag, record_template=arguments.record_template,
+			claims_audit=arguments.claims_audit,
 		)
 	except (OSError, SourcePolicyError) as exception:
 		print(f"Release source verification failed: {exception}", file=sys.stderr)

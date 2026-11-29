@@ -17,6 +17,7 @@
 package com.revetsec.saml;
 
 import com.revetsec.StateSealer;
+import com.revetsec.testing.RewindableClock;
 import com.revetsec.testing.TestSealers;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
@@ -66,6 +67,74 @@ final class SamlObserverTests {
                 "will:BEGIN_POST_AUTHENTICATION", "did:BEGIN_POST_AUTHENTICATION:SUCCEEDED"), observer.events);
         assertTrue(observer.elapsed.stream().allMatch(value -> !value.isNegative()));
         assertTrue(observer.events.stream().noneMatch(value -> value.contains("tenant-secret")));
+    }
+
+    @Test void staleOrUnreadableClockAtTheEndOfPreparationIsObservedAsUnavailable() throws Exception {
+        KeyPair key = rsa();
+        SamlIdentityProvider idp = SamlIdentityProvider.withEntityId(IDP).connectionId("tenant")
+                .postSingleSignOnService(URI.create("https://idp.example.test/sso"))
+                .redirectSingleSignOnService(URI.create("https://idp.example.test/sso"))
+                .signingKeys(List.of(key.getPublic())).build();
+        for (boolean fail : List.of(false, true)) {
+            for (boolean post : List.of(false, true)) {
+                Clock clock = new SamlMetadataFreshnessTests.CompletionClock(
+                        SamlMetadataFreshnessTests.NOW.plusSeconds(5), fail);
+                RecordingObserver observer = new RecordingObserver();
+                SamlServiceProvider sp = SamlServiceProvider.withEntityId(SP)
+                        .assertionConsumerServiceUrl(URI.create("https://sp.example.test/acs"))
+                        .replayCache(InMemorySamlReplayCache.fromLimit(CLOCK, 4))
+                        .clock(clock).pendingAuthenticationLifetime(Duration.ofSeconds(5))
+                        .observer(observer).build();
+                assertEquals(SamlAuthenticationRequestResult.Unavailable.INSTANCE,
+                        post ? sp.beginPostAuthenticationResult(idp) : sp.beginAuthenticationResult(idp));
+                String operation = post ? "BEGIN_POST_AUTHENTICATION" : "BEGIN_AUTHENTICATION";
+                assertEquals(List.of("will:" + operation, "did:" + operation + ":UNAVAILABLE"), observer.events);
+            }
+        }
+    }
+
+    @Test void loginAndLogoutStartsRecheckThePendingWindowAfterTheTerminalObserver() throws Exception {
+        KeyPair key = rsa();
+        SamlIdentityProvider idp = SamlIdentityProvider.withEntityId(IDP).connectionId("tenant")
+                .postSingleSignOnService(URI.create("https://idp.example.test/sso"))
+                .redirectSingleSignOnService(URI.create("https://idp.example.test/sso"))
+                .postSingleLogoutService(URI.create("https://idp.example.test/slo"))
+                .redirectSingleLogoutService(URI.create("https://idp.example.test/slo"))
+                .signingKeys(List.of(key.getPublic())).build();
+        SamlSessionReference session = new SamlSessionReference("tenant", IDP,
+                new SamlNameId("alice", SamlNameId.PERSISTENT, IDP, SP, null), "session", null);
+        Duration lifetime = Duration.ofSeconds(5);
+        for (Duration elapsed : List.of(lifetime.minusNanos(1), lifetime, Duration.ofNanos(-1))) {
+            RewindableClock clock = RewindableClock.fromInstant(CLOCK.instant());
+            SamlObserver observer = new SamlObserver() {
+                @Override public void didHandleOperation(@NonNull Operation operation, @NonNull Outcome outcome,
+                        @NonNull Duration duration) {
+                    clock.set(clock.instant().plus(elapsed));
+                }
+            };
+            SamlServiceProvider sp = SamlServiceProvider.withEntityId(SP)
+                    .assertionConsumerServiceUrl(URI.create("https://sp.example.test/acs"))
+                    .singleLogoutServiceUrl(URI.create("https://sp.example.test/slo"))
+                    .postSingleLogoutServiceUrl(URI.create("https://sp.example.test/post-slo"))
+                    .signingPrivateKey(key.getPrivate())
+                    .replayCache(InMemorySamlReplayCache.fromLimit(clock, 4))
+                    .clock(clock).pendingAuthenticationLifetime(lifetime).observer(observer).build();
+            var redirect = sp.beginAuthenticationResult(idp);
+            var post = sp.beginPostAuthenticationResult(idp);
+            var logoutRedirect = sp.beginLogoutResult(idp, session);
+            var logoutPost = sp.beginPostLogoutResult(idp, session);
+            if (!elapsed.isNegative() && elapsed.compareTo(lifetime) < 0) {
+                assertInstanceOf(SamlAuthenticationRequestResult.Prepared.class, redirect);
+                assertInstanceOf(SamlAuthenticationRequestResult.PostPrepared.class, post);
+                assertInstanceOf(SamlLogoutRedirectResult.Prepared.class, logoutRedirect);
+                assertInstanceOf(SamlLogoutPostResult.Prepared.class, logoutPost);
+            } else {
+                assertEquals(SamlAuthenticationRequestResult.Unavailable.INSTANCE, redirect);
+                assertEquals(SamlAuthenticationRequestResult.Unavailable.INSTANCE, post);
+                assertEquals(SamlLogoutRedirectResult.Unavailable.INSTANCE, logoutRedirect);
+                assertEquals(SamlLogoutPostResult.Unavailable.INSTANCE, logoutPost);
+            }
+        }
     }
 
     @Test void completionReportsIndeterminateStoreWithoutCallingItARejection() throws Exception {

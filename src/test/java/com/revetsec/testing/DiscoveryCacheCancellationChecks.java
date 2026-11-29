@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.*;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -65,6 +66,43 @@ public abstract class DiscoveryCacheCancellationChecks {
             assertEquals(0, server.getRequests().size());
             assertNotNull(assertDoesNotThrow(() -> cache.get(deadline())));
             assertEquals(1, server.getHitCount(metadataPath()));
+        }
+    }
+
+    @Test protected void aBlockedAdmissionClockAllowsOtherCallersToTimeOutOrInterrupt() throws Exception {
+        try (TestHttpsServer server = TestHttpsServer.start()) {
+            scriptSuccess(server);
+            CountDownLatch sampling = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            InstantSource clock = () -> {
+                sampling.countDown();
+                try { release.await(); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                return NOW;
+            };
+            Cache cache = create(server, clock.withZone(ZoneOffset.UTC));
+            Capture first = new Capture(() -> cache.get(deadline()));
+            Capture timed = new Capture(() -> cache.get(Deadline.fromNow(Duration.ofMillis(100))));
+            Capture cancelled = new Capture(() -> cache.get(deadline()));
+            try {
+                first.start();
+                assertTrue(sampling.await(5, TimeUnit.SECONDS));
+                timed.start();
+                timed.join();
+                assertEquals(OAuthException.Reason.NETWORK_FAILURE, timed.failure().getReason());
+                cancelled.start();
+                cancelled.worker.interrupt();
+                cancelled.join();
+                assertEquals(OAuthException.Reason.INTERRUPTED, cancelled.failure().getReason());
+                assertTrue(cancelled.interrupted.get());
+                assertEquals(0, server.getHitCount(metadataPath()));
+                release.countDown();
+                first.join();
+                assertSame(first.value(), cache.get(deadline()));
+                assertEquals(1, server.getHitCount(metadataPath()));
+            } finally {
+                release.countDown(); first.stop(); timed.stop(); cancelled.stop();
+            }
         }
     }
 
@@ -166,7 +204,13 @@ public abstract class DiscoveryCacheCancellationChecks {
             OAuthErrorResponseException second = assertThrows(OAuthErrorResponseException.class, () -> cache.get(deadline()));
             assertNotSame(leader, first); assertNotSame(first, second);
             assertEquals(503, second.getStatus());
-            assertEquals(Duration.ofMinutes(2), second.getRetryAfter().orElseThrow());
+            Duration originalHint = leader.getRetryAfter().orElseThrow();
+            Duration firstHint = first.getRetryAfter().orElseThrow();
+            Duration secondHint = second.getRetryAfter().orElseThrow();
+            assertEquals(Duration.ofMinutes(2), originalHint);
+            assertTrue(firstHint.compareTo(originalHint) <= 0);
+            assertTrue(secondHint.compareTo(firstHint) <= 0);
+            assertFalse(secondHint.isNegative());
             assertTrue(second.isTemporaryCondition()); assertTrue(second.getErrorCode().isEmpty());
             assertEquals(0, second.getSuppressed().length); assertNull(second.getCause());
             assertTrue(second.getStackTrace().length > 0);

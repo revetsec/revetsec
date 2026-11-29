@@ -11,6 +11,7 @@ on:
       - 'pom.xml'
       - 'examples/**'
       - 'interop/scim/**'
+      - 'verification/scim-directory-soklet/**'
       - '.github/workflows/scim-interop.yml'
   schedule:
     - cron: '19 6 * * *'
@@ -91,6 +92,16 @@ jobs:
 
       - name: Compile and test actual provisioning routes
         run: mvn -B -ntp -f examples/playground/pom.xml clean verify
+
+      - name: Compile the native directory fixture against the packaged application
+        run: |
+          target=examples/playground/target
+          annotations="$HOME/.m2/repository/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar"
+          application=$(python3 -c 'from verification.examples.artifact_names import example_jars; print(example_jars(application="playground")["application"])')
+          mkdir -p "$RUNNER_TEMP/scim-native-classes"
+          javac --release 21 -proc:none -Xlint:all -Werror \
+            -cp "$target/$application:$(cat "$target/runtime-classpath.txt"):$annotations" \
+            -d "$RUNNER_TEMP/scim-native-classes" verification/scim-directory-soklet/ScimDirectoryNativeFixture.java
 
       - name: Install checksum-pinned independent tester
         run: |

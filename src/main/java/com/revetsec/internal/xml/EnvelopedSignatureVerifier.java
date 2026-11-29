@@ -310,15 +310,25 @@ public final class EnvelopedSignatureVerifier {
     }
 
     private static boolean keyMatches(@NonNull PublicKey key, @NonNull String algorithm) {
-        if ((algorithm.startsWith("http://www.w3.org/2001/04/xmldsig-more#rsa-")
-                || SignatureMethod.RSA_SHA1.equals(algorithm))
-                && key instanceof RSAPublicKey rsa) {
+        boolean familyMatches = key instanceof RSAPublicKey
+                ? algorithm.startsWith("http://www.w3.org/2001/04/xmldsig-more#rsa-") || SignatureMethod.RSA_SHA1.equals(algorithm)
+                : algorithm.startsWith("http://www.w3.org/2001/04/xmldsig-more#ecdsa-");
+        return familyMatches && supportsSigningKey(key);
+    }
+
+    /**
+     * Checks key parameters against the SAML XML signature verification profile.
+     * @param key candidate signing key
+     * @return whether a supported signature family admits this key
+     * @since 1.1.0
+     */
+    public static boolean supportsSigningKey(@NonNull PublicKey key) {
+        if (key instanceof RSAPublicKey rsa) {
             int bits = rsa.getModulus().bitLength();
             return bits >= 2048 && bits <= 16384 && rsa.getPublicExponent().compareTo(java.math.BigInteger.valueOf(65537)) >= 0
                     && rsa.getPublicExponent().testBit(0);
         }
-        if (algorithm.startsWith("http://www.w3.org/2001/04/xmldsig-more#ecdsa-")
-                && key instanceof ECPublicKey ec) {
+        if (key instanceof ECPublicKey ec) {
             ECParameterSpec actual = ec.getParams();
             return actual != null && (namedCurve(actual, "secp256r1")
                     || namedCurve(actual, "secp384r1") || namedCurve(actual, "secp521r1"));

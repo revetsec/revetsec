@@ -221,7 +221,8 @@ final class SamlResponseSemantics {
         if (assertionId.length() > 256 || !XmlNcName.valid(assertionId))
             return new Rejected(Reason.ASSERTION_SHAPE);
         SubjectCheck subject = inspectSubject(assertion);
-        if (subject == null) return new Rejected(Reason.SUBJECT);
+        if (subject == null || (options.isPersistentNameIdRequired() && !subject.nameId().persistent()))
+            return new Rejected(Reason.SUBJECT);
         BearerWindow bearer = validBearerWindow(subject.confirmations(), subject.nameId(), expected, now);
         if (bearer == null) return new Rejected(Reason.CONFIRMATION);
         ConditionsCheck conditions = inspectConditions(assertion, expected, now);

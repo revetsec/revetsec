@@ -166,13 +166,14 @@ public sealed interface SamlAuthenticationResult permits SamlAuthenticationResul
     }
 
     /**
-     * A replay mutation may have succeeded, so the caller must reconcile before retrying.
+     * Pending or replay state may have been consumed. This includes a managed snapshot
+     * retiring after a confirmed consume. Reconcile before retrying.
      *
      * @since 1.0.0
      */
     @Immutable
     enum Indeterminate implements SamlAuthenticationResult {
-        /** The replay mutation outcome is uncertain. */ INSTANCE
+        /** Reconciliation is required. */ INSTANCE
     }
 
     /**

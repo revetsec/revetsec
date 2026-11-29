@@ -260,8 +260,16 @@ final class PlaygroundScimDirectory {
             if(snapshot.principal().role()==Role.SELF&&!value.getId().orElseThrow().equals(snapshot.principal().ownedUserId()))continue;
             budget.check();if(plan.getFilter().isPresent()){ScimFilterEvaluationResult evaluated=evaluator.evaluateResult(value,plan.getFilter().orElseThrow());if(evaluated instanceof ScimFilterEvaluationResult.Rejected rejected)throw new Refused(rejected.getError());if(!((ScimFilterEvaluationResult.Succeeded)evaluated).isMatched())continue;}values.add(value);
         }
-        int[] comparisons={0};Comparator<ScimResource> comparator=(left,right)->{if(++comparisons[0]>4096)throw new Refused(ScimError.requestTooLargeInstance());String a=scalar(left,sort),b=scalar(right,sort);int compared=a.compareTo(b);return compared==0?left.getId().orElseThrow().compareTo(right.getId().orElseThrow()):compared;};
-        if(plan.getSortOrder().orElse(ScimSortOrder.ASCENDING)==ScimSortOrder.DESCENDING)comparator=comparator.reversed();values.sort(comparator);
+        int[] comparisons = {0};
+        Comparator<@Nullable String> valueOrder = Comparator.nullsLast(Comparator.naturalOrder());
+        Comparator<ScimResource> comparator = (left, right) -> {
+            if (++comparisons[0] > 4096) throw new Refused(ScimError.requestTooLargeInstance());
+            int compared = valueOrder.compare(sortValue(left, sort), sortValue(right, sort));
+            return compared != 0 ? compared : left.getId().orElseThrow().compareTo(right.getId().orElseThrow());
+        };
+        if (plan.getSortOrder().orElse(ScimSortOrder.ASCENDING) == ScimSortOrder.DESCENDING)
+            comparator = comparator.reversed();
+        values.sort(comparator);
         int start=(int)Math.min(values.size(),plan.getStartIndex().orElse(1L)-1),end=Math.min(values.size(),start+plan.getCount());return prepared(provider.listResponseResult(ScimListPage.withQuery(plan).resources(values.subList(start,end)).totalResults((long)values.size()).build()));
     }
     private static void authorizeFields(@NonNull Principal principal,@NonNull ScimResourceType type,@NonNull Set<@NonNull ScimAttributePath> paths){
@@ -307,7 +315,13 @@ final class PlaygroundScimDirectory {
     private static @NonNull ScimResource withoutCredential(@NonNull ScimResource candidate){if(!candidate.getDocument().getMembers().containsKey("password"))return candidate;Map<String,JsonValue> values=new LinkedHashMap<>(candidate.getDocument().getMembers());values.remove("password");return candidate.copy().document(JsonObject.fromMembers(values)).finish();}
     private static @NonNull ScimResource metadata(@NonNull ScimServiceProvider provider,@NonNull ScimResource candidate,@NonNull String id,long version,@NonNull Instant created,@NonNull Instant modified){Map<String,JsonValue> values=new LinkedHashMap<>(candidate.getDocument().getMembers());values.put("id",JsonString.fromValue(id));values.put("meta",JsonObject.builder().put("resourceType",candidate.getResourceType().getName()).put("version","W/\""+id+':'+version+"\"").put("created",created.toString()).put("lastModified",modified.toString()).put("location",provider.resourceLocationFor(candidate.getResourceType(),id).toString()).build());return candidate.copy().document(JsonObject.fromMembers(values)).finish();}
     private static long charge(@NonNull Map<@NonNull String,@NonNull Row> rows){long total=0;for(var entry:rows.entrySet()){String credential=entry.getValue().credential();total+=entry.getKey().getBytes(StandardCharsets.UTF_8).length+entry.getValue().resource().getDocument().toJson().getBytes(StandardCharsets.UTF_8).length+(credential==null?0:credential.getBytes(StandardCharsets.UTF_8).length)+8;}return total;}
-    private static @NonNull String scalar(@NonNull ScimResource resource,@NonNull String path){if(path.equals("active"))return resource.getDocument().find(path).filter(JsonBoolean.class::isInstance).map(JsonBoolean.class::cast).map(value->value.getValue()?"1":"0").orElse("");return path.equals("id")?resource.getId().orElseThrow():path.equals("externalId")?string(resource,path):fold(string(resource,path));}
+    private static @Nullable String sortValue(@NonNull ScimResource resource, @NonNull String path) {
+        JsonValue value = resource.getDocument().getMembers().get(path);
+        if (value instanceof JsonBoolean flag) return flag.getValue() ? "1" : "0";
+        if (value instanceof JsonString text)
+            return path.equals("id") || path.equals("externalId") ? text.getValue() : fold(text.getValue());
+        return null;
+    }
     private static @NonNull String string(@NonNull ScimResource resource,@NonNull String name){return resource.getDocument().find(name).filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElse("");}
     private static @NonNull ScimAttributeSelection selection(@NonNull ScimServiceProvider provider,@NonNull ScimResourceType type,@NonNull Request request){ScimAttributeSelectionResult result=SokletScim.attributeSelectionResultFor(provider,type,request);if(result instanceof ScimAttributeSelectionResult.Rejected rejected)throw new Refused(rejected.getError());return ((ScimAttributeSelectionResult.Succeeded)result).getAttributeSelection();}
     private static @NonNull ScimResponse prepared(@NonNull ScimResponseResult result){if(result instanceof ScimResponseResult.Prepared prepared)return prepared.getResponse();throw new Refused(((ScimResponseResult.Rejected)result).getError());}

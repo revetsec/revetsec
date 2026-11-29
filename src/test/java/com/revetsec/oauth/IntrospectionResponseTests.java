@@ -40,7 +40,7 @@ import static com.revetsec.oauth.Phase2Fixtures.*;
 
 /** RFC7662 section2.2 and approved G11 audience boundary; no positive/inactive credential cache. */
 final class IntrospectionResponseTests {
-    private static @NonNull VerifiedAccessToken validate(@NonNull String json) { return IntrospectionResponse.parse(raw(200,json),NOW).validate(ISSUER,Set.of(AUD),Set.of(),NOW,Duration.ZERO); }
+    private static @NonNull VerifiedAccessToken validate(@NonNull String json) { return IntrospectionResponse.parse(raw(200,json),() -> NOW).validate(ISSUER,Set.of(AUD),Set.of(),NOW,Duration.ZERO); }
     @Test void activeResponseRequiresAudienceAndAbsentIssuerNamesAuthoritativeAs() {
         VerifiedAccessToken proof=validate(active());assertEquals(ISSUER,proof.getIssuer());assertTrue(proof.getSubject().isEmpty());assertTrue(proof.getClientId().isEmpty());assertTrue(proof.getExpiresAt().isEmpty());assertFalse(proof.getClaims().getMembers().containsKey("iss"));
         assertEquals(Set.of("read","write"),proof.getScopes());redacted(proof,"resource","read","write");
@@ -63,7 +63,7 @@ final class IntrospectionResponseTests {
         long now=NOW.getEpochSecond();assertEquals(AccessTokenValidationException.Reason.EXPIRED,assertThrows(AccessTokenValidationException.class,()->validate("{\"active\":true,\"aud\":\"resource\",\"exp\":"+now+"}")).getReason());
         assertEquals(AccessTokenValidationException.Reason.ISSUED_IN_FUTURE,assertThrows(AccessTokenValidationException.class,()->validate("{\"active\":true,\"aud\":\"resource\",\"iat\":"+(now+1)+"}")).getReason());
         assertEquals(AccessTokenValidationException.Reason.NOT_YET_VALID,assertThrows(AccessTokenValidationException.class,()->validate("{\"active\":true,\"aud\":\"resource\",\"nbf\":"+(now+1)+"}")).getReason());
-        IntrospectionResponse parsed=IntrospectionResponse.parse(raw(200,"{\"active\":true,\"aud\":\"resource\",\"exp\":"+now+",\"iat\":"+(now+1)+",\"nbf\":"+(now+1)+"}"),NOW);
+        IntrospectionResponse parsed=IntrospectionResponse.parse(raw(200,"{\"active\":true,\"aud\":\"resource\",\"exp\":"+now+",\"iat\":"+(now+1)+",\"nbf\":"+(now+1)+"}"),() -> NOW);
         assertNotNull(parsed.validate(ISSUER,Set.of(AUD),Set.of(),NOW,Duration.ofSeconds(1)));
         VerifiedAccessToken proof=validate("{\"active\":true,\"aud\":\"resource\",\"iss\":\"https://issuer.example\",\"sub\":\"TEST-ONLY-sub\",\"client_id\":\"TEST-ONLY-client\",\"token_type\":\"bEaReR\",\"scope\":\"\",\"exp\":"+(now+30)+".0}");
         assertEquals(Optional.of("TEST-ONLY-sub"),proof.getSubject());assertEquals(Optional.of("TEST-ONLY-client"),proof.getClientId());assertTrue(proof.getScopes().isEmpty());assertEquals(Optional.of(NOW.plusSeconds(30)),proof.getExpiresAt());
@@ -72,10 +72,10 @@ final class IntrospectionResponseTests {
         return Stream.of(Map.entry("iss","\"https://other.example\""),Map.entry("cnf","null"),Map.entry("cnf","{}"),Map.entry("token_type","\"DPoP\""),Map.entry("scope","\"read  write\"")).map(e->DynamicTest.dynamicTest(e.toString(),()->assertThrows(AccessTokenValidationException.class,()->validate("{\"active\":true,\"aud\":\"resource\","+JsonText.string(e.getKey())+":"+e.getValue()+"}"))));
     }
     @Test void requiredClaimsArePresenceChecksAndUnknownClaimsRemainExplicitSensitiveAccess() {
-        IntrospectionResponse parsed=IntrospectionResponse.parse(raw(200,"{\"active\":true,\"aud\":\"resource\",\"app\":true,\"other\":null}"),NOW);
+        IntrospectionResponse parsed=IntrospectionResponse.parse(raw(200,"{\"active\":true,\"aud\":\"resource\",\"app\":true,\"other\":null}"),() -> NOW);
         assertEquals(AccessTokenValidationException.Reason.REQUIRED_CLAIM_MISSING,assertThrows(AccessTokenValidationException.class,()->parsed.validate(ISSUER,Set.of(AUD),Set.of("missing"),NOW,Duration.ZERO)).getReason());
         assertThrows(AccessTokenValidationException.class,()->parsed.validate(ISSUER,Set.of(AUD),Set.of("other"),NOW,Duration.ZERO));
         assertNotNull(parsed.validate(ISSUER,Set.of(AUD),Set.of("app"),NOW,Duration.ZERO).getClaims().getMembers().get("app"));redacted(parsed,"resource","app");
-        assertThrows(OAuthErrorResponseException.class,()->IntrospectionResponse.parse(raw(401,"{\"error\":\"invalid_client\"}"),NOW));
+        assertThrows(OAuthErrorResponseException.class,()->IntrospectionResponse.parse(raw(401,"{\"error\":\"invalid_client\"}"),() -> NOW));
     }
 }

@@ -133,10 +133,11 @@ public final class TokenRequestOptions {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder resources(@Nullable List<@NonNull URI> value) {
-			this.resources = value == null ? List.of() : List.copyOf(value);
-			for (URI resource : this.resources)
+			List<@NonNull URI> copy = value == null ? List.of() : List.copyOf(value);
+			for (URI resource : copy)
 				if (!resource.isAbsolute() || resource.getFragment() != null)
 					throw new IllegalArgumentException("A resource indicator must be absolute and fragment-free.");
+			this.resources = copy;
 			this.resourcesOverridden = value != null;
 			return this;
 		}

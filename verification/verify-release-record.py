@@ -26,26 +26,11 @@ import re
 import sys
 import urllib.parse
 
+from release_artifacts import ARTIFACTS, CANONICAL_REPOSITORIES, CORE, REPOSITORIES, STORE_KIT, kit_classpath, kit_dependencies, source_repository
+from release_claims import check_claims_audit
+from release_plan import SCHEMA, component_plan
 
-SCHEMA = "revetsec.release-record.v1"
-REPOSITORIES = (
-	"revetsec",
-	"revetsec-soklet",
-	"revetsec-servlet-jakarta",
-	"revetsec-servlet-javax",
-)
-ARTIFACTS = {
-	"revetsec": "revetsec",
-	"revetsec-soklet": "revetsec-soklet",
-	"revetsec-servlet-jakarta": "revetsec-servlet-jakarta",
-	"revetsec-servlet-javax": "revetsec-servlet-javax",
-}
-JAVADOC_BASE_URLS = {
-	"revetsec": "https://javadoc.revetsec.com",
-	"revetsec-soklet": "https://soklet.javadoc.revetsec.com",
-	"revetsec-servlet-jakarta": "https://jakarta.javadoc.revetsec.com",
-	"revetsec-servlet-javax": "https://javax.javadoc.revetsec.com",
-}
+
 ACCEPTANCE_KEYS = {
 	"finalQ5",
 	"compatibility",
@@ -60,7 +45,6 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?")
 FINGERPRINT = re.compile(r"(?:[0-9A-F]{40}|[0-9A-F]{64})")
 GRADLE_VERSION = "9.8.2"
 GRADLE_DISTRIBUTION_SHA256 = "21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607"
-CANONICAL_SIGNING_KEY_URL = "https://revetsec.com/security/release-key.asc"
 GH_VERSION = re.compile(r"gh version ([0-9]+)\.([0-9]+)\.([0-9]+)(?:\s|$)")
 MINIMUM_GH_VERSION = (2, 102, 0)
 
@@ -126,22 +110,40 @@ def require_relative_path(value, label, final):
 		raise ReleaseRecordError(f"{label} must be a safe relative path")
 
 
+def validate_signing(value, label, final, allow_historical=False):
+	signing = require_mapping(value, label)
+	historical = allow_historical and "publicKeyUrl" in signing
+	key_field = "publicKeyUrl" if historical else "publicKey"
+	require_exact_keys(signing, {"fingerprint", key_field, "receipt"}, label)
+	if not isinstance(signing["fingerprint"], str) or final and not FINGERPRINT.fullmatch(signing["fingerprint"]):
+		raise ReleaseRecordError("signing fingerprint must be 40 or 64 uppercase hexadecimal characters")
+	if historical:
+		require_https(signing["publicKeyUrl"], f"{label}.publicKeyUrl")
+	references = ("receipt",) if historical else ("receipt", "publicKey")
+	for name in references:
+		ref = require_mapping(signing[name], f"{label}.{name}")
+		require_exact_keys(ref, {"path", "sha256"}, f"{label}.{name}")
+		require_relative_path(ref["path"], f"{label}.{name}.path", final)
+		require_sha256(ref["sha256"], f"{label}.{name}.sha256", final)
+
+
 def verify_record(record, final=True):
 	record = require_mapping(record, "record")
+	if record.get("schema") != SCHEMA:
+		raise ReleaseRecordError(f"release record must use {SCHEMA}")
 	require_exact_keys(
 		record,
 		{
 			"schema", "version", "disposition", "ownerAcceptance", "repositories",
-			"signing", "externalDependencies", "components", "claimsAudit", "documentation",
+			"signing", "externalDependencies", "components", "claimsAudit", "releasePlan",
 			"releasedAt", "notes",
 		},
 		"record",
 	)
-	if record["schema"] != SCHEMA:
-		raise ReleaseRecordError(f"schema must be {SCHEMA}")
 	version = record["version"]
 	if not isinstance(version, str) or not VERSION.fullmatch(version):
 		raise ReleaseRecordError("version must be a literal semantic release version")
+	plan = component_plan(record, REPOSITORIES, ReleaseRecordError)
 	expected_disposition = "RELEASED" if final else "TEMPLATE"
 	if record["disposition"] != expected_disposition:
 		raise ReleaseRecordError(f"disposition must be {expected_disposition}")
@@ -171,7 +173,7 @@ def verify_record(record, final=True):
 		names.append(name)
 		if name not in REPOSITORIES:
 			raise ReleaseRecordError(f"unexpected repository {name!r}")
-		if item["tag"] != f"v{version}":
+		if item["tag"] != f"v{plan[name]['version']}":
 			raise ReleaseRecordError(f"{name} tag does not match the release version")
 		if final:
 			if not isinstance(item["commit"], str) or not COMMIT.fullmatch(item["commit"]):
@@ -186,22 +188,7 @@ def verify_record(record, final=True):
 	if set(names) != set(REPOSITORIES) or len(names) != len(set(names)):
 		raise ReleaseRecordError("repositories must name each release repository exactly once")
 
-	signing = require_mapping(record["signing"], "signing")
-	require_exact_keys(signing, {"fingerprint", "publicKeyUrl", "receipt"}, "signing")
-	if not isinstance(signing["fingerprint"], str) or not isinstance(signing["publicKeyUrl"], str):
-		raise ReleaseRecordError("signing fields must be strings")
-	signing_receipt = require_mapping(signing["receipt"], "signing.receipt")
-	require_exact_keys(signing_receipt, {"path", "sha256"}, "signing.receipt")
-	require_relative_path(signing_receipt["path"], "signing.receipt.path", final)
-	require_sha256(signing_receipt["sha256"], "signing.receipt.sha256", final)
-	if final:
-		if not FINGERPRINT.fullmatch(signing["fingerprint"]):
-			raise ReleaseRecordError("signing fingerprint must be 40 or 64 uppercase hexadecimal characters")
-		require_https(signing["publicKeyUrl"], "signing.publicKeyUrl")
-		if signing["publicKeyUrl"] != CANONICAL_SIGNING_KEY_URL:
-			raise ReleaseRecordError(
-				f"signing.publicKeyUrl must be {CANONICAL_SIGNING_KEY_URL}"
-			)
+	validate_signing(record["signing"], "signing", final)
 
 	external_dependencies = record["externalDependencies"]
 	if not isinstance(external_dependencies, list) or len(external_dependencies) != 1:
@@ -219,7 +206,7 @@ def verify_record(record, final=True):
 			or not VERSION.fullmatch(external_version) or external_version.endswith("-SNAPSHOT")
 		):
 			raise ReleaseRecordError("external dependency must be a literal Soklet release")
-		if external["repository"] != "https://repo.maven.apache.org/maven2":
+		if external["repository"] not in CANONICAL_REPOSITORIES:
 			raise ReleaseRecordError("external dependency must resolve from canonical Central")
 	else:
 		for field in ("coordinates", "repository"):
@@ -227,25 +214,37 @@ def verify_record(record, final=True):
 				raise ReleaseRecordError(f"external dependency {field} must be a string")
 
 	components = record["components"]
-	if not isinstance(components, list) or len(components) != len(REPOSITORIES):
-		raise ReleaseRecordError("components must contain all four release artifacts")
-	component_repositories = []
+	if not isinstance(components, list) or len(components) != len(ARTIFACTS):
+		raise ReleaseRecordError("components must contain all five release artifacts")
+	component_artifacts = set()
+	attestation_urls = set()
 	for component in components:
 		component = require_mapping(component, "component")
+		repository = component.get("repository")
+		coordinates = component.get("coordinates")
+		parts = coordinates.split(":") if isinstance(coordinates, str) else []
+		if len(parts) != 3 or parts[1] not in ARTIFACTS:
+			raise ReleaseRecordError(f"unexpected release coordinates {coordinates!r}")
+		artifact = parts[1]
+		if source_repository(artifact) != repository or artifact in component_artifacts:
+			raise ReleaseRecordError(f"unexpected or repeated {artifact} component for {repository!r}")
+		component_artifacts.add(artifact)
+		retained = not plan[repository]["publish"]
 		require_exact_keys(
 			component,
 			{
 				"coordinates", "repository", "localBundleSha256", "secondBundleSha256",
 				"bundleEvidence", "reproducibilityReceipt", "payloadSha256", "centralReceipt", "hostedEvidence",
 				"attestationReceipt", "provenanceRun", "provenanceAttestations", "consumerReceipt",
-			},
+			} | ({"originalSigning"} if retained else set()),
 			"component",
 		)
-		repository = component["repository"]
-		component_repositories.append(repository)
-		if repository not in ARTIFACTS:
-			raise ReleaseRecordError(f"component has unexpected repository {repository!r}")
-		expected_coordinates = f"com.revetsec:{ARTIFACTS[repository]}:{version}"
+		if retained:
+			validate_signing(
+				component["originalSigning"], f"{repository}.originalSigning", final,
+				allow_historical=plan[repository]["version"] == "1.0.0",
+			)
+		expected_coordinates = f"com.revetsec:{artifact}:{plan[repository]['version']}"
 		if component["coordinates"] != expected_coordinates:
 			raise ReleaseRecordError(f"{repository} coordinates must be {expected_coordinates}")
 		require_sha256(component["localBundleSha256"], f"{repository} localBundleSha256", final)
@@ -335,8 +334,9 @@ def verify_record(record, final=True):
 					f"{repository} provenanceAttestations.{name}",
 					repository,
 				)
-	if set(component_repositories) != set(REPOSITORIES) or len(component_repositories) != len(set(component_repositories)):
-		raise ReleaseRecordError("components must name each release repository exactly once")
+				if url in attestation_urls:
+					raise ReleaseRecordError("published components must have distinct attestations")
+				attestation_urls.add(url)
 
 	claims = require_mapping(record["claimsAudit"], "claimsAudit")
 	require_exact_keys(claims, {"path", "sha256"}, "claimsAudit")
@@ -344,13 +344,6 @@ def verify_record(record, final=True):
 	require_sha256(claims["sha256"], "claimsAudit.sha256", final)
 	if claims["path"] != "release/SECURITY_CLAIMS_AUDIT.md":
 		raise ReleaseRecordError("claimsAudit.path must name release/SECURITY_CLAIMS_AUDIT.md")
-
-	documentation = require_mapping(record["documentation"], "documentation")
-	require_exact_keys(documentation, {"receipt"}, "documentation")
-	documentation_receipt = require_mapping(documentation["receipt"], "documentation.receipt")
-	require_exact_keys(documentation_receipt, {"path", "sha256"}, "documentation.receipt")
-	require_relative_path(documentation_receipt["path"], "documentation.receipt.path", final)
-	require_sha256(documentation_receipt["sha256"], "documentation.receipt.sha256", final)
 
 	if not isinstance(record["releasedAt"], str):
 		raise ReleaseRecordError("releasedAt must be a string")
@@ -403,29 +396,33 @@ def require_safe_gh_version(value, label):
 	return value.strip()
 
 
-def verify_signing_key_receipt(record, root, released_at):
-	ref = record["signing"]["receipt"]
+def verify_signing_key_receipt(signing, root, released_at, allow_historical=False):
+	ref = signing["receipt"]
 	path, data = read_evidence_file(root, ref["path"], ref["sha256"], "signing.receipt.path")
 	try:
 		receipt = json.loads(data.decode("utf-8"))
 	except (UnicodeError, json.JSONDecodeError) as exception:
 		raise ReleaseRecordError(f"signing-key receipt is not valid UTF-8 JSON: {path}") from exception
 	receipt = require_mapping(receipt, "signing-key receipt")
+	historical = allow_historical and "publicKeyUrl" in signing
 	require_exact_keys(
 		receipt,
 		{
-			"schema", "verifiedAt", "url", "publicKey", "primaryKey", "signingKeys",
+			"schema", "verifiedAt", "publicKey", "primaryKey", "signingKeys",
 			"gpgVersion", "result",
-		},
+		} | ({"url"} if historical else set()),
 		"signing-key receipt",
 	)
-	if receipt["schema"] != "revetsec.release-signing-key-verification.v1":
+	version = 1 if historical else 2
+	if receipt["schema"] != f"revetsec.release-signing-key-verification.v{version}":
 		raise ReleaseRecordError(f"signing-key receipt has the wrong schema: {path}")
 	verified_at = parse_evidence_timestamp(receipt["verifiedAt"], "signing-key receipt verifiedAt")
 	if verified_at > released_at:
 		raise ReleaseRecordError(f"signing-key receipt was verified after releasedAt: {path}")
-	if receipt["url"] != record["signing"]["publicKeyUrl"] or receipt["result"] != "PASS":
-		raise ReleaseRecordError("signing-key receipt URL or result differs from the release record")
+	if receipt["result"] != "PASS":
+		raise ReleaseRecordError("signing-key verification did not pass")
+	if historical and receipt["url"] != signing["publicKeyUrl"]:
+		raise ReleaseRecordError("signing-key receipt differs from the original 1.0.0 signing record")
 	if not isinstance(receipt["gpgVersion"], str) or not receipt["gpgVersion"].strip():
 		raise ReleaseRecordError("signing-key receipt has no GPG identity")
 	public_key = require_mapping(receipt["publicKey"], "signing-key receipt publicKey")
@@ -436,6 +433,12 @@ def verify_signing_key_receipt(record, root, released_at):
 		or public_key["sizeBytes"] < 1 or public_key["sizeBytes"] > 1024 * 1024
 	):
 		raise ReleaseRecordError("signing-key receipt public-key identity is invalid")
+
+	if not historical:
+		key_ref = signing["publicKey"]
+		_, key_bytes = read_evidence_file(root, key_ref["path"], key_ref["sha256"], "signing.publicKey.path")
+		if public_key["sha256"] != key_ref["sha256"] or public_key["sizeBytes"] != len(key_bytes):
+			raise ReleaseRecordError("signing-key receipt differs from the archived public key")
 
 	def validate_key(value, label, expected_type=None):
 		key = require_mapping(value, label)
@@ -465,14 +468,14 @@ def verify_signing_key_receipt(record, root, released_at):
 		return key
 
 	primary = validate_key(receipt["primaryKey"], "signing-key receipt primaryKey", "primary")
-	if primary["fingerprint"] != record["signing"]["fingerprint"]:
+	if primary["fingerprint"] != signing["fingerprint"]:
 		raise ReleaseRecordError("signing-key receipt primary fingerprint differs from the release record")
 	if not isinstance(receipt["signingKeys"], list) or not receipt["signingKeys"]:
 		raise ReleaseRecordError("signing-key receipt has no usable signing key")
 	seen = set()
 	for index, value in enumerate(receipt["signingKeys"]):
 		key = validate_key(value, f"signing-key receipt signingKeys[{index}]")
-		if "s" not in key["capabilities"].lower():
+		if "s" not in key["capabilities"] and not (historical and "S" in key["capabilities"]):
 			raise ReleaseRecordError(f"signing-key receipt signingKeys[{index}] cannot sign")
 		if key["fingerprint"] in seen:
 			raise ReleaseRecordError("signing-key receipt contains a duplicate signing key")
@@ -501,17 +504,20 @@ def verify_owner_acceptance_receipts(record, root, released_at):
 			receipt,
 			{
 				"schema", "version", "gate", "disposition", "acceptedAt", "acceptedBy",
-				"repositories", "evidence", "notes",
+				"repositories", "evidence", "notes", "qualifiedDependencies",
 			},
 			f"ownerAcceptance.{gate} receipt",
 		)
 		if (
-			receipt["schema"] != "revetsec.owner-acceptance.v1"
+			receipt["schema"] != "revetsec.owner-acceptance.v2"
 			or receipt["version"] != record["version"]
 			or receipt["gate"] != gate
 			or receipt["disposition"] != "ACCEPTED"
 		):
 			raise ReleaseRecordError(f"ownerAcceptance.{gate} receipt identity is invalid")
+		expected_qualified = record["externalDependencies"] if gate == "externalQualification" else []
+		if receipt["qualifiedDependencies"] != expected_qualified:
+			raise ReleaseRecordError(f"ownerAcceptance.{gate} qualifiedDependencies differ from its required coordinates and repository")
 		accepted_at = parse_evidence_timestamp(
 			receipt["acceptedAt"], f"ownerAcceptance.{gate} acceptedAt"
 		)
@@ -550,10 +556,15 @@ def verify_owner_acceptance_receipts(record, root, released_at):
 				raise ReleaseRecordError(f"ownerAcceptance.{gate} repeats supporting evidence")
 			seen.add(evidence_ref["path"])
 			read_evidence_file(root, evidence_ref["path"], evidence_ref["sha256"], label)
+		if gate == "securityClaims" and record["claimsAudit"] not in support:
+			raise ReleaseRecordError("ownerAcceptance.securityClaims must reference the recorded claimsAudit path and SHA-256")
 		if not isinstance(receipt["notes"], list) or not all(
 			isinstance(note, str) for note in receipt["notes"]
 		):
 			raise ReleaseRecordError(f"ownerAcceptance.{gate} notes must be strings")
+	for gate in ACCEPTANCE_KEYS - {"release"}:
+		if accepted_times["release"] < accepted_times[gate]:
+			raise ReleaseRecordError(f"ownerAcceptance.release predates ownerAcceptance.{gate}")
 	return accepted_times
 
 
@@ -587,7 +598,7 @@ def verify_github_run_receipt(run, label, expected_url, expected_commit, expecte
 	return created, completed
 
 
-def verify_github_receipts(record, root, components_by_repository):
+def verify_github_receipts(record, root, components_by_artifact):
 	released_at = parse_evidence_timestamp(record["releasedAt"], "releasedAt")
 	receipt_paths = set()
 	times = {}
@@ -650,7 +661,9 @@ def verify_github_receipts(record, root, components_by_repository):
 			repository["commit"],
 			".github/workflows/ci.yml",
 		)
-		component = components_by_repository[name]
+		component = components_by_artifact[name]
+		if name == CORE and components_by_artifact[STORE_KIT]["provenanceRun"] != component["provenanceRun"]:
+			raise ReleaseRecordError("store kit provenance must come from the core release-evidence workflow run")
 		evidence_created, evidence_completed = verify_github_run_receipt(
 			receipt["releaseEvidenceRun"],
 			"GitHub receipt releaseEvidenceRun",
@@ -692,37 +705,39 @@ def verify_github_receipts(record, root, components_by_repository):
 
 
 def verify_evidence(record, evidence_root):
+	plan = component_plan(record, REPOSITORIES, ReleaseRecordError)
 	root = Path(evidence_root)
 	if not root.is_dir():
 		raise ReleaseRecordError(f"evidence root is not a directory: {root}")
 	released_at = parse_evidence_timestamp(record["releasedAt"], "releasedAt")
-	signing_receipt = verify_signing_key_receipt(record, root, released_at)
-	signing_at = parse_evidence_timestamp(
-		signing_receipt["verifiedAt"], "signing-key receipt verifiedAt"
-	)
-	acceptance_times = verify_owner_acceptance_receipts(record, root, released_at)
-
+	current_signing_receipt = verify_signing_key_receipt(record["signing"], root, released_at)
 	claims = record["claimsAudit"]
-	read_evidence_file(root, claims["path"], claims["sha256"], "claimsAudit.path")
-	components_by_coordinates = {
-		component["coordinates"]: component for component in record["components"]
-	}
-	components_by_repository = {
-		component["repository"]: component for component in record["components"]
+	_, audit_data = read_evidence_file(root, claims["path"], claims["sha256"], "claimsAudit.path")
+	check_claims_audit(audit_data, record["version"], ReleaseRecordError)
+	acceptance_times = verify_owner_acceptance_receipts(record, root, released_at)
+	components_by_artifact = {
+		component["coordinates"].split(":")[1]: component for component in record["components"]
 	}
 	repositories_by_name = {
 		repository["name"]: repository for repository in record["repositories"]
 	}
-	central_by_coordinates = {}
 	component_times = {}
-	core_coordinates = f"com.revetsec:revetsec:{record['version']}"
-	core_component = components_by_coordinates[core_coordinates]
+	core_component = components_by_artifact[CORE]
+	core_coordinates = core_component["coordinates"]
 	external_dependency = record["externalDependencies"][0]
 	for component in record["components"]:
+		signing = record["signing"]
+		signing_receipt = current_signing_receipt
+		if not plan[component["repository"]]["publish"]:
+			signing = component["originalSigning"]
+			signing_receipt = verify_signing_key_receipt(
+				signing, root, released_at, allow_historical=plan[component["repository"]]["version"] == "1.0.0",
+			)
+		signing_at = parse_evidence_timestamp(signing_receipt["verifiedAt"], "signing-key receipt verifiedAt")
 		coordinates = component["coordinates"]
-		timing = {}
-		component_times[component["repository"]] = timing
+		timing = {"signing": signing_at}
 		group_id, artifact_id, version = coordinates.split(":")
+		component_times[artifact_id] = timing
 		prefix = f"{artifact_id}-{version}"
 		payload_names = {
 			"pom": f"{prefix}.pom",
@@ -801,7 +816,7 @@ def verify_evidence(record, evidence_root):
 				raise ReleaseRecordError(
 					f"reproducibility receipt {label} signatures were not verified"
 				)
-			if bundle["signingFingerprint"] != record["signing"]["fingerprint"]:
+			if bundle["signingFingerprint"] != signing["fingerprint"]:
 				raise ReleaseRecordError(
 					f"reproducibility receipt {label} used a different release-signing key"
 				)
@@ -839,7 +854,7 @@ def verify_evidence(record, evidence_root):
 			},
 			"hosted evidence receipt",
 		)
-		if hosted["schema"] != "revetsec.release-evidence-join.v1":
+		if hosted["schema"] != "revetsec.release-evidence-join.v2":
 			raise ReleaseRecordError(f"hosted evidence receipt has the wrong schema: {hosted_path}")
 		hosted_at = parse_evidence_timestamp(
 			hosted["verifiedAt"], "hosted evidence receipt verifiedAt"
@@ -857,7 +872,7 @@ def verify_evidence(record, evidence_root):
 			raise ReleaseRecordError(f"hosted evidence receipt has no evidence source: {hosted_path}")
 		if hosted["signaturesVerified"] is not True or hosted["exactBundleContent"] is not True:
 			raise ReleaseRecordError(f"hosted evidence is not joined to exact signed content: {hosted_path}")
-		if hosted["signingFingerprint"] != record["signing"]["fingerprint"]:
+		if hosted["signingFingerprint"] != signing["fingerprint"]:
 			raise ReleaseRecordError(f"hosted evidence used a different release-signing key: {hosted_path}")
 		hosted_bundle = require_mapping(hosted["approvedBundle"], "hosted evidence approvedBundle")
 		require_exact_keys(hosted_bundle, {"path", "sha256"}, "hosted evidence approvedBundle")
@@ -901,8 +916,9 @@ def verify_evidence(record, evidence_root):
 				hosted_attestations[name], f"hosted evidence {name} attestation"
 			)
 			require_exact_keys(
-				attestation, {"id", "url"}, f"hosted evidence {name} attestation"
+				attestation, {"id", "url", "bundleSha256"}, f"hosted evidence {name} attestation"
 			)
+			require_sha256(attestation["bundleSha256"], f"hosted evidence {name} Sigstore bundle", True)
 			identifier = attestation["id"]
 			if isinstance(identifier, bool) or not isinstance(identifier, int) or identifier < 1:
 				raise ReleaseRecordError(f"hosted evidence {name} attestation ID is invalid")
@@ -934,12 +950,12 @@ def verify_evidence(record, evidence_root):
 			attestation_receipt,
 			{
 				"schema", "verifiedAt", "coordinates", "repository", "source",
-				"signerWorkflow", "githubCli", "approvedBundle", "hostedEvidence",
+				"signerWorkflow", "runInvocationURI", "githubCli", "approvedBundle", "hostedEvidence",
 				"attestations", "provenance", "sbom", "result",
 			},
 			"attestation receipt",
 		)
-		if attestation_receipt["schema"] != "revetsec.release-attestation-verification.v1":
+		if attestation_receipt["schema"] != "revetsec.release-attestation-verification.v2":
 			raise ReleaseRecordError(f"attestation receipt has the wrong schema: {attestation_path}")
 		attestation_at = parse_evidence_timestamp(
 			attestation_receipt["verifiedAt"], "attestation receipt verifiedAt"
@@ -951,7 +967,7 @@ def verify_evidence(record, evidence_root):
 				f"attestation verification predates its hosted-evidence join for {coordinates}"
 			)
 		timing["attestation"] = attestation_at
-		expected_repository = f"revetsec/{artifact_id}"
+		expected_repository = f"revetsec/{component['repository']}"
 		expected_source = {
 			"ref": f"refs/tags/{repository_record['tag']}",
 			"sha": repository_record["commit"],
@@ -960,6 +976,7 @@ def verify_evidence(record, evidence_root):
 			attestation_receipt["coordinates"] != coordinates
 			or attestation_receipt["repository"] != expected_repository
 			or attestation_receipt["source"] != expected_source
+			or attestation_receipt["runInvocationURI"] != f"{hosted_run['url']}/attempts/{hosted_run['attempt']}"
 			or attestation_receipt["signerWorkflow"]
 			!= f"{expected_repository}/.github/workflows/release-evidence.yml"
 			or attestation_receipt["result"] != "PASS"
@@ -980,7 +997,7 @@ def verify_evidence(record, evidence_root):
 			not isinstance(attested_bundle["path"], str) or not attested_bundle["path"]
 			or attested_bundle["sha256"] != component["localBundleSha256"]
 			or attested_bundle["signaturesVerified"] is not True
-			or attested_bundle["signingFingerprint"] != record["signing"]["fingerprint"]
+			or attested_bundle["signingFingerprint"] != signing["fingerprint"]
 		):
 			raise ReleaseRecordError(f"attestation receipt approved bundle differs for {coordinates}")
 		attested_hosted = require_mapping(
@@ -1020,6 +1037,8 @@ def verify_evidence(record, evidence_root):
 				subject, {"sha256", "verifiedAttestations", "verifiedTimestamps"},
 				f"provenance subject {published_name}",
 			)
+			if subject["verifiedAttestations"] != 1:
+				raise ReleaseRecordError(f"provenance subject {published_name} must have one named attestation")
 			if subject["sha256"] != component["payloadSha256"][logical_name]:
 				raise ReleaseRecordError(f"provenance subject hash differs for {published_name}")
 			for field in ("verifiedAttestations", "verifiedTimestamps"):
@@ -1046,6 +1065,8 @@ def verify_evidence(record, evidence_root):
 			or sbom_attestation["predicateMatchesSbom"] is not True
 		):
 			raise ReleaseRecordError(f"SBOM attestation differs from release payloads for {coordinates}")
+		if sbom_attestation["verifiedAttestations"] != 1:
+			raise ReleaseRecordError(f"SBOM must have one named attestation for {coordinates}")
 		for field in ("verifiedAttestations", "verifiedTimestamps"):
 			if (
 				isinstance(sbom_attestation[field], bool)
@@ -1088,13 +1109,10 @@ def verify_evidence(record, evidence_root):
 			raise ReleaseRecordError(f"Central receipt coordinates do not match {coordinates}")
 		if receipt["signaturesVerified"] is not True or receipt["exactBundleContent"] is not True:
 			raise ReleaseRecordError(f"Central receipt does not verify exact signed content: {path}")
-		if receipt["signingFingerprint"] != record["signing"]["fingerprint"]:
+		if receipt["signingFingerprint"] != signing["fingerprint"]:
 			raise ReleaseRecordError(f"Central receipt used a different release-signing key: {path}")
 		repository = receipt["repository"]
-		if repository not in (
-			"https://repo.maven.apache.org/maven2",
-			"https://repo1.maven.org/maven2",
-		):
+		if repository not in CANONICAL_REPOSITORIES:
 			raise ReleaseRecordError(f"Central receipt uses a noncanonical repository: {path}")
 		bundle = require_mapping(receipt["approvedBundle"], "Central receipt approvedBundle")
 		require_exact_keys(bundle, {"path", "sha256"}, "Central receipt approvedBundle")
@@ -1122,11 +1140,6 @@ def verify_evidence(record, evidence_root):
 				raise ReleaseRecordError(f"Central receipt signature hash is invalid for {signature_name}")
 			if signature["url"] != f"{base}/{signature_name}":
 				raise ReleaseRecordError(f"Central receipt URL differs for {signature_name}")
-		central_by_coordinates[coordinates] = {
-			"receiptSha256": receipt_ref["sha256"],
-			"javadocUrl": files[payload_names["javadoc"]]["url"],
-			"javadocSha256": files[payload_names["javadoc"]]["sha256"],
-		}
 
 		consumer_ref = component["consumerReceipt"]
 		consumer_path, consumer_data = read_evidence_file(
@@ -1161,8 +1174,8 @@ def verify_evidence(record, evidence_root):
 		timing["consumer"] = consumer_at
 		if consumer["coordinates"] != coordinates:
 			raise ReleaseRecordError(f"consumer receipt coordinates do not match {coordinates}")
-		if consumer["repository"] != "https://repo.maven.apache.org/maven2":
-			raise ReleaseRecordError(f"consumer receipt did not resolve from canonical Central: {consumer_path}")
+		if consumer["repository"] != repository:
+			raise ReleaseRecordError(f"consumer receipt did not use the publication receipt repository: {consumer_path}")
 		if not isinstance(consumer["javaHome"], str) or not consumer["javaHome"]:
 			raise ReleaseRecordError(f"consumer receipt has no Java home: {consumer_path}")
 		if consumer["result"] != "PASS":
@@ -1177,9 +1190,11 @@ def verify_evidence(record, evidence_root):
 			consumer["componentDependencies"], "consumer receipt componentDependencies"
 		)
 		expected_component_dependencies = {}
-		if component["repository"] != "revetsec":
+		if artifact_id == STORE_KIT:
+			expected_component_dependencies = kit_dependencies(version)
+		elif component["repository"] != CORE:
 			expected_component_dependencies["com.revetsec:revetsec"] = {
-				"version": record["version"], "scope": "provided",
+				"version": plan[component["repository"]]["minimumCoreVersion"], "scope": "provided",
 			}
 		if component["repository"] == "revetsec-soklet":
 			external_group, external_artifact, external_version = external_dependency[
@@ -1203,7 +1218,9 @@ def verify_evidence(record, evidence_root):
 
 		artifacts = require_mapping(consumer["artifacts"], "consumer receipt artifacts")
 		expected_artifacts = {coordinates}
-		if component["repository"] != "revetsec":
+		if artifact_id == STORE_KIT:
+			expected_artifacts = set(kit_classpath(version))
+		elif artifact_id != CORE:
 			expected_artifacts.add(core_coordinates)
 		if component["repository"] == "revetsec-soklet":
 			expected_artifacts.add(external_dependency["coordinates"])
@@ -1222,7 +1239,7 @@ def verify_evidence(record, evidence_root):
 			raise ReleaseRecordError(f"consumer JAR differs from the recorded release payload for {coordinates}")
 		if artifacts[coordinates]["pomSha256"] != component["payloadSha256"]["pom"]:
 			raise ReleaseRecordError(f"consumer POM differs from the recorded release payload for {coordinates}")
-		if component["repository"] != "revetsec":
+		if artifact_id != CORE:
 			if artifacts[core_coordinates]["jarSha256"] != core_component["payloadSha256"]["jar"]:
 				raise ReleaseRecordError(f"consumer core JAR differs for {coordinates}")
 			if artifacts[core_coordinates]["pomSha256"] != core_component["payloadSha256"]["pom"]:
@@ -1250,157 +1267,33 @@ def verify_evidence(record, evidence_root):
 		if maven["output"] != gradle["output"]:
 			raise ReleaseRecordError(f"Maven and Gradle consumer linkage differs for {coordinates}")
 
-	github_times = verify_github_receipts(record, root, components_by_repository)
-	for repository, timing in component_times.items():
+	github_times = verify_github_receipts(record, root, components_by_artifact)
+	for artifact, timing in component_times.items():
+		repository = source_repository(artifact)
+		if not plan[repository]["publish"] and timing["signing"] > github_times[repository]["releasePublished"]:
+			raise ReleaseRecordError(f"original signing-key verification for {artifact} postdates its release")
 		if timing["hosted"] < github_times[repository]["evidenceCompleted"]:
 			raise ReleaseRecordError(
 				f"hosted evidence join predates its completed workflow run for {repository}"
 			)
 
-	documentation_ref = record["documentation"]["receipt"]
-	documentation_path, documentation_data = read_evidence_file(
-		root,
-		documentation_ref["path"],
-		documentation_ref["sha256"],
-		"documentation.receipt.path",
-	)
-	try:
-		documentation = json.loads(documentation_data.decode("utf-8"))
-	except (UnicodeError, json.JSONDecodeError) as exception:
-		raise ReleaseRecordError(
-			f"documentation receipt is not valid UTF-8 JSON: {documentation_path}"
-		) from exception
-	documentation = require_mapping(documentation, "documentation receipt")
-	require_exact_keys(
-		documentation,
-		{"schema", "verifiedAt", "version", "claimsAudit", "api", "website", "result"},
-		"documentation receipt",
-	)
-	if documentation["schema"] != "revetsec.release-documentation-verification.v1":
-		raise ReleaseRecordError(f"documentation receipt has the wrong schema: {documentation_path}")
-	documentation_at = parse_evidence_timestamp(
-		documentation["verifiedAt"], "documentation receipt verifiedAt"
-	)
-	if documentation_at > released_at:
-		raise ReleaseRecordError("documentation receipt was verified after the recorded release timestamp")
-	if documentation_at < max(timing["consumer"] for timing in component_times.values()):
-		raise ReleaseRecordError(
-			"documentation verification predates completed Central consumer verification"
-		)
-	if documentation["version"] != record["version"]:
-		raise ReleaseRecordError("documentation receipt version differs from the release record")
-	if documentation["result"] != "PASS":
-		raise ReleaseRecordError(f"documentation receipt did not pass: {documentation_path}")
-	documentation_claims = require_mapping(documentation["claimsAudit"], "documentation claimsAudit")
-	require_exact_keys(documentation_claims, {"path", "sha256"}, "documentation claimsAudit")
-	if not isinstance(documentation_claims["path"], str) or not documentation_claims["path"]:
-		raise ReleaseRecordError("documentation receipt has no claims-audit path")
-	if documentation_claims["sha256"] != claims["sha256"]:
-		raise ReleaseRecordError("documentation receipt uses a different claims audit")
-
-	api = require_mapping(documentation["api"], "documentation api")
-	require_exact_keys(api, {"components", "result"}, "documentation api")
-	if api["result"] != "PASS":
-		raise ReleaseRecordError("documentation API verification is incomplete")
-	api_components = api["components"]
-	if not isinstance(api_components, list) or len(api_components) != len(components_by_coordinates):
-		raise ReleaseRecordError("documentation receipt must contain all four API components")
-	seen_api_components = set()
-	for api_component in api_components:
-		api_component = require_mapping(api_component, "documentation API component")
-		require_exact_keys(
-			api_component,
-			{"coordinates", "baseUrl", "centralReceipt", "javadocJar", "pages"},
-			"documentation API component",
-		)
-		coordinates = api_component["coordinates"]
-		if coordinates not in central_by_coordinates or coordinates in seen_api_components:
-			raise ReleaseRecordError(f"documentation API component is unexpected or duplicated: {coordinates!r}")
-		seen_api_components.add(coordinates)
-		repository = components_by_coordinates[coordinates]["repository"]
-		if api_component["baseUrl"] != JAVADOC_BASE_URLS.get(repository):
-			raise ReleaseRecordError(f"documentation API host differs for {coordinates}")
-		central_reference = require_mapping(
-			api_component["centralReceipt"], "documentation API centralReceipt"
-		)
-		require_exact_keys(
-			central_reference, {"path", "sha256"}, "documentation API centralReceipt"
-		)
-		if not isinstance(central_reference["path"], str) or not central_reference["path"]:
-			raise ReleaseRecordError(f"documentation receipt has no Central receipt path for {coordinates}")
-		if central_reference["sha256"] != central_by_coordinates[coordinates]["receiptSha256"]:
-			raise ReleaseRecordError(f"documentation receipt used a different Central receipt for {coordinates}")
-		javadoc_jar = require_mapping(api_component["javadocJar"], "documentation API javadocJar")
-		require_exact_keys(javadoc_jar, {"url", "sha256"}, "documentation API javadocJar")
-		if (
-			javadoc_jar["url"] != central_by_coordinates[coordinates]["javadocUrl"]
-			or javadoc_jar["sha256"] != central_by_coordinates[coordinates]["javadocSha256"]
-		):
-			raise ReleaseRecordError(f"documentation Javadoc JAR differs from Central for {coordinates}")
-		pages = require_mapping(api_component["pages"], "documentation API pages")
-		require_exact_keys(
-			pages, {"count", "manifestSha256", "allMatchSignedJar"}, "documentation API pages"
-		)
-		if isinstance(pages["count"], bool) or not isinstance(pages["count"], int) or pages["count"] < 1:
-			raise ReleaseRecordError(f"documentation receipt has no API pages for {coordinates}")
-		require_sha256(pages["manifestSha256"], "documentation API pages manifestSha256", True)
-		if pages["allMatchSignedJar"] is not True:
-			raise ReleaseRecordError(f"deployed API pages do not match the signed Javadoc JAR for {coordinates}")
-	if seen_api_components != set(components_by_coordinates):
-		raise ReleaseRecordError("documentation receipt API component set is incomplete")
-
-	website = require_mapping(documentation["website"], "documentation website")
-	require_exact_keys(
-		website,
-		{
-			"baseUrl", "repository", "sourceCommit", "export", "deployed",
-			"releaseVersionVerified", "allFilesMatchExport", "result",
-		},
-		"documentation website",
-	)
-	if website["baseUrl"] != "https://revetsec.com":
-		raise ReleaseRecordError("documentation website uses an unexpected canonical base URL")
-	if website["repository"] != "https://github.com/revetsec/revetsec.com":
-		raise ReleaseRecordError("documentation website uses an unexpected source repository")
-	if not isinstance(website["sourceCommit"], str) or not COMMIT.fullmatch(website["sourceCommit"]):
-		raise ReleaseRecordError("documentation website sourceCommit must be a full lowercase SHA")
-	website_export = require_mapping(website["export"], "documentation website export")
-	require_exact_keys(
-		website_export, {"path", "fileCount", "manifestSha256"}, "documentation website export"
-	)
-	deployed = require_mapping(website["deployed"], "documentation website deployed")
-	require_exact_keys(deployed, {"fileCount", "manifestSha256"}, "documentation website deployed")
-	if not isinstance(website_export["path"], str) or not website_export["path"]:
-		raise ReleaseRecordError("documentation website export path is empty")
-	for label, value in (
-		("export", website_export["fileCount"]), ("deployed", deployed["fileCount"])
-	):
-		if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-			raise ReleaseRecordError(f"documentation website {label} file count is invalid")
-	require_sha256(
-		website_export["manifestSha256"], "documentation website export manifestSha256", True
-	)
-	require_sha256(deployed["manifestSha256"], "documentation website deployed manifestSha256", True)
-	if (
-		website_export["fileCount"] != deployed["fileCount"]
-		or website_export["manifestSha256"] != deployed["manifestSha256"]
-		or website["releaseVersionVerified"] is not True
-		or website["allFilesMatchExport"] is not True
-		or website["result"] != "PASS"
-	):
-		raise ReleaseRecordError("documentation website verification is incomplete")
+	consumers_verified_at = max(timing["consumer"] for timing in component_times.values())
 	for repository, timing in github_times.items():
-		if timing["releasePublished"] < documentation_at:
+		if not plan[repository]["publish"]:
+			if timing["releasePublished"] > acceptance_times["finalQ5"]:
+				raise ReleaseRecordError(f"reused {repository} release must precede source acceptance")
+			continue
+		if timing["releasePublished"] < consumers_verified_at:
 			raise ReleaseRecordError(
-				f"GitHub Release predates completed documentation verification for {repository}"
+				f"GitHub Release predates completed Central consumer verification for {repository}"
 			)
 	final_evidence_at = max(
-		documentation_at,
+		consumers_verified_at,
 		*(timing["verified"] for timing in github_times.values()),
 	)
 	if acceptance_times["release"] < final_evidence_at:
 		raise ReleaseRecordError(
-			"ownerAcceptance.release predates completed documentation or GitHub verification"
+			"ownerAcceptance.release predates completed Central consumer or GitHub verification"
 		)
 	return record
 

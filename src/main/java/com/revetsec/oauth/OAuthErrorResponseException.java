@@ -42,8 +42,8 @@ public final class OAuthErrorResponseException extends OAuthException {
 	private final @Nullable Duration retryAfter;
 
 	private OAuthErrorResponseException(int status, @Nullable String errorCode,
-			@Nullable Duration retryAfter, boolean operationEndpoint) {
-		super(Reason.ENDPOINT_ERROR, status == 429 || status >= 500
+			@Nullable Duration retryAfter, boolean operationEndpoint, boolean temporary) {
+		super(Reason.ENDPOINT_ERROR, temporary || status == 429 || status >= 500
 				|| "temporarily_unavailable".equals(errorCode), null);
 		this.status = status;
 		this.operationEndpoint = operationEndpoint;
@@ -54,21 +54,33 @@ public final class OAuthErrorResponseException extends OAuthException {
 	@NonNull
 	static OAuthErrorResponseException fromResponse(int status, @NonNull String code,
 			@NonNull Optional<@NonNull Duration> retryAfter) {
-		return new OAuthErrorResponseException(status, OAuthSafeErrorCode.fromValue(code), retryAfter.orElse(null), true);
+		return new OAuthErrorResponseException(status, OAuthSafeErrorCode.fromValue(code), retryAfter.orElse(null), true, false);
+	}
+
+	static @NonNull OAuthErrorResponseException fromGoogleDeviceQuota(@NonNull Optional<@NonNull Duration> retryAfter) {
+		return new OAuthErrorResponseException(403, "rate_limit_exceeded", retryAfter.orElse(null), true, true);
 	}
 
 	@NonNull
 	static OAuthErrorResponseException fromMetadataResponse(int status,
 			@NonNull Optional<@NonNull Duration> retryAfter) {
-		return new OAuthErrorResponseException(status, null, retryAfter.orElse(null), false);
+		return new OAuthErrorResponseException(status, null, retryAfter.orElse(null), false, false);
 	}
+
+	boolean isMetadataResponse() { return !this.operationEndpoint; }
+	boolean isTemporaryMetadataFailure() { return isMetadataResponse() && isTemporaryCondition(); }
 
 	boolean isEndpointRejection() {
 		return this.operationEndpoint && this.status >= 400 && this.status < 500 && !isTemporaryCondition();
 	}
 
-	@NonNull OAuthErrorResponseException copyForCaller() {
-		return new OAuthErrorResponseException(this.status, this.errorCode, this.retryAfter, this.operationEndpoint);
+	@NonNull OAuthErrorResponseException copyForCaller(long elapsedNanos) {
+		Duration remaining = this.retryAfter;
+		if (remaining != null && elapsedNanos > 0) {
+			remaining = remaining.minusNanos(elapsedNanos);
+			if (remaining.isNegative()) remaining = Duration.ZERO;
+		}
+		return new OAuthErrorResponseException(this.status, this.errorCode, remaining, this.operationEndpoint, isTemporaryCondition());
 	}
 
 	/**
@@ -92,7 +104,8 @@ public final class OAuthErrorResponseException extends OAuthException {
 	}
 
 	/**
-	 * Returns a parsed Retry-After delay, if present and valid.
+	 * Returns a parsed Retry-After delay, if present and valid. Cached discovery, UserInfo and client-credentials failures
+	 * report the remaining delay, down to zero.
 	 *
 	 * @return the delay
 	 * @since 1.0.0

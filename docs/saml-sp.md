@@ -17,6 +17,14 @@ one terminal event for each SP operation. Events contain fixed operation and
 outcome kinds plus monotonic elapsed time; they never include XML, identities, connection
 IDs, request IDs or browser state. Hooks run on the caller's thread, outside replay-store
 calls, and a hook failure cannot change a SAML result. The default observer does nothing.
+The terminal hook sees the outcome at dispatch. Managed snapshots are checked again
+after it returns. Redirect and POST login starts also check the pending request's time
+window after preparation and after the terminal hook. A start returns `Unavailable` if
+the clock is unreadable, moves before issuance, or reaches the pending expiry before
+handoff. For inbound login, the SP checks the assertion's acceptance deadline after replay admission
+and after the terminal hook. If the assertion expires or the clock becomes unavailable after the replay
+write, completion returns `Indeterminate` and withholds the identity. Start a fresh login.
+Use the operation's returned result for admission and reconciliation.
 
 ## Trust and account identity
 
@@ -24,9 +32,15 @@ Approve an IdP connection in application configuration. Parse its metadata local
 [`SamlIdentityProviderMetadata`](https://javadoc.revetsec.com/com/revetsec/saml/SamlIdentityProviderMetadata.html)`.fromXmlResult`, select the expected entity ID, check the
 source or a pinned metadata signature, then build [`SamlIdentityProvider`](https://javadoc.revetsec.com/com/revetsec/saml/SamlIdentityProvider.html) with an
 application-assigned `connectionId`. The metadata's entity ID is supplied by the IdP and
-must not be the tenant or account namespace.
+must not be the tenant or account namespace. The selected entity must contain exactly one IdP role
+advertising the SAML 2.0 protocol. Other protocol roles may coexist in the same entity.
+SSO and logout endpoints accept HTTPS with an omitted port or an explicit port from 1 to 65535.
 An IdP connection accepts one through eight trusted message-signing keys for
-rollover. Metadata-signature verification has a separate one-through-four
+rollover. Each key must support XML signature verification. RSA keys require a
+2048–16384-bit modulus and an odd public exponent of at least 65537. EC keys use
+P-256, P-384 or P-521. Connection setup also checks each SSO and logout endpoint
+query against the binding rules before a replacement can displace the current snapshot.
+Metadata-signature verification has a separate one-through-four
 trust-key limit; the application selects those anchors separately.
 Metadata signing keys use one direct `ds:X509Certificate` per `md:KeyDescriptor`;
 publish rollover keys in separate descriptors. Certificate contents must be text-only
@@ -60,14 +74,89 @@ cannot prove that signed bytes were recently published. A distant signed `validU
 does not satisfy a shorter application maximum age. Certificate `notAfter`, an HTTP
 cache lifetime, and metadata `cacheDuration` do not substitute for this decision.
 
-Revetsec does not fetch or refresh metadata. Refresh before the effective deadline,
-reapprove changed keys/endpoints/entity IDs, and disable the connection if refresh cannot
-restore a valid policy before expiry. Check the effective deadline before activating and
-while using a `SamlIdentityProvider` built from the snapshot: building the connection does
-not carry a live expiry lease or automatically retire old keys/endpoints. Keep the trusted
-age anchor across restarts or discard the cached approval and reacquire it. Strict parsing
-is an opt-in expiry check; it does not add a metadata cache, rollback floor, revocation
-service, publication-age proof or automatic connection renewal.
+### Rotate approved metadata without restarting the SP
+
+Run the [metadata rollover example](../examples/saml-metadata-rollover/README.md) to install successive approved snapshots in one process.
+Create one `SamlIdentityProviderRollover` per trusted connection. Set a maximum
+acquisition age suitable for the source and apply the same local connection policy
+on every refresh. For example, a connection that requires signed assertions can use
+
+```java
+var policy = SamlRolloverPolicy.builder().requireSignedAssertions(true).build();
+var rollover = SamlIdentityProviderRollover.fromConnection(
+    connectionId, expectedEntityId, Duration.ofHours(12), clock, policy);
+```
+
+The policy applies to every replacement. Use `requireSignedAuthnRequests(true)` to
+require signed requests locally. An IdP that requires signed requests in its metadata
+retains that requirement. Enable any permitted legacy or unsolicited-login modes with
+`compatibility(...)`. By default each approved descriptor supplies the identifier
+scopes. Set `authorizedIdentifierScopes(...)` to keep a fixed list across replacements.
+An empty list authorizes no scopes. The descriptor supplies the endpoints and signing keys.
+
+After retrieving a replacement through the approved source, parse it with
+the expected entity and your pinned metadata verification keys. Approve its
+changed endpoints, keys and identifier scopes under application policy. Install
+it using the original trusted retrieval time, including when restoring a saved
+approval after restart.
+
+```java
+var result = SamlIdentityProviderMetadata.fromXmlRequiringValidUntilResult(
+    xml, expectedEntityId, clock, pinnedMetadataKeys);
+if (result instanceof SamlIdentityProviderMetadataResult.Parsed parsed) {
+    var update = rollover.replaceApprovedMetadata(parsed.getMetadata(), acquiredAt);
+    if (update != SamlIdentityProviderRollover.Update.INSTALLED) {
+        reportMetadataRefreshFailure();
+    }
+} else {
+    reportMetadataRefreshFailure();
+}
+```
+
+Each route looks up `rollover.getCurrent()` and returns a service-unavailable
+response when it is empty. Pass the returned connection to the ordinary SP
+operation, for example `sp.beginAuthenticationResult(connection)` or
+`sp.completeAuthenticationResult(message, pending, connection)`.
+
+Use `rollover.getRefreshAt()` to schedule the next retrieval. After installation it
+returns the earliest of the metadata's advertised refresh time, its `validUntil`,
+and the local acquisition-age deadline. Start retrieval early enough to complete
+before that time. A past refresh time means retrieval is due. A failed retrieval
+can be retried while the installed metadata is still valid.
+
+Applications managing snapshots directly can call
+`metadata.getCacheRefreshAt(acquiredAt)` to obtain the earliest advertised
+`cacheDuration` from the selected IdP role, entity or aggregate. Pinned parsing
+uses only signature-covered attributes. Each duration is a nonnegative XML Schema
+duration of up to 128 characters, with years and months interpreted on the UTC
+calendar from the original acquisition time. Zero requests immediate refresh.
+When no applicable descriptor supplies a duration the result is empty.
+The application owns scheduling and persists the original trusted acquisition time.
+[SAML metadata caching errata](https://docs.oasis-open.org/security/saml/v2.0/sstc-saml-approved-errata-2.0.html)
+
+Replacement installs the complete new key set and endpoints for the same entity
+and connection ID. Future-dated acquisitions and equal or older retrievals are
+rejected, so a delayed refresh cannot reinstall a retired key. A failed refresh
+leaves the previous snapshot usable until its effective deadline. Expiry includes
+equality. A clock failure or a reading earlier than the last observed time closes
+admission. A subsequent reading at or beyond that time can restore admission if
+the snapshot is still current and unexpired.
+
+The SP checks managed snapshots on entry and before releasing prepared requests,
+identities or protocol statuses. An operation that encounters replacement or
+expiry during verification, replay storage or an observer callback withholds its
+successful result. An inbound operation that consumed pending state or wrote replay
+state returns `Indeterminate` so the application can reconcile. A prepared outbound
+request or a status read from sealed browser state without a replay write returns
+`Unavailable`. Restart an affected login with fresh pending state.
+Admission takes effect at the final snapshot check. Results admitted before replacement
+and local application sessions follow application policy.
+For a planned overlap, publish both old and new keys together, then publish a later
+snapshot containing only the replacement key. A browser returning from an earlier
+login uses the current approved key set.
+
+Applications using a static connection built directly from
+`SamlIdentityProvider.withMetadata(metadata)` enforce expiry and retirement themselves.
 
 Use `(connectionId, `[`SamlSubjectKey`](https://javadoc.revetsec.com/com/revetsec/saml/SamlSubjectKey.html)`)` as the application account key. A persistent NameID
 produces a subject key. Scope-authorized `subject-id` or `pairwise-id` can also produce one;
@@ -204,7 +293,9 @@ the existing signature, pending-state and replay checks.
    `completeAuthenticationResult`. Clear the pending browser cookie on every terminal
    outcome. Only `Succeeded` contains a checked identity.
 4. Rotate the application's browser session ID after local account mapping, then
-   create or update that session. Persist
+   create or update that session. Cap the application's absolute session deadline at the earlier
+   of its own deadline and the checked session reference's optional `getSessionNotOnOrAfter()`.
+   Check the deadline again before publishing the session and cap its cookie accordingly. Persist
    [`SamlAuthentication`](https://javadoc.revetsec.com/com/revetsec/saml/SamlAuthentication.html)`.getSessionReference()` if front-channel logout is enabled.
    Use `toSerializedForm()` and `fromSerializedFormResult()` only in trusted server-side
    storage. For browser-side storage, use `toSealedFormResult(sealer, sessionContext,
@@ -241,7 +332,8 @@ cookie/header budgets still apply separately; keep large references server-side 
 establish the protected session only after its required logout continuity is stored.
 Sealed values retain the SAML-specific type, context, keys and expiry checks.
 
-Pending login and logout records use a separate bounded version-3 codec. The SP/IdP
+Pending login and logout records use a separate bounded codec. Its default format is version 3.
+A login that requires a persistent NameID uses version 4. The SP/IdP
 entity IDs retain their 2,048 UTF-16-code-unit limits and connection IDs retain 256;
 text must be well formed. Their UTF-8 field ceilings are 6,144 and 768 bytes respectively,
 with decoded character limits checked separately. ACS and both SP logout receiver URLs
@@ -273,6 +365,15 @@ an exact authentication context, and bounded local application data. Revetsec se
 options in pending state and checks the returned assertion against them. RelayState is
 an opaque correlation handle, never a return URL. Validate application data as a local
 route before using it for a redirect.
+
+For a login that requires a persistent subject NameID, pass options built with
+`requirePersistentNameId(true)` to `beginAuthenticationResult` or
+`beginPostAuthenticationResult`. The request sets `NameIDPolicy/@Format` to
+`urn:oasis:names:tc:SAML:2.0:nameid-format:persistent`. Completion requires that exact
+format on the subject covered by the IdP signature. A missing or different format yields
+`Rejected(SUBJECT)` before replay admission. By default the IdP chooses the format.
+The opt-in uses version 4 of the pending record for both sealed cookies and stored
+attempts. Upgrade callback readers before enabling it. Default requests still use version 3.
 
 A request-bound non-success IdP response produces `StatusReceived` only when the
 Response, Issuer and Status have the supported SAML shape. `isAuthenticated()` is
@@ -370,7 +471,10 @@ record is consumed; a valid response still consumes the record once.
 For an IdP-initiated LogoutRequest, call `acceptLogoutRequestResult`, match its NameID
 qualifiers and SessionIndex against stored [`SamlSessionReference`](https://javadoc.revetsec.com/com/revetsec/saml/SamlSessionReference.html)s within the same
 connection ID, end only matching sessions, then call `respondToLogoutRequestResult`.
-An unmatched SessionIndex ends no application session.
+An unmatched SessionIndex ends no application session. Coordinate pending logins with this step,
+including a first login with no published reference yet. Before issuing a session, check its verified
+reference against matching IdP logout requests received while that login was pending. Publish the
+session and reference atomically with respect to logout.
 The pinned SimpleSAMLphp 2.5.0 interoperability capture exercises both directions
 against a real IdP. Revetsec accepts its signed IdP-initiated LogoutRequest and
 the IdP accepts Revetsec's signed LogoutResponse. Revetsec also sends a signed

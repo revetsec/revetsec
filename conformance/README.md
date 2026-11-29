@@ -21,6 +21,11 @@ A fresh short-lived SAN-correct certificate is mounted into the pinned proxy. Th
 
 ## Gate and evidence
 
+On failure, the runner prints the first failing phase and, when known, the plan and module from
+`plans.json`. GitHub Actions displays the same line in the job summary. A failure during
+report verification identifies the evidence under review. Raw provider output stays in the
+retained evidence directory.
+
 `plans.json` fixes the release, source commit and ordered module lists. The live `/api/server` must match release-v5.3.1 / 440eec8. The three image references are OCI digest pins in `compose.yml` and `run.py`; the suite pin supports Linux amd64 and arm64.
 
 The driver exercises Revetsec's real discovery, authorization, ID-token, UserInfo and refresh APIs. It records a fixed exception reason, including the JOSE reason, for negative cases. An unrelated transport/harness failure never passes. The runner checks the complete 60-execution inventory and all 28 comprehensive variant-selected modules, suite terminal/result fields, RP outcomes, matching final/outcome/raw-log evidence, and valid ZIP exports. Every `FAILED`, `INTERRUPTED`, unexpected skip, warning or review finding fails.

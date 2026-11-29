@@ -95,6 +95,21 @@ final class OidcRefreshTests {
 	}
 
 	@Test
+	void strictRegistrationKeepsOriginalSessionSelectorWhenRefreshOmitsIt() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var client = builder(server).requireBackChannelLogoutSessionId(true).build();
+			Login login = login(server, client, CLOCK);
+			var refreshedClaims = claims(server);
+			refreshedClaims.remove("sid");
+			respond(server, response(sign(refreshedClaims, false), null, "Bearer"));
+			var refresh = assertInstanceOf(OidcRefreshResult.Succeeded.class,
+					client.refreshResult(login.refresh(), login.reference())).getRefresh();
+			assertTrue(refresh.getIdToken().orElseThrow().getClaims().getClaim("sid").isEmpty());
+			assertEquals(Optional.of(SID), refresh.getSessionReference().getSessionId());
+		}
+	}
+
+	@Test
 	void audiencesCompareAsExactRecipientSetsAndOptionalNonceMatchesOriginalDigest() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			OidcClient client = builder(server).trustedAudiences(Set.of("trusted")).build(); Login login = login(server, client, CLOCK, c -> c.put("aud", "[\"client\",\"trusted\"]"));

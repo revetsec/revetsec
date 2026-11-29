@@ -13,6 +13,9 @@ import sys
 import zipfile
 from matrix import exercise
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "verification/examples"))
+from artifact_names import example_jars
+
 ROOT = Path(__file__).resolve().parents[2]
 FRAMEWORK_COORDINATES = "com.soklet:soklet:4.0.0"
 
@@ -38,7 +41,7 @@ def inputs(args):
     carrier = examples / "provider-backend-tokens-soklet/target/provider-backend-tokens-soklet-1.0.0.jar"
     fixtures = examples / "provider-backend-tokens-soklet/target/test-classes"
     # These are the actual copies selected by the normal Maven JAR manifests.
-    core = common.parent / "lib/revetsec-1.0.0.jar"
+    core = common.parent / "lib" / example_jars(examples / "pom.xml")["core"]
     framework = carrier.parent / "lib/soklet-4.0.0.jar"
     java = args.java_home.resolve() / "bin/java"
     for path in [common, carrier, core, framework, java]:

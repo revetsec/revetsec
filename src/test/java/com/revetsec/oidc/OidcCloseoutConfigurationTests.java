@@ -29,6 +29,7 @@ import com.revetsec.oauth.AuthorizationRequestOptions;
 import com.revetsec.oauth.ClientAuthentication;
 import com.revetsec.oauth.IssuerParameterPolicy;
 import com.revetsec.testing.TestJwk;
+import com.revetsec.testing.TestJws;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
@@ -177,6 +178,18 @@ final class OidcCloseoutConfigurationTests {
         OidcValidationException error = assertThrows(OidcValidationException.class,
                 () -> hmac.validate("invalid", "nonce", "token", "code", null, Set.of()));
         assertEquals(OidcValidationException.Reason.HMAC_SECRET_INVALID, error.getReason());
+    }
+
+    @Test
+    void malformedAndShortSecretsProduceTheFixedHmacConfigurationFailure() {
+        var hmac = validator(ISSUER, "client", Set.of(JwsAlgorithm.HS256), Set.of(), Set.of(), true);
+        String compact = TestJws.withAlgorithm(TestJws.Algorithm.HS256).payload("{}").sign(new byte[32]);
+        for (String secret : List.of("\uD800", "short")) {
+            var failure = assertThrows(OidcValidationException.class,
+                    () -> hmac.validate(compact, "nonce", "token", "code", null, Set.of(), null, secret));
+            assertEquals(OidcValidationException.Reason.HMAC_SECRET_INVALID, failure.getReason());
+            assertNull(failure.getCause());
+        }
     }
 
     @Test

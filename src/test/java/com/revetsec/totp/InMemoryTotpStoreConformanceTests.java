@@ -16,6 +16,8 @@
 
 package com.revetsec.totp;
 
+import com.revetsec.conformance.store.TotpStoreConformanceTests;
+
 import java.time.Duration;
 import org.jspecify.annotations.NonNull;
 
@@ -27,7 +29,7 @@ final class InMemoryTotpStoreConformanceTests extends TotpStoreConformanceTests 
   return InMemoryTotpStore.withNamespace("conformance-accounts", "conformance-epoch-one").build();
  }
 
- @Override protected @NonNull TotpStore newStoreWithEntryLimit(int maximumEntries) {
+ @Override protected @NonNull TotpStore newStoreWithEntryLimit(@NonNull Integer maximumEntries) {
   return InMemoryTotpStore.withNamespace("conformance-accounts", "conformance-epoch-one")
     .maximumEntries(maximumEntries).build();
  }

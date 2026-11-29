@@ -46,7 +46,7 @@ final class TokenResponseTests {
 				START, Set.of("requested"));
 		assertEquals("Bearer abc+/==", response.getAccessToken().getAuthorizationHeaderValue());
 		assertEquals(START.plusSeconds(60), response.getExpiresAt().orElseThrow());
-		assertEquals(START, response.getReceivedAt());
+		assertEquals(START, response.getRequestStartedAt());
 		assertTrue(response.getScope().isEmpty());
 		assertEquals(Set.of("requested"), response.getGrantedScopes().orElseThrow());
 		assertEquals("refresh-secret", response.getRefreshToken().orElseThrow().getValue());
@@ -61,7 +61,8 @@ final class TokenResponseTests {
 	void oidcPayloadKeepsIdTokenInternalUntilValidation() {
 		TokenEndpointPayload payload = TokenResponseParser.parsePayload(raw(200,
 				"{\"access_token\":\"access-secret\",\"token_type\":\"Bearer\",\"id_token\":\"id-secret\"}",
-				Map.of()), START, Set.of("openid"));
+				Map.of("Retry-After", List.of("Sat, 28 Nov 2026 00:00:09 GMT"))), START, System.nanoTime(), Set.of("openid"),
+				() -> { throw new AssertionError("Successful tokens must not consult a retry clock"); });
 		assertEquals("id-secret", payload.idToken());
 		assertFalse(payload.toString().contains("id-secret"));
 		assertFalse(payload.toString().contains("access-secret"));

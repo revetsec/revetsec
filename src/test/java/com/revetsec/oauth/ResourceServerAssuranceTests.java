@@ -80,7 +80,7 @@ final class ResourceServerAssuranceTests {
                             jwt().build().validateResult(bearer(token(claims, "at+jwt"))));
                     assertEquals(Optional.of(JoseException.Reason.CONFIRMATION_NOT_VERIFIED), signed.getJoseReason());
                     AccessTokenValidationException opaque = assertThrows(AccessTokenValidationException.class, () ->
-                            IntrospectionResponse.parse(raw(200, "{\"active\":true,\"aud\":\"resource\",\"cnf\":" + value + "}"), NOW)
+                            IntrospectionResponse.parse(raw(200, "{\"active\":true,\"aud\":\"resource\",\"cnf\":" + value + "}"), () -> NOW)
                                     .validate(ISSUER, Set.of(AUD), Set.of(), NOW, Duration.ZERO));
                     assertEquals(AccessTokenValidationException.Reason.CONFIRMATION_NOT_VERIFIED, opaque.getReason());
                     assertEquals(BearerError.INVALID_TOKEN, opaque.getBearerError());

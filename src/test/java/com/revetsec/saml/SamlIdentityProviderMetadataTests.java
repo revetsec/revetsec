@@ -47,6 +47,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class SamlIdentityProviderMetadataTests {
@@ -60,6 +61,38 @@ final class SamlIdentityProviderMetadataTests {
                 parsed(role, null).getValidUntil().orElseThrow());
         assertRejected("expired role", role.replace("2026-10-09T06:00:00Z",
                 "2026-10-08T23:59:59Z"), null);
+    }
+
+    @Test void cacheRefreshUsesOnlySelectedDescriptorsAndComparesCalendarDurationsAtAcquisition() throws Exception {
+        String id = "https://idp.example.test/";
+        String entity = entity(id, certificate());
+        assertTrue(parsed(entity, null).getCacheRefreshAt(CLOCK.instant()).isEmpty());
+        String aggregate = "<md:EntitiesDescriptor xmlns:md='urn:oasis:names:tc:SAML:2.0:metadata' cacheDuration='P32D'>"
+                + entity.replace("entityID=", "cacheDuration='P1M' entityID=")
+                        .replace("WantAuthnRequestsSigned=", "cacheDuration='P30D' WantAuthnRequestsSigned=")
+                + entity("other", certificate()).replace("entityID=", "cacheDuration='PT0S' entityID=")
+                + "</md:EntitiesDescriptor>";
+        var metadata = parsed(aggregate, id);
+        assertEquals(Instant.parse("2024-02-29T08:10:11Z"),
+                metadata.getCacheRefreshAt(Instant.parse("2024-01-31T08:10:11Z")).orElseThrow());
+        assertEquals(Instant.parse("2024-05-31T08:10:11Z"),
+                metadata.getCacheRefreshAt(Instant.parse("2024-05-01T08:10:11Z")).orElseThrow());
+        assertEquals(CLOCK.instant(), parsed(aggregate.replace("P32D", "PT0S"), id)
+                .getCacheRefreshAt(CLOCK.instant()).orElseThrow());
+        String withDuration = entity.replace("entityID=", "cacheDuration='PT0.1234567899S' entityID=");
+        assertEquals(CLOCK.instant().plusNanos(123456789),
+                parsed(withDuration, null).getCacheRefreshAt(CLOCK.instant()).orElseThrow());
+        var mixed = parsed(withDuration.replace("PT0.1234567899S", "P400Y1M1DT1H2M3.45S"), null);
+        assertEquals(Instant.parse("2424-03-01T09:12:14.45Z"),
+                mixed.getCacheRefreshAt(Instant.parse("2024-01-31T08:10:11Z")).orElseThrow());
+        var month = parsed(withDuration.replace("PT0.1234567899S", "P1M"), null);
+        assertEquals(Instant.MIN.plusSeconds(31L * 86400), month.getCacheRefreshAt(Instant.MIN).orElseThrow());
+        assertEquals(Instant.MAX, month.getCacheRefreshAt(Instant.MAX).orElseThrow());
+        assertEquals(Instant.MAX, parsed(withDuration.replace("PT0.1234567899S", "P999999999999999999999Y"), null)
+                .getCacheRefreshAt(CLOCK.instant()).orElseThrow());
+        for (String invalid : List.of("", "P", "hours", "-P1D", "P1W", "P" + "9".repeat(128) + "Y")) {
+            assertRejected("invalid cache duration", withDuration.replace("PT0.1234567899S", invalid), null);
+        }
     }
 
     @Test void selectsOneEntityAndPrefillsExplicitConnectionBuilder() throws Exception {
@@ -167,6 +200,36 @@ final class SamlIdentityProviderMetadataTests {
                 "2026-10-08T12:00:00Z"), "https://idp.example.test/");
     }
 
+    @Test void selectsTheOnlySaml2RoleRegardlessOfRoleOrder() throws Exception {
+        String base = entity("https://idp.example.test/", certificate());
+        String legacy = "<md:IDPSSODescriptor protocolSupportEnumeration='urn:oasis:names:tc:SAML:1.1:protocol'/>";
+        for (String mixed : List.of(base.replace("<md:IDPSSODescriptor ", legacy + "<md:IDPSSODescriptor "),
+                base.replace("</md:IDPSSODescriptor>", "</md:IDPSSODescriptor>" + legacy))) {
+            assertEquals(URI.create("https://idp.example.test/sso"), parsed(mixed, null)
+                    .getRedirectSingleSignOnService().orElseThrow());
+            assertRejected("ambiguous SAML 2.0 roles", mixed.replace("SAML:1.1:protocol",
+                    "SAML:1.1:protocol urn:oasis:names:tc:SAML:2.0:protocol"), null);
+        }
+    }
+
+    @Test void admissionChecksPortsOnSsoAndLogoutEndpoints() throws Exception {
+        String base = entity("https://idp.example.test/", certificate());
+        SamlIdentityProviderMetadata metadata = parsed(base, null);
+        for (int port : List.of(0, 65_536)) {
+            URI invalid = URI.create("https://idp.example.test:" + port + "/endpoint");
+            assertRejected("SSO port " + port, base.replace("https://idp.example.test/sso", invalid.toString()), null);
+            String logout = "<md:SingleLogoutService Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST' "
+                    + "Location='https://idp.example.test/logout' ResponseLocation='" + invalid + "'/>";
+            assertRejected("logout response port " + port,
+                    base.replace("</md:IDPSSODescriptor>", logout + "</md:IDPSSODescriptor>"), null);
+            assertThrows(IllegalStateException.class, () -> SamlIdentityProvider.withMetadata(metadata)
+                    .connectionId("idp").postSingleLogoutService(invalid).build());
+        }
+        for (int port : List.of(1, 65_535))
+            assertEquals(port, parsed(base.replace("https://idp.example.test/sso",
+                    "https://idp.example.test:" + port + "/sso"), null).getRedirectSingleSignOnService().orElseThrow().getPort());
+    }
+
     @Test void metadataCannotRedirectToUnapprovedEndpointsOrPromoteInvalidKeys() throws Exception {
         String certificate = certificate();
         String base = entity("https://idp.example.test/", certificate);
@@ -220,6 +283,13 @@ final class SamlIdentityProviderMetadataTests {
         String extended = base.replace("<md:KeyDescriptor", extension + "<md:KeyDescriptor");
         SamlIdentityProviderMetadata metadata = parsed(extended, null);
         assertEquals(List.of("example.test"), metadata.getAuthorizedIdentifierScopes());
+        assertEquals(metadata.getAuthorizedIdentifierScopes(),
+                parsed(extended.replace("regexp='false'", "regexp='0'").replace("regexp='true'", "regexp=' 1 '"), null)
+                        .getAuthorizedIdentifierScopes());
+        assertEquals(metadata.getAuthorizedIdentifierScopes(),
+                parsed(extended.replace("regexp='false'", ""), null).getAuthorizedIdentifierScopes());
+        for (String invalid : List.of("", "yes", "2"))
+            assertRejected("invalid regexp flag", extended.replace("regexp='false'", "regexp='" + invalid + "'"), null);
         String maximumScope = "x".repeat(255);
         assertEquals(List.of(maximumScope), parsed(extended.replace("example.test", maximumScope),
                 null).getAuthorizedIdentifierScopes());
@@ -353,7 +423,7 @@ final class SamlIdentityProviderMetadataTests {
                 .replaceFirst("^<\\?xml[^>]*\\?>", "");
         String unsignedAggregate = "<md:EntitiesDescriptor "
                 + "xmlns:md='urn:oasis:names:tc:SAML:2.0:metadata' "
-                + "validUntil='2030-01-01T00:00:00Z'>"
+                + "validUntil='2030-01-01T00:00:00Z' cacheDuration='bad-unsigned-hint'>"
                 + signedEntity + entity("https://other.example.test/", certificate())
                 + "</md:EntitiesDescriptor>";
         SamlIdentityProviderMetadataResult.Parsed wrapped = assertInstanceOf(
@@ -362,6 +432,7 @@ final class SamlIdentityProviderMetadataTests {
                         "https://idp.example.test/", CLOCK, List.of(certificate.getPublicKey())));
         assertEquals(false, wrapped.getMetadata().getValidUntil().isPresent(),
                 "unsigned parent expiry must not become a signed entity expiry");
+        assertTrue(wrapped.getMetadata().getCacheRefreshAt(CLOCK.instant()).isEmpty());
         String expiredParent = unsignedAggregate.replace("2030-01-01T00:00:00Z",
                 "2020-01-01T00:00:00Z");
         SamlIdentityProviderMetadataResult.Parsed stillTrusted = assertInstanceOf(
@@ -384,7 +455,7 @@ final class SamlIdentityProviderMetadataTests {
     @Test void pinnedAggregateSignatureCoversSelectedAndSiblingEntities() throws Exception {
         String aggregate = "<md:EntitiesDescriptor xmlns:md='urn:oasis:names:tc:SAML:2.0:metadata' "
                 + "xmlns:ds='http://www.w3.org/2000/09/xmldsig#' ID='_aggregate' "
-                + "validUntil='2026-10-10T00:00:00Z'>"
+                + "validUntil='2026-10-10T00:00:00Z' cacheDuration='PT2H'>"
                 + entity("https://idp.example.test/", certificate())
                 + entity("https://other.example.test/", certificate())
                 + "</md:EntitiesDescriptor>";
@@ -419,6 +490,7 @@ final class SamlIdentityProviderMetadataTests {
                         List.of(certificate.getPublicKey())));
         assertEquals(Instant.parse("2026-10-10T00:00:00Z"),
                 verified.getMetadata().getValidUntil().orElseThrow());
+        assertEquals(CLOCK.instant().plusSeconds(7200), verified.getMetadata().getCacheRefreshAt(CLOCK.instant()).orElseThrow());
         String tampered = new String(signed, StandardCharsets.UTF_8)
                 .replace("https://other.example.test/", "https://evil.example.test/");
         assertInstanceOf(SamlIdentityProviderMetadataResult.Rejected.class,
@@ -493,6 +565,12 @@ final class SamlIdentityProviderMetadataTests {
         assertInstanceOf(SamlIdentityProviderMetadataResult.Rejected.class,
                 SamlIdentityProviderMetadata.fromXmlResult(xml.getBytes(StandardCharsets.UTF_8),
                         entityId, CLOCK), description);
+    }
+
+    static @NonNull SamlIdentityProviderMetadata postLogoutDescriptor(@NonNull String entityId, @NonNull URI logout) throws Exception {
+        String endpoint = "<md:SingleLogoutService Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST' "
+                + "Location='" + logout.toASCIIString() + "'/>";
+        return parsed(entity(entityId, certificate()).replace("<md:SingleSignOnService", endpoint + "<md:SingleSignOnService"), entityId);
     }
 
     private static @NonNull String entity(@NonNull String id, @NonNull String certificate) {

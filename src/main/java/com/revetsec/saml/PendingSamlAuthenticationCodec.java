@@ -50,7 +50,8 @@ final class PendingSamlAuthenticationCodec {
 
     private static @NonNull String serialize(@NonNull PendingSamlAuthentication pending) {
         SamlAuthenticationRequestOptions options = pending.options();
-        String encoded = "3." + part(pending.spEntityId()) + '.' + part(pending.requestId()) + '.'
+        boolean persistent = options.isPersistentNameIdRequired();
+        String encoded = (persistent ? "4." : "3.") + part(pending.spEntityId()) + '.' + part(pending.requestId()) + '.'
                 + part(pending.relayState()) + '.' + part(pending.connectionId()) + '.'
                 + part(pending.idpEntityId()) + '.' + part(pending.acs()) + '.'
                 + part(pending.issuedAt().toString()) + '.' + part(pending.expiresAt().toString()) + '.'
@@ -59,7 +60,7 @@ final class PendingSamlAuthenticationCodec {
                 + (options.getRequestedAuthnContextClassRefs().isEmpty() ? "-" : part(String.join("\n",
                         options.getRequestedAuthnContextClassRefs()))) + '.'
                 + options.getApplicationData().map(value -> part("x" + value)).orElse("-");
-        return encoded;
+        return persistent ? encoded + ".1" : encoded;
     }
 
     static boolean fitsText(@NonNull String value, int maximumUnits) {
@@ -84,9 +85,10 @@ final class PendingSamlAuthenticationCodec {
         if (value.length() == 0 || value.length() > MAXIMUM_LENGTH) return null;
         String[] fields = value.split("\\.", -1);
         boolean old = fields.length == 9 && fields[0].equals("1");
-        boolean current = fields.length == 13 && fields[0].equals("3");
+        boolean persistent = fields.length == 14 && fields[0].equals("4") && fields[13].equals("1");
+        boolean encodedTimes = persistent || (fields.length == 13 && fields[0].equals("3"));
         boolean previous = fields.length == 13 && fields[0].equals("2");
-        if (!old && !previous && !current) return null;
+        if (!old && !previous && !encodedTimes) return null;
         String sp = fromPart(fields[1], 3 * 2048);
         String request = fromPart(fields[2], 128);
         String relay = fromPart(fields[3], 80);
@@ -98,8 +100,8 @@ final class PendingSamlAuthenticationCodec {
                 || request.length() != 41 || request.charAt(0) != '_'
                 || relay.length() != 22 || connection.isEmpty() || idp.isEmpty() || acs.isEmpty()) return null;
         try {
-            String issuedText = current ? fromPart(fields[7], 64) : fields[7];
-            String expiryText = current ? fromPart(fields[8], 64) : fields[8];
+            String issuedText = encodedTimes ? fromPart(fields[7], 64) : fields[7];
+            String expiryText = encodedTimes ? fromPart(fields[8], 64) : fields[8];
             if (issuedText == null || expiryText == null) return null;
             Instant issued = Instant.parse(issuedText);
             Instant expiry = Instant.parse(expiryText);
@@ -116,6 +118,7 @@ final class PendingSamlAuthenticationCodec {
                         || (applicationData == null && !fields[12].equals("-"))) return null;
                 options = SamlAuthenticationRequestOptions.builder()
                         .forceAuthn(fields[9].equals("1")).passive(fields[10].equals("1"))
+                        .requirePersistentNameId(persistent)
                         .requestedAuthnContextClassRefs(contexts == null ? List.of()
                                 : List.of(contexts.split("\n", -1)))
                         .applicationData(applicationData).build();

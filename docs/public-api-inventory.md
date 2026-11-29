@@ -1,6 +1,6 @@
 # Current public type inventory
 
-Measured **2026-11-16** from the **1.0.0 release source**, establishing Revetsec's first public compatibility baseline. See the [compatibility policy](../COMPATIBILITY.md) for what is API and how changes are treated.
+The **1.1.0 development source** adds typed browser login starts, back-channel logout outcomes, OAuth device authorization, verified OIDC device authentication and SAML metadata rollover to the 1.0.0 public compatibility baseline. See the [compatibility policy](../COMPATIBILITY.md) for what is API and how changes are treated.
 
 ## Counting rules
 
@@ -9,7 +9,7 @@ Measured **2026-11-16** from the **1.0.0 release source**, establishing Revetsec
 - Exclude internal packages, package-private/private types, types hidden by a non-exported enclosing type, local/anonymous/synthetic classes, and adapter/test/tooling artifacts. Methods, constructors, fields, enum constants and compiler-generated methods are not type declarations.
 - Inclusion does not mean applications can construct or extend a type. Restricted carriers and result variants retain their documented construction and success-only payload rules. No protected nested declarations occur in this inventory; all listed types are public.
 
-The attributed source inventory and accessible declarations compiled on JDK 21 with `--release 17` agree exactly on **710 types: 343 top-level and 367 nested**. All 607 packaged main sources used for the inventory matched the measured source byte for byte. These declaration counts define the 1.0.0 source inventory but do not by themselves qualify a runtime, provider or deployment. A type count does not capture member-only changes, inherited members, generic source compatibility, behavior, defaults or storage compatibility. The existing contract tests enforce API shape; they do not automatically keep this Markdown list synchronized. Refresh the counts and complete lists whenever exported declarations change.
+For 1.0.0, the attributed source inventory and accessible declarations compiled on JDK 21 with `--release 17` agree exactly on **710 types: 343 top-level and 367 nested**. All 607 packaged main sources used for the inventory matched the measured source byte for byte. These declaration counts define the 1.0.0 source inventory but do not by themselves qualify a runtime, provider or deployment. A type count does not capture member-only changes, inherited members, generic source compatibility, behavior, defaults or storage compatibility. The existing contract tests enforce API shape; they do not automatically keep this Markdown list synchronized. Refresh the counts and complete lists whenever exported declarations change.
 
 `BrowserBinding` and `OperationBinding` are final immutable role carriers. High-level OAuth, OIDC, SAML, issuer, TOTP/recovery and WebAuthn methods accept or return the appropriate carrier instead of a raw `String`; there are no high-level raw-`String` overloads. Low-level pending-store SPIs intentionally keep opaque `String` fields as their backend compatibility boundary. The carriers provide fresh canonical 43-character generation, explicit trusted-persistence restoration, explicit secret serialization and fixed redacted diagnostics. They type correlation values; they are not identity, permission, freshness or one-use proof.
 
@@ -26,15 +26,15 @@ The attributed source inventory and accessible declarations compiled on JDK 21 w
 | [`com.revetsec`](#comrevetsec) | 18 | 11 | 29 |
 | [`com.revetsec.jose`](#comrevetsecjose) | 26 | 13 | 39 |
 | [`com.revetsec.json`](#comrevetsecjson) | 7 | 1 | 8 |
-| [`com.revetsec.oauth`](#comrevetsecoauth) | 52 | 37 | 89 |
+| [`com.revetsec.oauth`](#comrevetsecoauth) | 56 | 50 | 106 |
 | [`com.revetsec.oauth.server`](#comrevetsecoauthserver) | 39 | 28 | 67 |
-| [`com.revetsec.oidc`](#comrevetsecoidc) | 25 | 27 | 52 |
+| [`com.revetsec.oidc`](#comrevetsecoidc) | 29 | 39 | 68 |
 | [`com.revetsec.password`](#comrevetsecpassword) | 15 | 12 | 27 |
-| [`com.revetsec.saml`](#comrevetsecsaml) | 43 | 63 | 106 |
+| [`com.revetsec.saml`](#comrevetsecsaml) | 45 | 65 | 110 |
 | [`com.revetsec.scim`](#comrevetsecscim) | 58 | 59 | 117 |
 | [`com.revetsec.totp`](#comrevetsectotp) | 34 | 67 | 101 |
 | [`com.revetsec.webauthn`](#comrevetsecwebauthn) | 26 | 49 | 75 |
-| **Total** | **343** | **367** | **710** |
+| **Total** | **353** | **394** | **747** |
 
 ## com.revetsec
 
@@ -110,7 +110,7 @@ The attributed source inventory and accessible declarations compiled on JDK 21 w
 
 ## com.revetsec.oauth
 
-52 top-level + 37 nested = **89 types**. Names link to the declaring source file.
+56 top-level + 50 nested = **106 types**. Names link to the declaring source file.
 
 | Top-level declaration | Kind | Accessible nested declarations |
 | --- | --- | --- |
@@ -129,6 +129,7 @@ The attributed source inventory and accessible declarations compiled on JDK 21 w
 | [`AuthorizationResponseParseResult`](../src/main/java/com/revetsec/oauth/AuthorizationResponseParseResult.java) | class | [`AuthorizationResponseParseResult.Rejected`](../src/main/java/com/revetsec/oauth/AuthorizationResponseParseResult.java), [`AuthorizationResponseParseResult.Succeeded`](../src/main/java/com/revetsec/oauth/AuthorizationResponseParseResult.java) |
 | [`AuthorizationServerMetadata`](../src/main/java/com/revetsec/oauth/AuthorizationServerMetadata.java) | class | [`AuthorizationServerMetadata.Builder`](../src/main/java/com/revetsec/oauth/AuthorizationServerMetadata.java) |
 | [`AuthorizationServerMetadataParseResult`](../src/main/java/com/revetsec/oauth/AuthorizationServerMetadataParseResult.java) | class | [`AuthorizationServerMetadataParseResult.Rejected`](../src/main/java/com/revetsec/oauth/AuthorizationServerMetadataParseResult.java), [`AuthorizationServerMetadataParseResult.Succeeded`](../src/main/java/com/revetsec/oauth/AuthorizationServerMetadataParseResult.java) |
+| [`AuthorizationStartResult`](../src/main/java/com/revetsec/oauth/AuthorizationStartResult.java) | class | [`AuthorizationStartResult.Prepared`](../src/main/java/com/revetsec/oauth/AuthorizationStartResult.java), [`AuthorizationStartResult.Rejected`](../src/main/java/com/revetsec/oauth/AuthorizationStartResult.java), [`AuthorizationStartResult.RejectedEndpoint`](../src/main/java/com/revetsec/oauth/AuthorizationStartResult.java), [`AuthorizationStartResult.Unavailable`](../src/main/java/com/revetsec/oauth/AuthorizationStartResult.java) |
 | [`BearerChallenge`](../src/main/java/com/revetsec/oauth/BearerChallenge.java) | class | [`BearerChallenge.Builder`](../src/main/java/com/revetsec/oauth/BearerChallenge.java) |
 | [`BearerError`](../src/main/java/com/revetsec/oauth/BearerError.java) | enum | — |
 | [`BearerToken`](../src/main/java/com/revetsec/oauth/BearerToken.java) | class | — |
@@ -139,6 +140,9 @@ The attributed source inventory and accessible declarations compiled on JDK 21 w
 | [`ClientAuthentication`](../src/main/java/com/revetsec/oauth/ClientAuthentication.java) | class | [`ClientAuthentication.PrivateKeyJwtBuilder`](../src/main/java/com/revetsec/oauth/ClientAuthentication.java) |
 | [`ClientCredentialsTokenSource`](../src/main/java/com/revetsec/oauth/ClientCredentialsTokenSource.java) | class | [`ClientCredentialsTokenSource.Builder`](../src/main/java/com/revetsec/oauth/ClientCredentialsTokenSource.java) |
 | [`ClientSecretBasicEncoding`](../src/main/java/com/revetsec/oauth/ClientSecretBasicEncoding.java) | enum | — |
+| [`DeviceAuthorization`](../src/main/java/com/revetsec/oauth/DeviceAuthorization.java) | class | — |
+| [`DeviceAuthorizationResult`](../src/main/java/com/revetsec/oauth/DeviceAuthorizationResult.java) | class | [`DeviceAuthorizationResult.Expired`](../src/main/java/com/revetsec/oauth/DeviceAuthorizationResult.java), [`DeviceAuthorizationResult.Rejected`](../src/main/java/com/revetsec/oauth/DeviceAuthorizationResult.java), [`DeviceAuthorizationResult.Started`](../src/main/java/com/revetsec/oauth/DeviceAuthorizationResult.java) |
+| [`DeviceTokenPollResult`](../src/main/java/com/revetsec/oauth/DeviceTokenPollResult.java) | class | [`DeviceTokenPollResult.Closed`](../src/main/java/com/revetsec/oauth/DeviceTokenPollResult.java), [`DeviceTokenPollResult.Reason`](../src/main/java/com/revetsec/oauth/DeviceTokenPollResult.java), [`DeviceTokenPollResult.Rejected`](../src/main/java/com/revetsec/oauth/DeviceTokenPollResult.java), [`DeviceTokenPollResult.Retryable`](../src/main/java/com/revetsec/oauth/DeviceTokenPollResult.java), [`DeviceTokenPollResult.RetryReason`](../src/main/java/com/revetsec/oauth/DeviceTokenPollResult.java), [`DeviceTokenPollResult.Succeeded`](../src/main/java/com/revetsec/oauth/DeviceTokenPollResult.java) |
 | [`InMemoryPendingAuthorizationStore`](../src/main/java/com/revetsec/oauth/InMemoryPendingAuthorizationStore.java) | class | [`InMemoryPendingAuthorizationStore.Builder`](../src/main/java/com/revetsec/oauth/InMemoryPendingAuthorizationStore.java) |
 | [`IssuerParameterPolicy`](../src/main/java/com/revetsec/oauth/IssuerParameterPolicy.java) | enum | — |
 | [`JwtAccessTokenValidator`](../src/main/java/com/revetsec/oauth/JwtAccessTokenValidator.java) | class | [`JwtAccessTokenValidator.Builder`](../src/main/java/com/revetsec/oauth/JwtAccessTokenValidator.java) |
@@ -215,7 +219,7 @@ The attributed source inventory and accessible declarations compiled on JDK 21 w
 
 ## com.revetsec.oidc
 
-25 top-level + 27 nested = **52 types**. Names link to the declaring source file.
+29 top-level + 39 nested = **68 types**. Names link to the declaring source file.
 
 | Top-level declaration | Kind | Accessible nested declarations |
 | --- | --- | --- |
@@ -223,8 +227,12 @@ The attributed source inventory and accessible declarations compiled on JDK 21 w
 | [`OidcAuthentication`](../src/main/java/com/revetsec/oidc/OidcAuthentication.java) | class | — |
 | [`OidcAuthenticationOptions`](../src/main/java/com/revetsec/oidc/OidcAuthenticationOptions.java) | class | [`OidcAuthenticationOptions.Builder`](../src/main/java/com/revetsec/oidc/OidcAuthenticationOptions.java) |
 | [`OidcAuthenticationResult`](../src/main/java/com/revetsec/oidc/OidcAuthenticationResult.java) | class | [`OidcAuthenticationResult.Denied`](../src/main/java/com/revetsec/oidc/OidcAuthenticationResult.java), [`OidcAuthenticationResult.Failed`](../src/main/java/com/revetsec/oidc/OidcAuthenticationResult.java), [`OidcAuthenticationResult.RejectedAuthorization`](../src/main/java/com/revetsec/oidc/OidcAuthenticationResult.java), [`OidcAuthenticationResult.RejectedAuthorizationError`](../src/main/java/com/revetsec/oidc/OidcAuthenticationResult.java), [`OidcAuthenticationResult.RejectedEndpoint`](../src/main/java/com/revetsec/oidc/OidcAuthenticationResult.java), [`OidcAuthenticationResult.RejectedIdToken`](../src/main/java/com/revetsec/oidc/OidcAuthenticationResult.java), [`OidcAuthenticationResult.Succeeded`](../src/main/java/com/revetsec/oidc/OidcAuthenticationResult.java) |
+| [`OidcBackChannelLogoutResult`](../src/main/java/com/revetsec/oidc/OidcBackChannelLogoutResult.java) | class | [`OidcBackChannelLogoutResult.Reason`](../src/main/java/com/revetsec/oidc/OidcBackChannelLogoutResult.java), [`OidcBackChannelLogoutResult.Rejected`](../src/main/java/com/revetsec/oidc/OidcBackChannelLogoutResult.java), [`OidcBackChannelLogoutResult.Unavailable`](../src/main/java/com/revetsec/oidc/OidcBackChannelLogoutResult.java), [`OidcBackChannelLogoutResult.Verified`](../src/main/java/com/revetsec/oidc/OidcBackChannelLogoutResult.java) |
 | [`OidcClient`](../src/main/java/com/revetsec/oidc/OidcClient.java) | class | [`OidcClient.Builder`](../src/main/java/com/revetsec/oidc/OidcClient.java) |
 | [`OidcCompatibilityMode`](../src/main/java/com/revetsec/oidc/OidcCompatibilityMode.java) | enum | — |
+| [`OidcDeviceAuthentication`](../src/main/java/com/revetsec/oidc/OidcDeviceAuthentication.java) | class | — |
+| [`OidcDeviceAuthenticationStartResult`](../src/main/java/com/revetsec/oidc/OidcDeviceAuthenticationStartResult.java) | class | [`OidcDeviceAuthenticationStartResult.Expired`](../src/main/java/com/revetsec/oidc/OidcDeviceAuthenticationStartResult.java), [`OidcDeviceAuthenticationStartResult.Rejected`](../src/main/java/com/revetsec/oidc/OidcDeviceAuthenticationStartResult.java), [`OidcDeviceAuthenticationStartResult.Started`](../src/main/java/com/revetsec/oidc/OidcDeviceAuthenticationStartResult.java) |
+| [`OidcDevicePollResult`](../src/main/java/com/revetsec/oidc/OidcDevicePollResult.java) | class | [`OidcDevicePollResult.Closed`](../src/main/java/com/revetsec/oidc/OidcDevicePollResult.java), [`OidcDevicePollResult.Rejected`](../src/main/java/com/revetsec/oidc/OidcDevicePollResult.java), [`OidcDevicePollResult.RejectedIdToken`](../src/main/java/com/revetsec/oidc/OidcDevicePollResult.java), [`OidcDevicePollResult.Retryable`](../src/main/java/com/revetsec/oidc/OidcDevicePollResult.java), [`OidcDevicePollResult.Succeeded`](../src/main/java/com/revetsec/oidc/OidcDevicePollResult.java) |
 | [`OidcException`](../src/main/java/com/revetsec/oidc/OidcException.java) | class | — |
 | [`OidcIssuerPolicy`](../src/main/java/com/revetsec/oidc/OidcIssuerPolicy.java) | class | — |
 | [`OidcLogoutException`](../src/main/java/com/revetsec/oidc/OidcLogoutException.java) | class | [`OidcLogoutException.Reason`](../src/main/java/com/revetsec/oidc/OidcLogoutException.java) |
@@ -269,7 +277,7 @@ The attributed source inventory and accessible declarations compiled on JDK 21 w
 
 ## com.revetsec.saml
 
-43 top-level + 63 nested = **106 types**. Names link to the declaring source file.
+45 top-level + 65 nested = **110 types**. Names link to the declaring source file.
 
 | Top-level declaration | Kind | Accessible nested declarations |
 | --- | --- | --- |
@@ -291,6 +299,7 @@ The attributed source inventory and accessible declarations compiled on JDK 21 w
 | [`SamlIdentityProvider`](../src/main/java/com/revetsec/saml/SamlIdentityProvider.java) | class | [`SamlIdentityProvider.Builder`](../src/main/java/com/revetsec/saml/SamlIdentityProvider.java) |
 | [`SamlIdentityProviderMetadata`](../src/main/java/com/revetsec/saml/SamlIdentityProviderMetadata.java) | class | — |
 | [`SamlIdentityProviderMetadataResult`](../src/main/java/com/revetsec/saml/SamlIdentityProviderMetadataResult.java) | interface | [`SamlIdentityProviderMetadataResult.Parsed`](../src/main/java/com/revetsec/saml/SamlIdentityProviderMetadataResult.java), [`SamlIdentityProviderMetadataResult.Rejected`](../src/main/java/com/revetsec/saml/SamlIdentityProviderMetadataResult.java), [`SamlIdentityProviderMetadataResult.Unavailable`](../src/main/java/com/revetsec/saml/SamlIdentityProviderMetadataResult.java) |
+| [`SamlIdentityProviderRollover`](../src/main/java/com/revetsec/saml/SamlIdentityProviderRollover.java) | class | [`SamlIdentityProviderRollover.Update`](../src/main/java/com/revetsec/saml/SamlIdentityProviderRollover.java) |
 | [`SamlLogoutPostResult`](../src/main/java/com/revetsec/saml/SamlLogoutPostResult.java) | interface | [`SamlLogoutPostResult.Prepared`](../src/main/java/com/revetsec/saml/SamlLogoutPostResult.java), [`SamlLogoutPostResult.Rejected`](../src/main/java/com/revetsec/saml/SamlLogoutPostResult.java), [`SamlLogoutPostResult.Unavailable`](../src/main/java/com/revetsec/saml/SamlLogoutPostResult.java) |
 | [`SamlLogoutRedirectResult`](../src/main/java/com/revetsec/saml/SamlLogoutRedirectResult.java) | interface | [`SamlLogoutRedirectResult.Prepared`](../src/main/java/com/revetsec/saml/SamlLogoutRedirectResult.java), [`SamlLogoutRedirectResult.Rejected`](../src/main/java/com/revetsec/saml/SamlLogoutRedirectResult.java), [`SamlLogoutRedirectResult.Unavailable`](../src/main/java/com/revetsec/saml/SamlLogoutRedirectResult.java) |
 | [`SamlLogoutRequest`](../src/main/java/com/revetsec/saml/SamlLogoutRequest.java) | class | — |
@@ -309,6 +318,7 @@ The attributed source inventory and accessible declarations compiled on JDK 21 w
 | [`SamlRedirectBindingMessage`](../src/main/java/com/revetsec/saml/SamlRedirectBindingMessage.java) | class | [`SamlRedirectBindingMessage.Kind`](../src/main/java/com/revetsec/saml/SamlRedirectBindingMessage.java) |
 | [`SamlRedirectBindingParseResult`](../src/main/java/com/revetsec/saml/SamlRedirectBindingParseResult.java) | interface | [`SamlRedirectBindingParseResult.Parsed`](../src/main/java/com/revetsec/saml/SamlRedirectBindingParseResult.java), [`SamlRedirectBindingParseResult.Rejected`](../src/main/java/com/revetsec/saml/SamlRedirectBindingParseResult.java) |
 | [`SamlReplayCache`](../src/main/java/com/revetsec/saml/SamlReplayCache.java) | interface | [`SamlReplayCache.MarkResult`](../src/main/java/com/revetsec/saml/SamlReplayCache.java) |
+| [`SamlRolloverPolicy`](../src/main/java/com/revetsec/saml/SamlRolloverPolicy.java) | class | [`SamlRolloverPolicy.Builder`](../src/main/java/com/revetsec/saml/SamlRolloverPolicy.java) |
 | [`SamlServiceProvider`](../src/main/java/com/revetsec/saml/SamlServiceProvider.java) | class | [`SamlServiceProvider.Builder`](../src/main/java/com/revetsec/saml/SamlServiceProvider.java) |
 | [`SamlServiceProviderMetadata`](../src/main/java/com/revetsec/saml/SamlServiceProviderMetadata.java) | class | — |
 | [`SamlServiceProviderMetadataResult`](../src/main/java/com/revetsec/saml/SamlServiceProviderMetadataResult.java) | interface | [`SamlServiceProviderMetadataResult.Generated`](../src/main/java/com/revetsec/saml/SamlServiceProviderMetadataResult.java), [`SamlServiceProviderMetadataResult.Rejected`](../src/main/java/com/revetsec/saml/SamlServiceProviderMetadataResult.java), [`SamlServiceProviderMetadataResult.Unavailable`](../src/main/java/com/revetsec/saml/SamlServiceProviderMetadataResult.java) |

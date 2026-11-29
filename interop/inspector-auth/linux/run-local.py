@@ -21,6 +21,10 @@ import subprocess
 import uuid
 
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "verification/examples"))
+from artifact_names import example_jars
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ['context', 'runtime', 'app', 'app-manifest', 'provider', 'tls', 'output']:
@@ -35,10 +39,9 @@ def main():
         parser.error('Input paths must not contain mount separators')
     if paths['output'].exists():
         parser.error('Use a new private output directory')
-    expected_names = {'playground-1.0.0.jar', 'revetsec-1.0.0.jar',
-                      'revetsec-soklet-1.0.0.jar', 'soklet-4.0.0.jar'}
+    app_jars = list(example_jars(source / "examples/pom.xml", "playground").values())
     rows = json.loads(paths['app-manifest'].read_text())
-    if {row['name'] for row in rows} != expected_names or len(rows) != 4:
+    if {row['name'] for row in rows} != set(app_jars) or len(rows) != 4:
         raise RuntimeError('APP_MANIFEST_INVALID')
     for row in rows:
         data = (paths['app'] / row['name']).read_bytes()
@@ -55,7 +58,7 @@ def main():
     evidence = paths['output'] / 'evidence'
     evidence.mkdir(mode=0o777)
     evidence.chmod(0o777)  # Only sanitized receipts are written by container uid1001.
-    payload = {'tokenFormat': args.token_format, 'issuer': 'https://127.0.0.1:9443'}
+    payload = {'appJars': app_jars, 'tokenFormat': args.token_format, 'issuer': 'https://127.0.0.1:9443'}
     for name, filename in [('ca', 'ca.crt'), ('cert', 'localhost.crt'), ('key', 'localhost.key')]:
         data = (paths['tls'] / filename).read_bytes()
         if len(data) > 32768:

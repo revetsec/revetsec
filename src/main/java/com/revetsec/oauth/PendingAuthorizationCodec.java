@@ -16,6 +16,8 @@
 
 package com.revetsec.oauth;
 
+import com.revetsec.internal.oauth.OidcPrompts;
+
 import com.revetsec.internal.encoding.EncodingException;
 import com.revetsec.internal.encoding.StrictUtf8;
 import com.revetsec.internal.json.JsonCodec;
@@ -152,12 +154,7 @@ final class PendingAuthorizationCodec {
 				if (acrValues.size() != acrList.size() || acrValues.stream().anyMatch(value -> value.isEmpty()
 						|| value.chars().anyMatch(c -> c <= 0x20 || c >= 0x7F))) throw new IllegalArgumentException();
 				prompt = optionalText(values, "prompt");
-				if (prompt != null) {
-					List<String> prompts = List.of(prompt.split(" ", -1));
-					if (prompts.stream().anyMatch(value -> !Set.of("none", "login", "consent", "select_account").contains(value))
-							|| Set.copyOf(prompts).size() != prompts.size() || (prompts.contains("none") && prompts.size() != 1))
-						throw new IllegalArgumentException();
-				}
+				OidcPrompts.parse(prompt);
 			} else if (version != 1 || values.containsKey("max_age") || values.containsKey("acr_values")
 					|| values.containsKey("prompt")) throw new IllegalArgumentException();
 			PendingAuthorization pending = new PendingAuthorization(kind, text(values, "issuer"),

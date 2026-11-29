@@ -1,6 +1,6 @@
 # OAuth client guide
 
-**Pre-release.** `com.revetsec.oauth` supplies authorization code with PKCE S256, client credentials, refresh and revocation. It returns raw credentials; a token response is never proof of who a user is. Use [`OidcClient`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcClient.html) for OpenID Connect identity validation.
+The OAuth client supports authorization code with PKCE S256, device authorization, client credentials, refresh and revocation. The client returns credentials. Use [`OidcClient`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcClient.html) for OpenID Connect identity validation.
 
 ## Browser authorization
 
@@ -30,9 +30,36 @@ Use one stable, application-chosen `__Host-` cookie name per provider for the si
 
 The application sets and clears cookies. Set `Secure`, `HttpOnly`, `Path=/`, no `Domain`, and `SameSite=Lax` for query callbacks. Form-post callbacks need `SameSite=None; Secure`. Keep Max-Age no longer than the pending lifetime and the whole `Set-Cookie` field within 4,096 bytes. Clear the pending cookie on every callback, including failures. Keep sealing keys separate by application and environment and rotate them as described in [SECURITY.md](../SECURITY.md).
 
-At the callback, parse the query or UTF-8 form body with [`AuthorizationResponse`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationResponse.html). Pass the cookie through [`PendingAuthorizationSource`](https://javadoc.revetsec.com/com/revetsec/oauth/PendingAuthorizationSource.html)`.fromSealedForm(sealedCookie, sealer, "google")`. Parse with [`AuthorizationResponse`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationResponse.html)`.fromQueryStringResult` or `fromFormBodyResult`, release the callback only from [`AuthorizationResponseParseResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationResponseParseResult.Succeeded.html), then call `completeAuthorizationResult(response, source, callback)` with the fixed URI from trusted route configuration. It validates local state, browser binding, delivery mode, route and issuer before discovery or token I/O. Only [`AuthorizationCompletionResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationCompletionResult.Succeeded.html)`.getTokens()` releases a token response. Its `getApplicationData()` contains the authenticated `returnTo` from this completed browser flow. It is empty for client-credentials and refresh calls.
+At the callback, parse the query or UTF-8 form body with [`AuthorizationResponse`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationResponse.html). Pass the cookie through [`PendingAuthorizationSource`](https://javadoc.revetsec.com/com/revetsec/oauth/PendingAuthorizationSource.html)`.fromSealedForm(sealedCookie, sealer, "google")`. Parse with [`AuthorizationResponse`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationResponse.html)`.fromQueryStringResult` or `fromFormBodyResult`, release the callback only from [`AuthorizationResponseParseResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationResponseParseResult.Succeeded.html), then call `completeAuthorizationResult(response, source, callback)` with the fixed URI from trusted route configuration. It validates local state, browser binding, delivery mode, route and issuer before discovery or token I/O. Only [`AuthorizationCompletionResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationCompletionResult.Succeeded.html)`.getTokens()` releases a token response. Its `getApplicationData()` contains the authenticated `returnTo` from this completed browser flow. It is empty for client-credentials and refresh calls. On a bound provider error, `Denied.getApplicationData()` and `RejectedAuthorizationError.getApplicationData()` return the same saved values, so the application can resume the original screen after cancellation.
+
+## Handle a browser login start
+
+`OAuthClient.beginAuthorizationResult()` and `OidcClient.beginAuthenticationResult()` return the same `AuthorizationStartResult`. Each has an overload for per-request options. Discovery and any required PAR exchange run within that one call.
+
+| Outcome | Application handling |
+| --- | --- |
+| `Prepared` | Call `getRedirect()`, save or seal its pending state, then send the browser to its authorization URI. |
+| `RejectedEndpoint` | A PAR endpoint rejected the request. Read the fixed `getError()` and HTTP `getStatus()` for diagnostics. |
+| `Unavailable` | A dependency was unavailable, the request was interrupted, the operation deadline elapsed, or the pending authorization or pushed reference expired before the redirect was ready. A failed application clock read returns `CLOCK_UNAVAILABLE`. A provider-supplied `getRetryAfter()` can guide when to offer a fresh login. |
+| `Rejected` | Inspect `getReason()` for metadata, configuration or protocol validation failures, including an unsupported signup prompt. |
+
+Fixed authorization endpoint parameters may carry provider routing values such as `tenant`. Login starts reject names reserved by the protocol and names supplied in per-request additional parameters, including collisions with an implicit default. Direct query-mode login also accepts one fixed `response_mode=query`. Accepted fixed parameters retain their original encoding.
+
+A start can fail after the provider has received a push. A new attempt generates fresh state, PKCE and, for OIDC, a fresh nonce. The existing `beginAuthorization()` and `beginAuthentication()` methods remain available for callers that handle failures as exceptions. For an OIDC signup button, see [provider-hosted signup](oidc-flow-assurance.md#provider-hosted-signup).
+
+## Pushed authorization requests
+
+Both `OAuthClient.beginAuthorization()` and `OidcClient.beginAuthentication()` support RFC 9126. When discovery advertises `require_pushed_authorization_requests: true`, these methods submit the authorization parameters to the advertised `pushed_authorization_request_endpoint`. For a client registered to use PAR on a server where PAR is optional, set `.requirePushedAuthorizationRequests(true)` on the client builder. An optional endpoint alone keeps the default direct browser flow. With manual metadata, set `.pushedAuthorizationRequestEndpoint(uri)` and, when applicable, `.requirePushedAuthorizationRequests(true)` on the metadata builder.
+
+The client pushes form parameters for authorization-code flows using its configured token endpoint authentication method. PKCE, state, OIDC nonce, repeated resources, and per-request options travel in its form body. The client accepts a 201 JSON response with an absolute ASCII `request_uri` of up to 8,192 characters and a positive whole-number `expires_in` in seconds. The authorization redirect adds only `client_id` and the opaque `request_uri` to the provider’s browser endpoint. Send the browser there promptly. The provider’s `expires_in` limits redemption of that reference. The client measures its remaining lifetime conservatively from submission and rejects a reference that expires before the redirect is ready. The pending record keeps its own lifetime for completing the callback after login. A missing required endpoint, transport failure, rejection, or malformed success ends the attempt. [RFC 9126](https://www.rfc-editor.org/rfc/rfc9126.html)
+
+For `private_key_jwt`, the default assertion uses the issuer identifier as its sole audience and `client-authentication+jwt` as its type. The explicit legacy endpoint-audience registration mode uses the actual POST endpoint. [RFC 10070](https://www.rfc-editor.org/rfc/rfc10070.html#section-5)
+
+After storing pending state or doing other work, call `redirect.getRemainingPushedRequestUriLifetime()` immediately before sending the redirect. It returns a newly measured duration for a pushed request and an empty optional for a direct request. If the duration is zero, discard the pending attempt and start a new authorization. Once the provider redeems the reference, the browser may complete login within the separate pending authorization lifetime.
 
 ## Replay and a shared store
+
+The callback checks application time before opening pending state and again before using it. Both readings must fall within the transaction lifetime. A clock reading before creation or a backward step during resolution reports `CLOCK_UNAVAILABLE`. If the failure occurs after a single-use record was consumed, start a fresh authorization.
 
 A sealed cookie has no atomic replay memory. Two concurrent callbacks with the same valid cookie may each send a code-exchange POST, even if the application clears the cookie in its response. The authorization server should reject reuse of the same code, but cookie clearing alone does not ensure client-side single use.
 
@@ -44,11 +71,17 @@ This pre-1.0 tightening intentionally stops accepting well-formed OAuth/OIDC pen
 
 ## Token and endpoint rules
 
-Authorization code always uses a fresh S256 PKCE verifier. Metadata that explicitly omits S256 from its advertised methods is rejected. When the field is absent, ordinary OAuth proceeds; `requirePkceAdvertised(true)` requires the advertisement. This policy still depends on the authorization server actually enforcing PKCE when its metadata is silent.
+Applications requesting a resource indicator can handle the provider’s `invalid_target` response as `OAuthEndpointError.INVALID_TARGET` in a checked authorization or endpoint rejection. [RFC 8707 §2](https://www.rfc-editor.org/rfc/rfc8707.html#section-2)
+
+A client-credentials service can discover an issuer that publishes only a token endpoint, or configure that endpoint with `AuthorizationServerMetadata.Builder.tokenEndpoint`. Browser authorization requires the browser endpoint and device authorization requires the device endpoint. Authorization code always uses a fresh S256 PKCE verifier. Metadata that explicitly omits S256 from its advertised methods is rejected. When the field is absent, ordinary OAuth proceeds; `requirePkceAdvertised(true)` requires the advertisement. This policy still depends on the authorization server actually enforcing PKCE when its metadata is silent.
 
 Direct client credentials and refresh use `requestClientCredentialsResult` and `refreshResult`; revocation uses `revokeResult`. Token, revocation and checked callback client rejections carry a fixed [`OAuthEndpointError`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthEndpointError.html) and, for endpoint rejections, the HTTP status. Every checked callback error remains a result, including a provider-reported temporary failure. Actual endpoint 429/5xx responses, malformed responses, metadata and transport failures remain exceptions.
 
-The client refuses token and metadata redirects, enforces HTTPS endpoints and bounded request and response sizes, and never retries an authorization-code exchange, refresh or revocation automatically. The [`ClientCredentialsTokenSource`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientCredentialsTokenSource.html)`.getAccessTokenResult()` operation returns a currently valid cached/renewed token or a fixed endpoint rejection. Renewal is coordinated through one caller, and rejections remain values through shared renewal and backoff. A still-valid prior token can remain available during failed early renewal; exact-instance invalidation prevents using that rejected token again. Keep the client secret, authorization code, state, verifier and tokens out of application logs. `toString()` methods redact them; explicit token getters return the credential to the caller.
+`TokenResponse.getRequestStartedAt()` gives the client clock instant at transport submission, after local request preparation and the pre-request observer. When the provider supplies `expires_in`, `getExpiresAt()` adds that lifetime to the request start, so time spent waiting for the response counts toward expiry.
+
+The client refuses token and metadata redirects, enforces HTTPS endpoints and bounded request and response sizes, and never retries an authorization-code exchange, refresh or revocation automatically. The [`ClientCredentialsTokenSource`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientCredentialsTokenSource.html)`.getAccessTokenResult()` operation returns a currently valid cached/renewed token or a fixed endpoint rejection. Renewal is coordinated through one caller, and rejections remain values through shared renewal and backoff. The source bounds an explicit token lifetime by both the provider expiry and the elapsed time since the token request began. Early renewal becomes eligible as soon as either wall time or monotonic elapsed time reaches the renewal window, even when the application clock advances slowly. The source starts with a 30-second retry delay and doubles it on consecutive failures. A longer token endpoint `Retry-After` extends the delay. Both are capped at five minutes. Discovery owns its separate HTTP failure cooldown. Cached metadata and client-credentials endpoint errors report the time remaining on the provider’s retry hint. That delay reaches zero if the local cooldown lasts longer. A still-valid prior token can remain available during failed early renewal, and exact-instance invalidation prevents using that rejected token again. If the clock fails while the source checks a fallback token, the source returns the provider’s rejection or throws the endpoint error and keeps its cooldown. Keep the client secret, authorization code, state, verifier and tokens out of application logs. `toString()` methods redact them; explicit token getters return the credential to the caller.
+
+OAuth authorization-server discovery, OIDC provider discovery and resource-server metadata discovery reuse a document only while both its wall-clock expiry and its elapsed-time TTL permit it. A paused wall clock cannot extend the TTL. An observed backward wall-clock step invalidates the cached document.
 
 Captured public metadata for Google, Apple and tenant-specific Microsoft Entra is under `src/test/resources/fixtures/`. Tenant-specific Entra issuers work with exact metadata comparison. The generic OAuth metadata parser remains exact. OIDC `common` and `organizations` discovery can use the explicit [fixed Entra issuer policy](oidc-issuer-policy.md); this does not loosen the generic OAuth parser. The offline Keycloak integration test covers confidential and public code flows, client credentials, refresh and revocation. A live GitHub token-endpoint probe has not been run because no OAuth app/client ID was provided; HTTP-200 error parsing uses a synthetic test response.
 
@@ -56,7 +89,7 @@ A discovery document whose issuer does not match the configured issuer throws a 
 
 `ClientCredentialsTokenSource.Builder.build()` requires a confidential client authentication strategy and rejects `none` with `IllegalArgumentException`. This local check makes no secret/key-provider call and performs no discovery or signing. Basic, POST and private-key strategies still depend on valid registration and compatible provider metadata at request time; construction does not prove remote capability.
 
-Discovery coordinates concurrent callers and bounds refresh attempts. A caller interrupted or out of time before admission consumes no discovery attempt. Cancellation after a request starts retains that attempt charge but does not install shared failure backoff; cancelling a waiter leaves the leader running. Shared discovery failures preserve fixed reason/status data through fresh exceptions, without another caller's mutable diagnostics or transport cause.
+Discovery coordinates concurrent callers and bounds refresh attempts. A valid `Retry-After` on a discovery failure can extend the shared cooldown to a maximum of ten minutes. A caller interrupted or out of time before admission consumes no discovery attempt. Cancellation after a request starts retains that attempt charge but does not install shared failure backoff; cancelling a waiter leaves the leader running. Shared discovery failures preserve fixed reason/status data through fresh exceptions, without another caller's mutable diagnostics or transport cause. Their retry hints count down with monotonic elapsed time.
 
 ## Private-key client assertions
 
@@ -90,4 +123,91 @@ The [logout guide](oidc-logout.md) covers explicit credential-hint retention, lo
 
 `AuthorizationResponse.getErrorUri()` exposes parsed, untrusted provider error data. Absolute URI syntax does not authorize its scheme, host or navigation. Core neither fetches nor follows it and supplies no automatic browser redirect. Keep it as diagnostic data; an application that deliberately offers a link must use its own exact HTTPS destination allowlist, reject user information and unexpected ports/paths/fragments, and escape output. A valid callback or pending-state match does not establish this link as trusted.
 
-OIDC applications configure ordered request preferences separately from local ACR acceptance and preserve that acceptance through refresh. See [OIDC flow assurance and version-2 session references](oidc-flow-assurance.md), including the required reauthentication for version-1 stored references. Token revocation composes explicitly through this OAuth client; it remains distinct from local session invalidation and provider logout.
+OIDC applications configure ordered request preferences separately from local ACR acceptance and preserve that acceptance through refresh. See [OIDC flow assurance and session references](oidc-flow-assurance.md), including the required reauthentication for version-1 stored references. Token revocation composes explicitly through this OAuth client; it remains distinct from local session invalidation and provider logout.
+
+## Device authorization for terminal applications
+
+An application that cannot receive a browser callback can start an [RFC 8628 device authorization](https://www.rfc-editor.org/rfc/rfc8628.html). Register the device grant with the provider. A public CLI uses `ClientAuthentication.noneInstance()`. Set the requested scopes on the client or in `TokenRequestOptions`. The provider can advertise `device_authorization_endpoint` through discovery, or the application can configure it with `AuthorizationServerMetadata.Builder.deviceAuthorizationEndpoint`. A device-only provider can omit the browser authorization endpoint.
+
+```java
+var options = TokenRequestOptions.builder().scopes(Set.of("read")).build();
+var result = client.beginDeviceAuthorizationResult(options);
+if (!(result instanceof DeviceAuthorizationResult.Started started)) {
+    return;
+}
+var grant = started.getAuthorization();
+System.out.printf("Open %s and enter %s%n", grant.getVerificationUri().toASCIIString(), grant.getUserCode());
+try {
+    for (;;) {
+        var poll = grant.pollResult();
+        if (poll instanceof DeviceTokenPollResult.Retryable retry) {
+            TimeUnit.NANOSECONDS.sleep(retry.getRetryAfter().toNanos());
+        } else if (poll instanceof DeviceTokenPollResult.Succeeded success) {
+            useTokens(success.getTokens());
+            break;
+        } else {
+            break;
+        }
+    }
+} finally {
+    grant.cancel();
+}
+```
+
+The application supplies `useTokens` and handles interruption in its caller. Schedulers can call `pollResult()` once per scheduled task. Each `Retryable` result provides a `getReason()` and a `getRetryAfter()` delay bounded by the grant’s remaining lifetime.
+
+| Retry reason | What the caller can expect |
+| --- | --- |
+| `INTERVAL_NOT_ELAPSED`, `POLL_IN_PROGRESS` | An early or concurrent call returns a delay without sending another POST. The initial interval defaults to five seconds. |
+| `AUTHORIZATION_PENDING`, `SLOW_DOWN` | The provider is waiting for authorization or has requested slower polling. Each `slow_down` adds five seconds to subsequent intervals. A longer `Retry-After` delays the next attempt. HTTP dates are measured from receipt of the response. |
+| `DISCOVERY_UNAVAILABLE`, `DISCOVERY_ATTEMPT_LIMIT`, `CLIENT_ASSERTION_KEY_UNAVAILABLE` | A temporary discovery or signing-key failure before token submission keeps the grant available after the current interval. Discovery also enforces its shared cooldown. |
+| `CLOCK_UNAVAILABLE` | A pre-submission clock failure preserves the grant and its current interval. If the clock is unavailable when interpreting an optional retry date, the provider outcome still applies and the client uses the polling interval. |
+| `NETWORK_FAILURE` | A transport failure doubles the minimum polling interval. The returned delay accounts for this backoff. |
+
+Each request uses the client’s normal deadline and each poll also respects the grant’s remaining monotonic lifetime.
+
+If polling is interrupted before the token POST is submitted, another caller can resume the grant. Interruption after submission closes the grant because the provider may already have issued credentials. A successful poll releases credentials once. Device polling returns `ACCESS_DENIED` for both the standard `access_denied` and Microsoft Entra’s `authorization_declined`. If the grant has expired or the first permitted poll would reach or exceed its expiry, `beginDeviceAuthorizationResult` returns `DeviceAuthorizationResult.Expired`. Start a fresh request to obtain usable instructions. After instructions are issued, expiration and local cancellation are `Closed` outcomes. To stop a background UI interaction, call `grant.cancel()`. It discards the device code locally. Cancellation before transport submission prevents the token POST. A request already submitted can finish at the provider, and its response releases no credentials to the caller. The application must start another authorization to continue after cancellation.
+
+Display the verification URI and user code only for the local user who requested the login. A QR code may use `getVerificationUriComplete()` when the provider supplies it. Also display the user code so the user can compare it with the provider's confirmation page. Verification URIs follow the client's URI policy. Device handles expire after at most 24 hours. The parser accepts printable ASCII user codes up to 256 characters, device codes up to 16,384 characters, and verification URIs up to 8,192 characters. Keep URLs containing user codes and token responses out of logs. The device code stays inside the handle. Each poll consults the client’s current metadata and checks that the device and token endpoints still match those selected for this grant. An endpoint change requires a fresh authorization.
+
+Run the [standalone Java 17 CLI](../examples/device-authorization/README.md) with a registered public device client.
+
+### Sign in with a verified OpenID Connect identity
+
+Use a provider that issues an ID token with the device token response when the client requests `openid`. Register the device grant and applicable scopes with that provider. Microsoft Entra documents this behavior for its device code flow. RFC 8628 alone specifies an OAuth grant and makes no promise about identity. [Microsoft device authorization flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code)
+
+```java
+var client = OidcClient.withIssuer(issuer)
+        .clientId(registeredClientId)
+        .clientAuthentication(ClientAuthentication.noneInstance())
+        .enableDeviceAuthentication(true)
+        .build();
+var start = client.beginDeviceAuthenticationResult();
+if (start instanceof OidcDeviceAuthenticationStartResult.Started started) {
+    var grant = started.getDeviceAuthentication();
+    System.out.printf("Open %s and enter %s%n", grant.getVerificationUri(), grant.getUserCode());
+    try {
+        while (true) {
+            var result = grant.pollResult();
+            if (result instanceof OidcDevicePollResult.Retryable retry) {
+                TimeUnit.NANOSECONDS.sleep(retry.getRetryAfter().toNanos());
+                continue;
+            }
+            if (result instanceof OidcDevicePollResult.Succeeded success) {
+                signIn(success.getAuthentication());
+            }
+            break;
+        }
+    } finally {
+        grant.cancel();
+    }
+}
+```
+
+The application supplies the trusted issuer, registered client ID and `signIn`. Discovery supplies the device and token endpoints. A trusted explicit configuration may supply `OidcProviderMetadata.Builder.deviceAuthorizationEndpoint`. A device-only client can omit its redirect URI. The OIDC provider metadata must still advertise the authorization endpoint, the code response type, a JWKS URI and a supported signing algorithm. Device authentication adds `openid` to the configured scopes and uses the configured resources. The provider-hosted interaction has no browser callback, application-generated nonce, PKCE verifier or authorization code. The client pins both endpoints to the original grant and checks issuer, signature, audience, subject, token times, any access-token hash and the configured ACR requirement before releasing the identity or credentials. A provider may include its own signed nonce. The client retains its digest for later session-continuity checks. An ID-token rejection consumes the grant. If the clock fails during ID-token validation after a successful token exchange, polling throws `OAuthConfigurationException` with reason `CLOCK_UNAVAILABLE`. The grant is finished and the application must start a new sign-in. A locally cancelled or expired grant releases no identity.
+
+### Google TVs and Limited Input devices
+
+Register Google's device client and choose a supported scope, such as `https://www.googleapis.com/auth/drive.file` for applicable Drive access. Enable `googleDeviceAuthorizationCompatibility(true)` on an `OAuthClient` configured with the issuer `https://accounts.google.com` and `ClientAuthentication.fromClientSecretPost(...)`. Discovery selects the endpoints. Set at least one scope on the client or in the request options. The Google profile checks the effective scope set before discovery and sends it with the client ID in the initial request. Polling sends the registered secret to the token endpoint.
+
+The local provider fixtures cover Google's `verification_url`, pending and slowdown responses, and device-request quota errors. For the runnable command and the exact status mappings, see the [Java 17 CLI](../examples/device-authorization/README.md#google-device-registration) and the [compatibility registry](compatibility-modes.md#oauthclientbuildergoogledeviceauthorizationcompatibilitytrue).

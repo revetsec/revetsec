@@ -169,6 +169,22 @@ final class BrowserRequestOriginPolicyTests {
     }
 
     @Test
+    void originsForConfiguredEndpointsUseTheBrowserHostAndPort() {
+        assertEquals("https://idp.example", BrowserRequestOriginPolicy.originForEndpoint(
+                URI.create("HTTPS://IDP.Example:443/sso?tenant=example#ignored")).toString());
+        assertEquals("http://localhost", BrowserRequestOriginPolicy.originForEndpoint(
+                URI.create("http://LOCALHOST:80/")).toString());
+        assertEquals("https://[2001:db8::1]:8443", BrowserRequestOriginPolicy.originForEndpoint(
+                URI.create("https://[2001:DB8:0:0:0:0:0:1]:8443/return")).toString());
+        assertEquals("https://127.0.0.1", BrowserRequestOriginPolicy.originForEndpoint(
+                URI.create("https://2130706433/sso")).toString());
+        for (String endpoint : List.of("/sso", "file:///sso", "https://0177.0.0.1/sso", "https://idp.example:0/sso",
+                "https://idp.example:65536/sso", "https://user@idp.example/sso"))
+            assertThrows(IllegalArgumentException.class,
+                    () -> BrowserRequestOriginPolicy.originForEndpoint(URI.create(endpoint)));
+    }
+
+    @Test
     void ipv6LiteralOriginsUseTheBrowserSerialization() {
         BrowserRequestOriginPolicy literal = BrowserRequestOriginPolicy.withAllowedOrigins(Set.of(
                 URI.create("https://[2001:db8::1]"), URI.create("https://[2001:db8::2]:8443"),

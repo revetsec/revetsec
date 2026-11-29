@@ -39,6 +39,7 @@ import java.util.zip.Deflater;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SuppressWarnings("JavaInstantGetSecondsGetNano") // XML fixture intentionally formats the nanosecond adjustment.
 final class SamlLogoutRequestTests {
@@ -565,27 +566,13 @@ final class SamlLogoutRequestTests {
                 .getMessage();
         org.junit.jupiter.api.Assertions.assertTrue(responseMessage.verify(List.of(spKey.getPublic())));
 
-        SamlIdentityProvider reserved = SamlIdentityProvider.withEntityId("https://idp.example.test/saml")
-                .connectionId("tenant-one")
-                .redirectSingleSignOnService(URI.create("https://idp.example.test/sso"))
-                .redirectSingleLogoutService(URI.create("https://idp.example.test/logout?%53AMLRequest=shadow"))
-                .signingKeys(List.of(idpKey.getPublic())).build();
-        assertEquals(SamlLogoutRedirectResult.Rejected.CONFIGURATION,
-                sp.beginLogoutResult(reserved, session));
-        assertEquals(SamlLogoutResponseRedirectResult.Rejected.INSTANCE,
-                sp.respondToLogoutRequestResult(accepted, reserved, SamlLogoutStatus.SUCCESS));
-        for (String malformedQuery : List.of("%FF=broken", "tenant=%FF", "tenant=%C0%AF",
+        for (String malformedQuery : List.of("%53AMLRequest=shadow", "%FF=broken", "tenant=%FF", "tenant=%C0%AF",
                 "=unnamed", "tenant=one&", "SAMLRequest%00=shadow", "tenant=%0Aevil")) {
-            SamlIdentityProvider malformed = SamlIdentityProvider.withEntityId("https://idp.example.test/saml")
+            assertThrows(IllegalStateException.class, () -> SamlIdentityProvider.withEntityId("https://idp.example.test/saml")
                     .connectionId("tenant-one")
                     .redirectSingleSignOnService(URI.create("https://idp.example.test/sso"))
-                    .redirectSingleLogoutService(URI.create("https://idp.example.test/logout?"
-                            + malformedQuery))
-                    .signingKeys(List.of(idpKey.getPublic())).build();
-            assertEquals(SamlLogoutRedirectResult.Rejected.CONFIGURATION,
-                    sp.beginLogoutResult(malformed, session));
-            assertEquals(SamlLogoutResponseRedirectResult.Rejected.INSTANCE,
-                    sp.respondToLogoutRequestResult(accepted, malformed, SamlLogoutStatus.SUCCESS));
+                    .redirectSingleLogoutService(URI.create("https://idp.example.test/logout?" + malformedQuery))
+                    .signingKeys(List.of(idpKey.getPublic())).build());
         }
     }
 

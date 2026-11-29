@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+ Copyright 2026 Revetware LLC.
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+ http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>example.stores</groupId>
+  <artifactId>store-conformance-consumer</artifactId>
+  <version>1.1.0-SNAPSHOT</version>
+  <name>Revetsec store conformance consumer</name>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <junit.version>6.1.3</junit.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <maven.install.skip>true</maven.install.skip>
+    <maven.deploy.skip>true</maven.deploy.skip>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>com.revetsec</groupId><artifactId>revetsec-store-conformance</artifactId>
+      <version>${project.version}</version><scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter-engine</artifactId><version>${junit.version}</version><scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.platform</groupId><artifactId>junit-platform-launcher</artifactId><version>${junit.version}</version><scope>test</scope>
+    </dependency>
+    <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId><version>1.0.1</version><scope>test</scope></dependency>
+    <dependency><groupId>com.google.code.findbugs</groupId><artifactId>jsr305</artifactId><version>3.0.2</version><scope>test</scope></dependency>
+  </dependencies>
+  <build><plugins>
+    <plugin>
+      <artifactId>maven-resources-plugin</artifactId><version>3.5.0</version>
+      <executions><execution>
+        <id>issuer-backend-fixture</id><phase>generate-test-sources</phase><goals><goal>copy-resources</goal></goals>
+        <configuration>
+          <outputDirectory>${project.build.directory}/generated-test-sources/backend</outputDirectory>
+          <resources><resource><directory>../../src/test/java</directory>
+            <includes><include>com/revetsec/testing/ScriptedOAuthStore.java</include></includes>
+          </resource></resources>
+        </configuration>
+      </execution></executions>
+    </plugin>
+    <plugin>
+      <artifactId>maven-compiler-plugin</artifactId><version>3.16.0</version>
+      <executions><execution><id>default-testCompile</id><configuration>
+        <compileSourceRoots>
+          <compileSourceRoot>${project.basedir}/src/test/java</compileSourceRoot>
+          <compileSourceRoot>${project.build.directory}/generated-test-sources/backend</compileSourceRoot>
+        </compileSourceRoots>
+        <!-- Only the issuer backend fixture comes from core's test tree. All base suites come from the kit JAR. -->
+        <testIncludes>
+          <testInclude>example/stores/*.java</testInclude>
+          <testInclude>com/revetsec/testing/ScriptedOAuthStore.java</testInclude>
+        </testIncludes>
+        <implicit>none</implicit>
+      </configuration></execution></executions>
+    </plugin>
+    <plugin>
+      <artifactId>maven-surefire-plugin</artifactId><version>3.6.0</version>
+      <configuration><useModulePath>false</useModulePath><failIfNoTests>true</failIfNoTests>
+        <includes><include>example/stores/*Tests.java</include></includes>
+      </configuration>
+    </plugin>
+  </plugins></build>
+  <profiles><profile>
+    <id>postgresql</id>
+    <dependencies>
+      <dependency><groupId>com.pyranid</groupId><artifactId>pyranid</artifactId><version>4.9.0</version><scope>test</scope></dependency>
+      <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.14</version><scope>test</scope></dependency>
+    </dependencies>
+    <build>
+      <testResources><testResource>
+        <directory>../../examples/postgresql-pending-store</directory><includes><include>webauthn-schema.sql</include><include>schema.sql</include></includes>
+      </testResource></testResources>
+      <plugins><plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <executions><execution><id>default-testCompile</id><configuration>
+          <compileSourceRoots combine.children="append">
+            <compileSourceRoot>${project.basedir}/src/postgresql/java</compileSourceRoot>
+            <compileSourceRoot>${project.basedir}/../../examples/postgresql-pending-store/src/main/java</compileSourceRoot>
+            <compileSourceRoot>${project.basedir}/../../examples/postgresql-pending-store/src/test/java</compileSourceRoot>
+          </compileSourceRoots>
+          <testIncludes combine.children="append">
+            <testInclude>example/pending/Postgresql*ContractTests.java</testInclude>
+            <testInclude>example/pending/ContractDatabase.java</testInclude>
+            <testInclude>example/pending/PostgresqlPyranidDataSource.java</testInclude>
+            <testInclude>example/pending/PostgresqlPendingAuthorizationStore.java</testInclude>
+            <testInclude>example/pending/PostgresqlWebAuthnStore.java</testInclude>
+            <testInclude>example/pending/WebAuthnPg*.java</testInclude>
+            <testInclude>example/pending/WebAuthnFixtureAuthority.java</testInclude>
+          </testIncludes>
+        </configuration></execution></executions>
+      </plugin><plugin>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration><includes combine.children="append"><include>example/pending/Postgresql*ContractTests.java</include></includes></configuration>
+      </plugin></plugins>
+    </build>
+  </profile></profiles>
+</project>

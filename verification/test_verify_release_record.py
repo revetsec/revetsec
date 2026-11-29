@@ -56,14 +56,16 @@ class ReleaseRecordTests(unittest.TestCase):
 			}
 		record["signing"] = {
 			"fingerprint": "A" * 40,
-			"publicKeyUrl": "https://revetsec.com/security/release-key.asc",
+			"publicKey": {"path": "release/release-key.asc", "sha256": hashlib.sha256(b"public key").hexdigest()},
 			"receipt": {
 				"path": "release/records/signing-key.json",
 				"sha256": "e" * 64,
 			},
 		}
 		for component in record["components"]:
-			name = component["repository"]
+			name = component["coordinates"].split(":")[1]
+			repository = component["repository"]
+			first_id = 3 if name == VERIFIER.STORE_KIT else 1
 			component["localBundleSha256"] = "b" * 64
 			component["secondBundleSha256"] = "c" * 64
 			component["bundleEvidence"] = {
@@ -97,29 +99,31 @@ class ReleaseRecordTests(unittest.TestCase):
 				"path": f"release/records/{name}-consumers.json",
 				"sha256": "e" * 64,
 			}
-			component["provenanceRun"] = f"https://github.com/revetsec/{name}/actions/runs/124"
+			component["provenanceRun"] = f"https://github.com/revetsec/{repository}/actions/runs/124"
 			component["provenanceAttestations"] = {
-				"provenance": f"https://github.com/revetsec/{name}/attestations/1",
-				"sbom": f"https://github.com/revetsec/{name}/attestations/2",
+				"provenance": f"https://github.com/revetsec/{repository}/attestations/{first_id}",
+				"sbom": f"https://github.com/revetsec/{repository}/attestations/{first_id + 1}",
 			}
 		record["claimsAudit"]["sha256"] = "f" * 64
-		record["documentation"] = {
-			"receipt": {
-				"path": "release/records/documentation.json",
-				"sha256": "e" * 64,
-			}
-		}
 		record["releasedAt"] = "2026-11-13T23:00:00Z"
 		return record
 
-	def materialize_evidence(self, root, record):
+	def materialize_evidence(self, root, record, repository="https://repo.maven.apache.org/maven2"):
 		root = Path(root)
+		claims_path = root / record["claimsAudit"]["path"]
+		claims_path.parent.mkdir(parents=True, exist_ok=True)
+		claims_path.write_text(
+			f"# Revetsec {record['version']} security claims audit\n\n## Approved\nA.\n\n## Narrowed\nN.\n\n## Rejected\nR.\n",
+			encoding="utf-8",
+		)
+		record["claimsAudit"]["sha256"] = hashlib.sha256(claims_path.read_bytes()).hexdigest()
 		for gate, decision in record["ownerAcceptance"].items():
 			support_path = root / f"release/acceptance/support/{gate}.md"
 			support_path.parent.mkdir(parents=True, exist_ok=True)
 			support_path.write_text(f"# Supporting evidence for {gate}\n", encoding="utf-8")
 			receipt = {
-				"schema": "revetsec.owner-acceptance.v1",
+				"schema": "revetsec.owner-acceptance.v2",
+				"qualifiedDependencies": record["externalDependencies"] if gate == "externalQualification" else [],
 				"version": record["version"],
 				"gate": gate,
 				"disposition": "ACCEPTED",
@@ -137,6 +141,8 @@ class ReleaseRecordTests(unittest.TestCase):
 				}],
 				"notes": [],
 			}
+			if gate == "securityClaims":
+				receipt["evidence"].append(dict(record["claimsAudit"]))
 			path = root / decision["evidence"]["path"]
 			path.parent.mkdir(parents=True, exist_ok=True)
 			path.write_text(
@@ -144,11 +150,13 @@ class ReleaseRecordTests(unittest.TestCase):
 			)
 			decision["evidence"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
 
+		key = root / record["signing"]["publicKey"]["path"]
+		key.parent.mkdir(parents=True, exist_ok=True)
+		key.write_bytes(b"public key")
 		signing_receipt = {
-			"schema": "revetsec.release-signing-key-verification.v1",
+			"schema": "revetsec.release-signing-key-verification.v2",
 			"verifiedAt": "2026-11-13T22:00:00Z",
-			"url": record["signing"]["publicKeyUrl"],
-			"publicKey": {"sha256": "9" * 64, "sizeBytes": 4096},
+			"publicKey": {"sha256": hashlib.sha256(key.read_bytes()).hexdigest(), "sizeBytes": key.stat().st_size},
 			"primaryKey": {
 				"fingerprint": record["signing"]["fingerprint"],
 				"type": "primary",
@@ -177,21 +185,34 @@ class ReleaseRecordTests(unittest.TestCase):
 			signing_path.read_bytes()
 		).hexdigest()
 
-		claims_path = root / record["claimsAudit"]["path"]
-		claims_path.parent.mkdir(parents=True, exist_ok=True)
-		claims_path.write_text("# Accepted security claims\n", encoding="utf-8")
-		record["claimsAudit"]["sha256"] = hashlib.sha256(claims_path.read_bytes()).hexdigest()
-
 		core = next(item for item in record["components"] if item["repository"] == "revetsec")
 		repositories = {item["name"]: item for item in record["repositories"]}
 		for component in record["components"]:
+			signing = component.get("originalSigning", record["signing"])
+			day = "2026-11-12" if "originalSigning" in component else "2026-11-13"
+			if "originalSigning" in component:
+				historical = deepcopy(signing_receipt)
+				if "publicKeyUrl" in signing:
+					historical["url"] = signing["publicKeyUrl"]
+					historical["schema"] = "revetsec.release-signing-key-verification.v1"
+				else:
+					original_key = root / signing["publicKey"]["path"]
+					original_key.write_bytes(b"original public key")
+					key_hash = hashlib.sha256(original_key.read_bytes()).hexdigest()
+					signing["publicKey"]["sha256"] = key_hash
+					historical["publicKey"] = {"sha256": key_hash, "sizeBytes": original_key.stat().st_size}
+				historical["primaryKey"]["fingerprint"] = signing["fingerprint"]
+				historical["verifiedAt"] = day + "T22:00:00Z"
+				historical_data = json.dumps(historical).encode()
+				(root / signing["receipt"]["path"]).write_bytes(historical_data)
+				signing["receipt"]["sha256"] = hashlib.sha256(historical_data).hexdigest()
 			group_id, artifact_id, version = component["coordinates"].split(":")
 			prefix = f"{artifact_id}-{version}"
 			first_bundle = root / component["bundleEvidence"]["first"]["path"]
 			second_bundle = root / component["bundleEvidence"]["second"]["path"]
 			first_bundle.parent.mkdir(parents=True, exist_ok=True)
-			first_bundle.write_bytes(f"{component['repository']} first signed bundle\n".encode())
-			second_bundle.write_bytes(f"{component['repository']} second signed bundle\n".encode())
+			first_bundle.write_bytes(f"{artifact_id} first signed bundle\n".encode())
+			second_bundle.write_bytes(f"{artifact_id} second signed bundle\n".encode())
 			component["localBundleSha256"] = hashlib.sha256(first_bundle.read_bytes()).hexdigest()
 			component["secondBundleSha256"] = hashlib.sha256(second_bundle.read_bytes()).hexdigest()
 			component["bundleEvidence"]["first"]["sha256"] = component["localBundleSha256"]
@@ -205,19 +226,19 @@ class ReleaseRecordTests(unittest.TestCase):
 			}
 			reproducibility = {
 				"schema": "revetsec.central-bundle-reproducibility.v1",
-				"verifiedAt": "2026-11-13T22:10:00Z",
+				"verifiedAt": day + "T22:10:00Z",
 				"coordinates": component["coordinates"],
 				"firstBundle": {
 					"path": "/release-host/first/central-bundle.zip",
 					"sha256": component["localBundleSha256"],
 					"signaturesVerified": True,
-					"signingFingerprint": record["signing"]["fingerprint"],
+					"signingFingerprint": signing["fingerprint"],
 				},
 				"secondBundle": {
 					"path": "/release-host/second/central-bundle.zip",
 					"sha256": component["secondBundleSha256"],
 					"signaturesVerified": True,
-					"signingFingerprint": record["signing"]["fingerprint"],
+					"signingFingerprint": signing["fingerprint"],
 				},
 				"payloads": {
 					published_name: component["payloadSha256"][logical_name]
@@ -234,7 +255,6 @@ class ReleaseRecordTests(unittest.TestCase):
 			component["reproducibilityReceipt"]["sha256"] = hashlib.sha256(
 				reproducibility_path.read_bytes()
 			).hexdigest()
-			repository = "https://repo.maven.apache.org/maven2"
 			base = f"{repository}/{group_id.replace('.', '/')}/{artifact_id}/{version}"
 			files = {}
 			for logical_name, published_name in payload_names.items():
@@ -247,8 +267,8 @@ class ReleaseRecordTests(unittest.TestCase):
 					"url": f"{base}/{published_name}.asc",
 				}
 			hosted = {
-				"schema": "revetsec.release-evidence-join.v1",
-				"verifiedAt": "2026-11-13T22:15:00Z",
+				"schema": "revetsec.release-evidence-join.v2",
+				"verifiedAt": day + "T22:15:00Z",
 				"coordinates": component["coordinates"],
 				"evidence": f"release-evidence-{artifact_id}-{version}.zip",
 				"approvedBundle": {
@@ -270,16 +290,18 @@ class ReleaseRecordTests(unittest.TestCase):
 				},
 				"attestations": {
 					"provenance": {
-						"id": 1,
+						"bundleSha256": "a" * 64,
+						"id": int(component["provenanceAttestations"]["provenance"].rsplit("/", 1)[1]),
 						"url": component["provenanceAttestations"]["provenance"],
 					},
 					"sbom": {
-						"id": 2,
+						"bundleSha256": "b" * 64,
+						"id": int(component["provenanceAttestations"]["sbom"].rsplit("/", 1)[1]),
 						"url": component["provenanceAttestations"]["sbom"],
 					},
 				},
 				"signaturesVerified": True,
-				"signingFingerprint": record["signing"]["fingerprint"],
+				"signingFingerprint": signing["fingerprint"],
 				"exactBundleContent": True,
 			}
 			hosted_path = root / component["hostedEvidence"]["path"]
@@ -292,11 +314,12 @@ class ReleaseRecordTests(unittest.TestCase):
 				hosted_path.read_bytes()
 			).hexdigest()
 			attestation = {
-				"schema": "revetsec.release-attestation-verification.v1",
-				"verifiedAt": "2026-11-13T22:20:00Z",
+				"schema": "revetsec.release-attestation-verification.v2",
+				"verifiedAt": day + "T22:20:00Z",
 				"coordinates": component["coordinates"],
 				"repository": f"revetsec/{component['repository']}",
 				"source": hosted["source"],
+				"runInvocationURI": hosted["run"]["url"] + "/attempts/1",
 				"signerWorkflow": (
 					f"revetsec/{component['repository']}/.github/workflows/release-evidence.yml"
 				),
@@ -305,7 +328,7 @@ class ReleaseRecordTests(unittest.TestCase):
 					"path": "/release-host/central-bundle.zip",
 					"sha256": component["localBundleSha256"],
 					"signaturesVerified": True,
-					"signingFingerprint": record["signing"]["fingerprint"],
+					"signingFingerprint": signing["fingerprint"],
 				},
 				"hostedEvidence": {
 					"path": str(hosted_path),
@@ -347,7 +370,7 @@ class ReleaseRecordTests(unittest.TestCase):
 			).hexdigest()
 			receipt = {
 				"schema": "revetsec.central-publication-verification.v1",
-				"verifiedAt": "2026-11-13T22:30:00Z",
+				"verifiedAt": day + "T22:30:00Z",
 				"coordinates": component["coordinates"],
 				"repository": repository,
 				"approvedBundle": {
@@ -356,7 +379,7 @@ class ReleaseRecordTests(unittest.TestCase):
 				},
 				"files": files,
 				"signaturesVerified": True,
-				"signingFingerprint": record["signing"]["fingerprint"],
+				"signingFingerprint": signing["fingerprint"],
 				"exactBundleContent": True,
 			}
 			receipt_path = root / component["centralReceipt"]["path"]
@@ -375,7 +398,7 @@ class ReleaseRecordTests(unittest.TestCase):
 					"pomSha256": component["payloadSha256"]["pom"],
 				}
 			}
-			if component["repository"] != "revetsec":
+			if artifact_id != "revetsec":
 				artifacts[core["coordinates"]] = {
 					"jarSha256": core["payloadSha256"]["jar"],
 					"pomSha256": core["payloadSha256"]["pom"],
@@ -392,12 +415,15 @@ class ReleaseRecordTests(unittest.TestCase):
 				artifacts["javax.servlet:javax.servlet-api:4.0.1"] = {
 					"jarSha256": "4" * 64, "pomSha256": "5" * 64,
 				}
+			if artifact_id == VERIFIER.STORE_KIT:
+				for gav in VERIFIER.kit_classpath(version):
+					artifacts.setdefault(gav, {"jarSha256": "4" * 64, "pomSha256": "5" * 64})
 			classpath = list(artifacts)
 			consumer = {
 				"schema": "revetsec.central-consumer-verification.v1",
 				"verifiedAt": "2026-11-13T22:45:00Z",
 				"coordinates": component["coordinates"],
-				"repository": "https://repo.maven.apache.org/maven2",
+				"repository": repository,
 				"javaHome": "/release-host/jdk",
 				"centralReceipt": {
 					"path": str(receipt_path),
@@ -417,9 +443,11 @@ class ReleaseRecordTests(unittest.TestCase):
 				},
 				"result": "PASS",
 			}
-			if component["repository"] != "revetsec":
+			if artifact_id == VERIFIER.STORE_KIT:
+				consumer["componentDependencies"] = VERIFIER.kit_dependencies(version)
+			elif component["repository"] != "revetsec":
 				consumer["componentDependencies"]["com.revetsec:revetsec"] = {
-					"version": record["version"], "scope": "provided",
+					"version": core["coordinates"].split(":")[2], "scope": "provided",
 				}
 			if component["repository"] == "revetsec-soklet":
 				consumer["componentDependencies"]["com.soklet:soklet"] = {
@@ -444,7 +472,7 @@ class ReleaseRecordTests(unittest.TestCase):
 			).hexdigest()
 
 		components_by_repository = {
-			component["repository"]: component for component in record["components"]
+			component["coordinates"].split(":")[1]: component for component in record["components"]
 		}
 		for repository in record["repositories"]:
 			name = repository["name"]
@@ -498,64 +526,6 @@ class ReleaseRecordTests(unittest.TestCase):
 			repository["githubReceipt"]["sha256"] = hashlib.sha256(
 				github_path.read_bytes()
 			).hexdigest()
-
-		api_components = []
-		for component in record["components"]:
-			central_path = root / component["centralReceipt"]["path"]
-			central = json.loads(central_path.read_text(encoding="utf-8"))
-			artifact_id = component["coordinates"].split(":")[1]
-			javadoc_name = f"{artifact_id}-{record['version']}-javadoc.jar"
-			api_components.append({
-				"coordinates": component["coordinates"],
-				"baseUrl": VERIFIER.JAVADOC_BASE_URLS[component["repository"]],
-				"centralReceipt": {
-					"path": str(central_path),
-					"sha256": component["centralReceipt"]["sha256"],
-				},
-				"javadocJar": central["files"][javadoc_name],
-				"pages": {
-					"count": 1,
-					"manifestSha256": "6" * 64,
-					"allMatchSignedJar": True,
-				},
-			})
-		documentation = {
-			"schema": "revetsec.release-documentation-verification.v1",
-			"verifiedAt": "2026-11-13T22:55:00Z",
-			"version": record["version"],
-			"claimsAudit": {
-				"path": str(claims_path),
-				"sha256": record["claimsAudit"]["sha256"],
-			},
-			"api": {
-				"components": api_components,
-				"result": "PASS",
-			},
-			"website": {
-				"baseUrl": "https://revetsec.com",
-				"repository": "https://github.com/revetsec/revetsec.com",
-				"sourceCommit": "7" * 40,
-				"export": {
-					"path": "/release-host/revetsec.com/dist",
-					"fileCount": 100,
-					"manifestSha256": "8" * 64,
-				},
-				"deployed": {"fileCount": 100, "manifestSha256": "8" * 64},
-				"releaseVersionVerified": True,
-				"allFilesMatchExport": True,
-				"result": "PASS",
-			},
-			"result": "PASS",
-		}
-		documentation_path = root / record["documentation"]["receipt"]["path"]
-		documentation_path.parent.mkdir(parents=True, exist_ok=True)
-		documentation_path.write_text(
-			json.dumps(documentation, indent=2, sort_keys=True) + "\n",
-			encoding="utf-8",
-		)
-		record["documentation"]["receipt"]["sha256"] = hashlib.sha256(
-			documentation_path.read_bytes()
-		).hexdigest()
 
 	def rewrite_receipt(self, root, reference, mutate):
 		path = Path(root) / reference["path"]
@@ -618,12 +588,21 @@ class ReleaseRecordTests(unittest.TestCase):
 			VERIFIER.verify_record(record)
 		self.assertIn("expected GitHub Actions run", str(raised.exception))
 
-	def test_noncanonical_public_signing_key_url_is_rejected(self):
+	def test_current_signer_requires_archived_key_bytes(self):
 		record = self.complete_record()
-		record["signing"]["publicKeyUrl"] = "https://www.revetsec.com/security/release-key.asc"
-		with self.assertRaises(VERIFIER.ReleaseRecordError) as raised:
+		with tempfile.TemporaryDirectory() as root:
+			self.materialize_evidence(root, record)
+			key = Path(root) / record["signing"]["publicKey"]["path"]
+			key.write_bytes(b"another public key")
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "signing.publicKey.path"):
+				VERIFIER.verify_evidence(record, root)
+			record["signing"]["publicKey"]["sha256"] = hashlib.sha256(key.read_bytes()).hexdigest()
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "differs from the archived public key"):
+				VERIFIER.verify_evidence(record, root)
+		del record["signing"]["publicKey"]
+		record["signing"]["publicKeyUrl"] = "https://revetsec.com/security/release-key.asc"
+		with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "signing keys differ"):
 			VERIFIER.verify_record(record)
-		self.assertIn("signing.publicKeyUrl must be", str(raised.exception))
 
 	def test_nonliteral_external_dependency_is_rejected(self):
 		record = self.complete_record()
@@ -656,11 +635,139 @@ class ReleaseRecordTests(unittest.TestCase):
 			VERIFIER.verify_record(record)
 		self.assertIn("must be distinct", str(raised.exception))
 
+	def test_alternate_canonical_origin_passes_end_to_end(self):
+		record = self.complete_record()
+		with tempfile.TemporaryDirectory() as temporary:
+			self.materialize_evidence(temporary, record, "https://repo1.maven.org/maven2")
+			self.assertIs(VERIFIER.verify_evidence(record, temporary), record)
+
+	def test_attestation_receipt_must_match_hosted_attempt(self):
+		record = self.complete_record()
+		with tempfile.TemporaryDirectory() as temporary:
+			self.materialize_evidence(temporary, record)
+			self.rewrite_receipt(temporary, record["components"][0]["attestationReceipt"],
+				                 lambda receipt: receipt.update(runInvocationURI=receipt["runInvocationURI"][:-1] + "2"))
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "attestation receipt identity"):
+				VERIFIER.verify_evidence(record, temporary)
+
 	def test_complete_evidence_set_passes(self):
 		record = self.complete_record()
 		with tempfile.TemporaryDirectory() as temporary:
 			self.materialize_evidence(temporary, record)
 			self.assertIs(VERIFIER.verify_evidence(record, temporary), record)
+
+	def test_standalone_adapter_patch_can_reuse_core_kit_and_two_adapters(self):
+		record = self.complete_record()
+		record["version"] = "1.1.1"
+		for name, item in record["releasePlan"].items():
+			item["publish"] = name == "revetsec-servlet-jakarta"
+			item["version"] = "1.1.1" if item["publish"] else "1.1.0"
+			if name != "revetsec":
+				item["minimumCoreVersion"] = "1.1.0"
+		for repository in record["repositories"]:
+			repository["tag"] = "v" + record["releasePlan"][repository["name"]]["version"]
+		for component in record["components"]:
+			name = component["repository"]
+			artifact_id = component["coordinates"].split(":")[1]
+			component["coordinates"] = f"com.revetsec:{artifact_id}:{record['releasePlan'][name]['version']}"
+			if not record["releasePlan"][name]["publish"]:
+				original = deepcopy(record["signing"])
+				original["fingerprint"] = "C" * 40
+				original["receipt"]["path"] = f"release/records/{name}-original-signing-key.json"
+				original["publicKey"]["path"] = "release/original-key.asc"
+				component["originalSigning"] = original
+		VERIFIER.verify_record(record)
+		with tempfile.TemporaryDirectory() as temporary:
+			self.materialize_evidence(temporary, record)
+			for repository in record["repositories"]:
+				if not record["releasePlan"][repository["name"]]["publish"]:
+					def earlier(receipt):
+						for section, keys in (("signedTag", ("taggedAt",)), ("ciRun", ("createdAt", "completedAt")),
+								("releaseEvidenceRun", ("createdAt", "completedAt")), ("release", ("publishedAt",))):
+							for key in keys:
+								receipt[section][key] = receipt[section][key].replace("11-13", "11-12")
+					self.rewrite_receipt(temporary, repository["githubReceipt"], earlier)
+			self.assertIs(VERIFIER.verify_evidence(record, temporary), record)
+
+			retained = record["components"][0]
+			original = retained.pop("originalSigning")
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "originalSigning"):
+				VERIFIER.verify_record(record)
+			retained["originalSigning"] = record["signing"]
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "predates signing-key verification"):
+				VERIFIER.verify_evidence(record, temporary)
+			retained["originalSigning"] = original
+			original["fingerprint"] = "A" * 40
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "fingerprint differs"):
+				VERIFIER.verify_evidence(record, temporary)
+
+	def test_missing_kit_and_kit_with_wrong_repository_or_version_fail(self):
+		record = self.complete_record()
+		kit = record["components"].pop()
+		with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "five release artifacts"):
+			VERIFIER.verify_record(record)
+		record["components"].append(kit)
+		kit["repository"] = "revetsec-soklet"
+		with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "unexpected or repeated"):
+			VERIFIER.verify_record(record)
+		kit["repository"] = "revetsec"
+		kit["coordinates"] = "com.revetsec:revetsec-store-conformance:1.1.1"
+		with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "coordinates must be"):
+			VERIFIER.verify_record(record)
+
+	def test_kit_cannot_reuse_core_attestations(self):
+		record = self.complete_record()
+		record["components"][-1]["provenanceAttestations"] = record["components"][0]["provenanceAttestations"]
+		with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "distinct attestations"):
+			VERIFIER.verify_record(record)
+
+	def test_kit_consumer_must_resolve_transitive_dependencies_and_signed_core(self):
+		for mutation, message in (
+			(lambda value: value["artifacts"].pop("org.opentest4j:opentest4j:1.3.0"), "artifact set differs"),
+			(lambda value: value["artifacts"]["com.revetsec:revetsec:1.1.0"].update(jarSha256="f" * 64), "core JAR differs"),
+		):
+			with self.subTest(message=message), tempfile.TemporaryDirectory() as root:
+				record = self.complete_record()
+				self.materialize_evidence(root, record)
+				self.rewrite_receipt(root, record["components"][-1]["consumerReceipt"], mutation)
+				with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, message):
+					VERIFIER.verify_evidence(record, root)
+
+	def test_external_qualification_must_bind_the_selected_soklet_release(self):
+		record = self.complete_record()
+		with tempfile.TemporaryDirectory() as root:
+			self.materialize_evidence(root, record)
+			ref = record["ownerAcceptance"]["externalQualification"]["evidence"]
+			self.rewrite_receipt(root, ref, lambda receipt: receipt["qualifiedDependencies"][0].update(
+				coordinates="com.soklet:soklet:3.9.0"))
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "qualifiedDependencies"):
+				VERIFIER.verify_evidence(record, root)
+
+	def test_new_artifact_cannot_override_the_release_signer(self):
+		record = self.complete_record()
+		record["components"][0]["originalSigning"] = deepcopy(record["signing"])
+		with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "originalSigning"):
+			VERIFIER.verify_record(record)
+
+	def test_historical_signing_format_is_limited_to_retained_1_0_0_components(self):
+		record = self.complete_record()
+		core = record["components"][0]
+		record["releasePlan"]["revetsec"]["publish"] = False
+		core["originalSigning"] = deepcopy(record["signing"])
+		del core["originalSigning"]["publicKey"]
+		core["originalSigning"]["publicKeyUrl"] = "https://revetsec.com/security/release-key.asc"
+		with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "originalSigning keys differ"):
+			VERIFIER.verify_record(record)
+
+	def test_release_record_rejects_all_superseded_schemas(self):
+		for version in (1, 2, 3, 4):
+			with self.subTest(version=version):
+				record = self.complete_record()
+				record["schema"] = f"revetsec.release-record.v{version}"
+				with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "must use"):
+					VERIFIER.verify_record(record)
+				with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "must use"):
+					VERIFIER.verify_evidence(record, ".")
 
 	def test_missing_preserved_signed_bundle_is_rejected(self):
 		record = self.complete_record()
@@ -723,19 +830,7 @@ class ReleaseRecordTests(unittest.TestCase):
 				VERIFIER.verify_evidence(record, temporary)
 			self.assertIn("predates Central publication", str(raised.exception))
 
-	def test_documentation_must_follow_all_consumers(self):
-		record = self.complete_record()
-		with tempfile.TemporaryDirectory() as temporary:
-			self.materialize_evidence(temporary, record)
-			self.rewrite_receipt(
-				temporary, record["documentation"]["receipt"],
-				lambda receipt: receipt.__setitem__("verifiedAt", "2026-11-13T22:44:00Z"),
-			)
-			with self.assertRaises(VERIFIER.ReleaseRecordError) as raised:
-				VERIFIER.verify_evidence(record, temporary)
-			self.assertIn("predates completed Central consumer", str(raised.exception))
-
-	def test_github_releases_must_follow_documentation(self):
+	def test_github_releases_must_follow_all_consumers(self):
 		record = self.complete_record()
 		with tempfile.TemporaryDirectory() as temporary:
 			self.materialize_evidence(temporary, record)
@@ -743,12 +838,12 @@ class ReleaseRecordTests(unittest.TestCase):
 			self.rewrite_receipt(
 				temporary, repository["githubReceipt"],
 				lambda receipt: receipt["release"].__setitem__(
-					"publishedAt", "2026-11-13T22:54:00Z"
+					"publishedAt", "2026-11-13T22:44:00Z"
 				),
 			)
 			with self.assertRaises(VERIFIER.ReleaseRecordError) as raised:
 				VERIFIER.verify_evidence(record, temporary)
-			self.assertIn("predates completed documentation", str(raised.exception))
+			self.assertIn("predates completed Central consumer", str(raised.exception))
 
 	def test_final_owner_release_acceptance_must_follow_publication_evidence(self):
 		record = self.complete_record()
@@ -761,7 +856,19 @@ class ReleaseRecordTests(unittest.TestCase):
 			)
 			with self.assertRaises(VERIFIER.ReleaseRecordError) as raised:
 				VERIFIER.verify_evidence(record, temporary)
-			self.assertIn("predates completed documentation or GitHub", str(raised.exception))
+			self.assertIn("predates completed Central consumer or GitHub", str(raised.exception))
+
+	def test_final_owner_approval_requires_every_prerequisite_approval(self):
+		for gate in ("finalQ5", "compatibility", "securityClaims", "externalQualification"):
+			with self.subTest(gate=gate), tempfile.TemporaryDirectory() as root:
+				record = self.complete_record()
+				self.materialize_evidence(root, record)
+				ref = record["ownerAcceptance"][gate]["evidence"]
+				self.rewrite_receipt(root, ref, lambda receipt: receipt.update(acceptedAt="2026-11-13T22:58:00Z"))
+				VERIFIER.verify_evidence(record, root)
+				self.rewrite_receipt(root, ref, lambda receipt: receipt.update(acceptedAt="2026-11-13T22:59:00Z"))
+				with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, f"predates ownerAcceptance.{gate}"):
+					VERIFIER.verify_evidence(record, root)
 
 	def test_tampered_claims_audit_is_rejected(self):
 		record = self.complete_record()
@@ -772,6 +879,26 @@ class ReleaseRecordTests(unittest.TestCase):
 			with self.assertRaises(VERIFIER.ReleaseRecordError) as raised:
 				VERIFIER.verify_evidence(record, temporary)
 			self.assertIn("claimsAudit.path SHA-256", str(raised.exception))
+
+	def test_rehashed_claims_audit_for_another_release_is_rejected(self):
+		record = self.complete_record()
+		with tempfile.TemporaryDirectory() as root:
+			self.materialize_evidence(root, record)
+			ref = record["claimsAudit"]
+			audit = Path(root) / ref["path"]
+			audit.write_text(audit.read_text().replace(record["version"], "0.0.1", 1))
+			ref["sha256"] = hashlib.sha256(audit.read_bytes()).hexdigest()
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "does not identify release"):
+				VERIFIER.verify_evidence(record, root)
+
+	def test_claims_acceptance_must_reference_the_recorded_audit(self):
+		record = self.complete_record()
+		with tempfile.TemporaryDirectory() as root:
+			self.materialize_evidence(root, record)
+			ref = record["ownerAcceptance"]["securityClaims"]["evidence"]
+			self.rewrite_receipt(root, ref, lambda receipt: receipt["evidence"].remove(record["claimsAudit"]))
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "must reference the recorded claimsAudit"):
+				VERIFIER.verify_evidence(record, root)
 
 	def test_signing_key_receipt_with_rehashed_wrong_primary_is_rejected(self):
 		record = self.complete_record()
@@ -951,7 +1078,7 @@ class ReleaseRecordTests(unittest.TestCase):
 			)
 			receipt_path = Path(temporary) / component["consumerReceipt"]["path"]
 			receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-			receipt["artifacts"]["com.revetsec:revetsec:1.0.0"]["jarSha256"] = "9" * 64
+			receipt["artifacts"][f"com.revetsec:revetsec:{record['version']}"]["jarSha256"] = "9" * 64
 			receipt_path.write_text(
 				json.dumps(receipt, indent=2, sort_keys=True) + "\n",
 				encoding="utf-8",
@@ -990,60 +1117,16 @@ class ReleaseRecordTests(unittest.TestCase):
 					VERIFIER.verify_record(record)
 				self.assertIn("external dependency", str(raised.exception))
 
-	def test_documentation_receipt_with_rehashed_wrong_javadoc_is_rejected(self):
+	def test_central_receipt_with_changed_javadoc_hash_is_rejected(self):
 		record = self.complete_record()
-		with tempfile.TemporaryDirectory() as temporary:
-			self.materialize_evidence(temporary, record)
-			receipt_path = Path(temporary) / record["documentation"]["receipt"]["path"]
-			receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-			receipt["api"]["components"][0]["javadocJar"]["sha256"] = "9" * 64
-			receipt_path.write_text(
-				json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-			)
-			record["documentation"]["receipt"]["sha256"] = hashlib.sha256(
-				receipt_path.read_bytes()
-			).hexdigest()
-			with self.assertRaises(VERIFIER.ReleaseRecordError) as raised:
-				VERIFIER.verify_evidence(record, temporary)
-			self.assertIn("Javadoc JAR differs from Central", str(raised.exception))
-
-	def test_documentation_receipt_with_adapter_on_core_host_is_rejected(self):
-		record = self.complete_record()
-		with tempfile.TemporaryDirectory() as temporary:
-			self.materialize_evidence(temporary, record)
-			receipt_path = Path(temporary) / record["documentation"]["receipt"]["path"]
-			receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-			soklet = next(
-				component for component in receipt["api"]["components"]
-				if component["coordinates"].startswith("com.revetsec:revetsec-soklet:")
-			)
-			soklet["baseUrl"] = "https://javadoc.revetsec.com"
-			receipt_path.write_text(
-				json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-			)
-			record["documentation"]["receipt"]["sha256"] = hashlib.sha256(
-				receipt_path.read_bytes()
-			).hexdigest()
-			with self.assertRaises(VERIFIER.ReleaseRecordError) as raised:
-				VERIFIER.verify_evidence(record, temporary)
-			self.assertIn("documentation API host differs", str(raised.exception))
-
-	def test_documentation_receipt_with_rehashed_wrong_website_is_rejected(self):
-		record = self.complete_record()
-		with tempfile.TemporaryDirectory() as temporary:
-			self.materialize_evidence(temporary, record)
-			receipt_path = Path(temporary) / record["documentation"]["receipt"]["path"]
-			receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-			receipt["website"]["deployed"]["manifestSha256"] = "9" * 64
-			receipt_path.write_text(
-				json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-			)
-			record["documentation"]["receipt"]["sha256"] = hashlib.sha256(
-				receipt_path.read_bytes()
-			).hexdigest()
-			with self.assertRaises(VERIFIER.ReleaseRecordError) as raised:
-				VERIFIER.verify_evidence(record, temporary)
-			self.assertIn("website verification is incomplete", str(raised.exception))
+		with tempfile.TemporaryDirectory() as root:
+			self.materialize_evidence(root, record)
+			component = record["components"][0]
+			_, artifact, version = component["coordinates"].split(":")
+			name = f"{artifact}-{version}-javadoc.jar"
+			self.rewrite_receipt(root, component["centralReceipt"], lambda receipt: receipt["files"][name].update(sha256="9" * 64))
+			with self.assertRaisesRegex(VERIFIER.ReleaseRecordError, "Central receipt payload hash differs"):
+				VERIFIER.verify_evidence(record, root)
 
 	def test_github_receipt_with_rehashed_wrong_tag_target_is_rejected(self):
 		record = self.complete_record()

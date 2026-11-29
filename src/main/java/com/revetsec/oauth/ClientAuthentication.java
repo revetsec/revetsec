@@ -205,6 +205,7 @@ public final class ClientAuthentication {
 	}
 
 	@NonNull String methodName() { return switch (this.method) { case NONE -> "none"; case BASIC -> "client_secret_basic"; case POST -> "client_secret_post"; case PRIVATE_KEY_JWT -> "private_key_jwt"; }; }
+	boolean isClientSecretPost() { return this.method == Method.POST; }
 	boolean isPublicClient() { return this.method == Method.NONE; }
 	boolean isUnencodedBasic() {
 		return this.method == Method.BASIC && this.encoding == ClientSecretBasicEncoding.UNENCODED;

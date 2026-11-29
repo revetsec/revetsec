@@ -23,7 +23,9 @@ import org.jspecify.annotations.NonNull;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -168,6 +170,29 @@ final class PendingAuthorizationStoreTests {
 				() -> store.save("browser", "", "record", START.plusSeconds(60)));
 		assertThrows(IllegalArgumentException.class, () -> store.consume("", "state"));
 		assertThrows(IllegalArgumentException.class, () -> store.consume("browser", ""));
+	}
+
+	@Test
+	void failedClockAndInterruptBeforeConsumeLeaveTheRecordAvailable() {
+		AtomicReference<InstantSource> time = new AtomicReference<>(() -> START);
+		InstantSource storeTime = () -> requireNonNull(time.get()).instant();
+		var store = InMemoryPendingAuthorizationStore.builder().clock(storeTime.withZone(ZoneOffset.UTC)).build();
+		assertEquals(PendingAuthorizationSaveResult.SAVED, store.save("browser", "state", "record", START.plusSeconds(60)));
+		time.set(() -> { throw new IllegalStateException("TEST-ONLY-clock-detail"); });
+		var failure = assertThrows(PendingAuthorizationStoreException.class, () -> store.consume("browser", "state"));
+		assertEquals(OAuthException.Reason.PENDING_AUTHORIZATION_STORE_UNAVAILABLE, failure.getReason());
+		assertNull(failure.getCause());
+		time.set(() -> { Thread.currentThread().interrupt(); return START; });
+		try {
+			assertEquals(OAuthException.Reason.PENDING_AUTHORIZATION_STORE_UNAVAILABLE,
+					assertThrows(PendingAuthorizationStoreException.class, () -> store.consume("browser", "state")).getReason());
+			assertTrue(Thread.currentThread().isInterrupted());
+		} finally {
+			Thread.interrupted();
+		}
+		time.set(() -> START);
+		assertEquals("record", store.consume("browser", "state").orElseThrow());
+		assertTrue(store.consume("browser", "state").isEmpty());
 	}
 
 	@Test

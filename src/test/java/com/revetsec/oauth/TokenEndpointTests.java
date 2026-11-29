@@ -22,6 +22,7 @@ import org.jspecify.annotations.NonNull;
 
 import com.revetsec.internal.encoding.QueryParameters;
 import com.revetsec.internal.Limits;
+import com.revetsec.testing.TestClock;
 import com.revetsec.testing.TestHttpsServer;
 import com.revetsec.testing.TestTls;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,7 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -130,6 +132,26 @@ final class TokenEndpointTests {
 			assertEquals("bad_verification_code", malformed.getErrorCode().orElseThrow());
 			assertEquals(200, malformed.getStatus());
 			assertEquals(3, server.getHitCount("/token"));
+		}
+	}
+
+	@Test
+	void requestStartAndExpiryIncludeTimeSpentAtTheTokenEndpoint() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			Instant start = Instant.parse("2026-09-28T12:00:00Z");
+			TestClock clock = TestClock.fromInstant(start);
+			server.script("/token", exchange -> {
+				clock.advance(Duration.ofSeconds(20));
+				exchange.send(json(200, "{\"access_token\":\"token-value\",\"token_type\":\"Bearer\",\"expires_in\":60}"));
+			});
+			OAuthClient client = OAuthClient.withAuthorizationServerMetadata(
+					AuthorizationServerMetadata.withIssuer(server.getBaseUri().toString()).tokenEndpoint(server.uri("/token")).build())
+					.clientId("client").clientAuthentication(ClientAuthentication.fromClientSecretBasic("secret"))
+					.httpClient(TestTls.httpClient()).clock(clock).build();
+			TokenResponse tokens = assertInstanceOf(OAuthTokenRequestResult.Succeeded.class,
+					client.requestClientCredentialsResult(TokenRequestOptions.builder().build())).getTokens();
+			assertEquals(start, tokens.getRequestStartedAt());
+			assertEquals(Duration.ofSeconds(40), Duration.between(clock.instant(), tokens.getExpiresAt().orElseThrow()));
 		}
 	}
 

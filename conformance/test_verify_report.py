@@ -2,11 +2,16 @@
 # Copyright 2026 Revetware LLC.
 # Licensed under the Apache License, Version 2.0. See ../LICENSE.
 import copy
+import contextlib
+import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
+from run import FailureSummary
 from verify_report import verify, REJECTIONS, COMPREHENSIVE, EXCLUDED, ASSERTION_CONDITIONS, DISCOVERY_ONLY
 
 class ReportTests(unittest.TestCase):
@@ -138,6 +143,42 @@ class ReportTests(unittest.TestCase):
     def test_missing_comprehensive_module_in_created_plan_fails(self):
         path = COMPREHENSIVE + "/created.json"; created = json.loads((self.root / path).read_text()); created["modules"].pop()
         self.write(path, created); self.check_reject()
+
+    def test_verify_failure_summary_identifies_first_failing_module_without_raw_values(self):
+        rows = copy.deepcopy(self.rows)
+        rows[1]["detail"] = "PRIVATE_FIXTURE_VALUE"
+        rows[2]["detail"] = "PRIVATE_FIXTURE_VALUE"
+        self.write("outcomes.json", rows)
+        progress = FailureSummary(self.root)
+        output = io.StringIO()
+        report = self.root / "summary.md"
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(report)}), contextlib.redirect_stdout(output):
+            with self.assertRaises(ValueError), progress.phase("verify"):
+                verify(self.root, on_location=progress.locate)
+            with self.assertRaises(RuntimeError), progress.phase("teardown"):
+                raise RuntimeError("PRIVATE_FIXTURE_VALUE")
+        text = output.getvalue()
+        self.assertEqual(report.read_text(), text)
+        self.assertIn("Phase=verify plan=" + rows[1]["plan"] + " module=" + rows[1]["module"] + ".", text)
+        self.assertNotIn("PRIVATE_FIXTURE_VALUE", text)
+        self.assertNotIn("teardown", text)
+
+    def test_driver_failure_summary_only_uses_registered_plan_and_module_pairs(self):
+        plan = self.rows[0]["plan"]
+        module = self.rows[0]["module"]
+        for location, expected in [
+            ({"plan": plan, "module": module}, f" plan={plan} module={module}"),
+            ({"plan": plan, "module": "PRIVATE_FIXTURE_VALUE"}, f" plan={plan}"),
+            ({"plan": "PRIVATE_FIXTURE_VALUE", "module": module}, ""),
+            ({}, ""),
+        ]:
+            with self.subTest(location=location):
+                self.write("suite/driver-location.json", location)
+                output = io.StringIO()
+                with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), contextlib.redirect_stdout(output):
+                    with self.assertRaises(RuntimeError), FailureSummary(self.root).phase("driver"):
+                        raise RuntimeError("PRIVATE_FIXTURE_VALUE")
+                self.assertEqual(f"OIDF conformance failed. Phase=driver{expected}. See the retained evidence.\n", output.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,12 +21,13 @@ Moving the Keycloak pin (`../spike/tier1-spike.sh`, `KEYCLOAK_IMAGE`) is a delib
 
 ## OAuth and OIDC integration
 
-`src/test/java/com/revetsec/oauth/KeycloakOAuthIT.java` starts Keycloak 26.8.1 at the pinned image digest, binds its published port to 127.0.0.1 only, and uses the checked-in test CA and imports this realm. Run it with `mvn -B -ntp -Pintegration -Dmaven.javadoc.skip=true verify`. Testcontainers and the provider are test-only; the artifact gains no runtime dependency. CI requires all ten named cases to execute with zero skips, failures or errors.
+`src/test/java/com/revetsec/oauth/KeycloakOAuthIT.java` starts Keycloak 26.8.1 at the pinned image digest, binds its published port to 127.0.0.1, imports this realm and uses the checked-in test CA. Run it with `mvn -B -ntp -Pintegration -Dmaven.javadoc.skip=true verify`. The PAR case signs in using a dedicated confidential client that requires pushed requests and S256 PKCE, then completes the code exchange and UserInfo call. The realm enables registration so the signup case can send `prompt=create` over PAR, submit Keycloak’s registration form, and verify the new test user’s ID token and UserInfo. CI requires the named cases to run with zero skips, failures or errors.
 
 | Client | Tested behavior |
 |---|---|
 | `revetsec-test-client` | Basic/query and POST/form-post OIDC code flows, JSON UserInfo, persisted session reference and refresh; existing OAuth refresh/revocation |
 | `revetsec-public-client` | Public OIDC form-post flow, JSON UserInfo and refresh; existing public OAuth code flow |
+| `revetsec-device-client` | Public OAuth device authorization, pending poll, user sign-in and device approval through Keycloak's browser forms, then access token issuance |
 | `revetsec-service-client` | Existing OAuth client-credentials flow |
 | `revetsec-signed-userinfo-client` | RSA ID tokens and RS256 signed UserInfo, exact issuer/subject binding and refresh |
 | `revetsec-hmac-client` | Expected rejection of the pinned provider's HS256 ID token because it is signed with the realm MAC key |
@@ -36,6 +37,21 @@ The signed-UserInfo client's fixed test-only secret is `test-only-signed-userinf
 **Pinned-provider HMAC limit:** Keycloak 26.8.1's `DefaultTokenManager.encode` selects the algorithm's `SignatureProvider.signer()`. Its MAC signer selects the realm's active signing key, rather than this client's secret. Revetsec's OIDC HMAC mode verifies with the exact request-authentication `client_secret` and rejects this token with `ID_TOKEN_SIGNATURE_INVALID`, without releasing identity or endpoint credentials. Use asymmetric ID tokens with this provider. This negative integration case supplements the positive client-secret HMAC cases in `OidcHmacTests`; it does not establish HMAC compatibility with Keycloak.
 
 The headless test browser submits the real login form, handles secure session cookies over TLS and stops at the fixed registered callback. Query responses are parsed from Keycloak's redirect. Form-post responses are taken from Keycloak's actual HTML form, encoded into a UTF-8 POST body and passed to the core form-body parser; the harness checks the exact action and POST mode and never contacts the callback URL. The HTML parser is test-only and deliberately tied to the pinned theme. Separate negatives prove that a changed callback route sends no token POST, a changed authorization nonce rejects the provider-signed token, and configured signed UserInfo cannot downgrade to the provider's JSON response.
+
+## Provider-initiated OIDC logout
+
+From the core checkout, build the candidate JAR with `mvn package` and pass its path to
+`bash interop/keycloak/run_backchannel_logout.sh target/revetsec-1.1.0-SNAPSHOT.jar`.
+The runner uses the pinned Keycloak 26.8.1 and Amazon Corretto runtime image digests in the script.
+Pull both images once before running it locally.
+
+The probe signs in the realm user over TLS, exchanges the authorization code and stores the
+verified issuer, subject and provider session ID for one application session. The runner then
+signs the user out through Keycloak's administration API. Keycloak posts its signed logout token
+to the registered back-channel endpoint. The probe requires successful verification against the
+same client registration, removal of the matching session and a successful HTTP acknowledgement.
+The final output is `KEYCLOAK_BACKCHANNEL_LOGOUT_PASSED`. Keycloak and the receiver share one
+private loopback namespace. The runner publishes no ports and removes both containers on exit.
 
 ## SAML service provider integration
 

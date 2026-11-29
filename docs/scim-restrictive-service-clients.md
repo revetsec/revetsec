@@ -63,7 +63,8 @@ profile, not a Unicode preparation default. Filters permit EQ/NE and presence on
 selected fields, with AND/OR/NOT, at most eight comparisons, 32 nodes and depth eight.
 User fields are id, externalId, userName, displayName and active; Groups use id,
 externalId and displayName. Sorting and index pagination are bounded; a requested
-page above 20 is capped to 20. Password/privilege fields are not query capabilities.
+page above 20 is capped to 20. Sorting places a missing attribute last in ascending
+order and first in descending order. Equal values use the resource ID as a tie-breaker. Password/privilege fields are not query capabilities.
 
 Mutations of an existing resource require its exact weak ETag; a missing, malformed
 or stale precondition receives 412. Each tenant holds at most 64 combined resources,

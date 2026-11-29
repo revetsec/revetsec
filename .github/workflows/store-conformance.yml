@@ -1,0 +1,51 @@
+name: Store conformance
+
+on:
+  push:
+    branches: [main, develop, 'feature/**', 'release/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  store-conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
+        env:
+          POSTGRES_DB: storekit_test
+          POSTGRES_USER: storekit_user
+          POSTGRES_PASSWORD: disposable
+        ports: ['5432']
+        options: --health-cmd "pg_isready -U storekit_user -d storekit_test" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: corretto
+          java-version: '17'
+          cache: maven
+      - name: Install core and the test kit
+        run: |
+          mvn -B -ntp -Dmaven.javadoc.skip=true -Dmaven.test.skip=true install
+          mvn -B -ntp -f store-conformance/pom.xml install
+      - name: Run all four store suites in a named Java module
+        run: sh store-conformance/consumer/test-module-path.sh
+      - name: Run the packaged consumer suites
+        env:
+          REVETSEC_STORE_TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/storekit_test
+          REVETSEC_STORE_TEST_DB_USER: storekit_user
+          REVETSEC_STORE_TEST_DB_PASSWORD: disposable
+        run: mvn -B -ntp -f store-conformance/consumer/pom.xml -Ppostgresql test
+      - name: Exercise transactional PostgreSQL back-channel logout
+        env:
+          REVETSEC_STORE_TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/storekit_test
+          REVETSEC_STORE_TEST_DB_USER: storekit_user
+          REVETSEC_STORE_TEST_DB_PASSWORD: disposable
+        run: mvn -B -ntp -f examples/postgresql-backchannel-logout/pom.xml verify

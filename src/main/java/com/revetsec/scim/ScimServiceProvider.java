@@ -958,15 +958,15 @@ public final class ScimServiceProvider {
     }
 
     /** Prepares bounded discovery with projection; discovery filters reject.
-     * @param resourceTypeName registered case-exact type name
+     * @param resourceTypeId registered case-exact discovery ID, or the name for a type without an ID
      * @param rawQuery the original undecoded query without a leading question mark, or empty when absent
      * @return discovery or a fixed error
      * @since 1.0.0
      */
     public @NonNull ScimResponseResult resourceTypeResponseResult(
-            @NonNull String resourceTypeName, @NonNull String rawQuery) {
-        requireNonNull(resourceTypeName);
-        return discovery("type", resourceTypeName, requireNonNull(rawQuery));
+            @NonNull String resourceTypeId, @NonNull String rawQuery) {
+        requireNonNull(resourceTypeId);
+        return discovery("type", resourceTypeId, requireNonNull(rawQuery));
     }
 
     /** Prepares bounded discovery with projection; discovery filters reject.
@@ -1015,7 +1015,7 @@ public final class ScimServiceProvider {
                         long cap =
                                 kind.equals("schema")
                                         ? Limits.SCIM_SCHEMA_ID_LENGTH.getCap()
-                                        : Limits.SCIM_ATTRIBUTE_NAME_LENGTH.getCap();
+                                        : Limits.SCIM_IDENTIFIER_LENGTH.getCap();
                         if (selector.length() > cap)
                             return responseError(ScimError.requestTooLargeInstance());
                         if (!work.spend(selector.length()))
@@ -1028,7 +1028,7 @@ public final class ScimServiceProvider {
                         candidates.add(ScimDiscovery.configuration(serviceProviderConfig));
                     } else if (kind.equals("type") || kind.equals("types")) {
                         for (ScimResourceType type : resourceTypes)
-                            if (selector == null || type.getName().equals(selector)) {
+                            if (selector == null || type.discoveryId().equals(selector)) {
                                 if (!typeWork(type, work))
                                     return responseError(ScimError.responseTooLargeInstance());
                                 candidates.add(ScimDiscovery.resourceType(type));
@@ -1418,7 +1418,7 @@ public final class ScimServiceProvider {
                             "SCIM application endpoint collides with discovery.");
             if (!names.add(type.getName())
                     || !endpoints.add(type.getEndpoint())
-                    || (type.getId().isPresent() && !ids.add(type.getId().get())))
+                    || !ids.add(type.discoveryId()))
                 throw new IllegalArgumentException("Duplicate SCIM resource registration.");
             for (ScimSchema schema : ScimSchemas.allSchemas(type)) {
                 for (ScimSchema builtin : reserved)

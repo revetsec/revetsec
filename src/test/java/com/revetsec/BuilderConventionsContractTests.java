@@ -31,14 +31,29 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /** Source-attributed builder/value conventions, including calibrated negative fixtures. */
 final class BuilderConventionsContractTests {
 	@Test
 	void exportedBuildersAndValueAccessorsFollowApprovedConventions() throws IOException {
 		assertEquals(List.of(), findViolations(ContractSupport.repositoryRoot().resolve("src/main/java")));
+	}
+
+	@Test
+	void publishedStoreConformanceKitFollowsTheSameBoxingRules() throws IOException {
+		String kitPackage = "com.revetsec.conformance.store";
+		Path sources = ContractSupport.repositoryRoot().resolve("src/test/java").resolve(kitPackage.replace('.', '/'));
+		String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+		List<String> violations = ContractSupport.analyze(sources, classpath, analysis -> {
+			var types = ContractSupport.exportedTypes(analysis, Set.of(kitPackage));
+			assertFalse(types.isEmpty(), "No exported store-conformance types were audited");
+			return findViolations(analysis, types);
+		});
+		assertEquals(List.of(), violations);
 	}
 
 	@Test
@@ -60,12 +75,13 @@ final class BuilderConventionsContractTests {
 	}
 
 	static @NonNull List<@NonNull String> findViolations(@NonNull Path sourceRoot) throws IOException {
-		return ContractSupport.analyze(sourceRoot, BuilderConventionsContractTests::findViolations);
+		return ContractSupport.analyze(sourceRoot, analysis -> findViolations(analysis, ContractSupport.exportedTypes(analysis)));
 	}
 
-	private static @NonNull List<@NonNull String> findViolations(@NonNull SourceAnalysis analysis) {
+	private static @NonNull List<@NonNull String> findViolations(@NonNull SourceAnalysis analysis,
+			@NonNull List<@NonNull TypeElement> exportedTypes) {
 		List<String> violations = new ArrayList<>();
-		for (TypeElement type : ContractSupport.exportedTypes(analysis)) {
+		for (TypeElement type : exportedTypes) {
 			String name = analysis.getElements().getBinaryName(type).toString();
 			boolean builder = type.getSimpleName().toString().endsWith("Builder");
 			if (builder && type.getAnnotationMirrors().stream().noneMatch(annotation ->

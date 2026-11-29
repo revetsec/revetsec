@@ -16,7 +16,9 @@
 
 package com.revetsec.oauth;
 
+import com.revetsec.OutboundUriPolicy;
 import com.revetsec.internal.Limits;
+import com.revetsec.internal.http.UriChecks;
 import com.revetsec.internal.encoding.EncodingException;
 import com.revetsec.internal.encoding.StrictUtf8;
 import com.revetsec.internal.json.JsonCodec;
@@ -52,7 +54,10 @@ import static java.util.Objects.requireNonNull;
 @Immutable
 public final class AuthorizationServerMetadata {
 	private final @NonNull String issuer;
-	private final @NonNull URI authorizationEndpoint;
+	private final @Nullable URI authorizationEndpoint;
+	private final @Nullable URI deviceAuthorizationEndpoint;
+	private final @Nullable URI pushedAuthorizationRequestEndpoint;
+	private final boolean pushedAuthorizationRequestsRequired;
 	private final @NonNull URI tokenEndpoint;
 	private final @Nullable URI jwksUri;
 	private final @Nullable URI introspectionEndpoint;
@@ -69,7 +74,12 @@ public final class AuthorizationServerMetadata {
 
 	private AuthorizationServerMetadata(@NonNull Builder builder, boolean remotelyDiscovered) {
 		this.issuer = builder.issuer;
-		this.authorizationEndpoint = requireNonNull(builder.authorizationEndpoint);
+		this.authorizationEndpoint = builder.authorizationEndpoint;
+		this.deviceAuthorizationEndpoint = builder.deviceAuthorizationEndpoint;
+		if (builder.pushedAuthorizationRequestsRequired && builder.pushedAuthorizationRequestEndpoint == null)
+			throw new IllegalArgumentException("Required pushed authorization requests need a PAR endpoint.");
+		this.pushedAuthorizationRequestEndpoint = builder.pushedAuthorizationRequestEndpoint;
+		this.pushedAuthorizationRequestsRequired = builder.pushedAuthorizationRequestsRequired;
 		this.tokenEndpoint = requireNonNull(builder.tokenEndpoint);
 		this.jwksUri = builder.jwksUri;
 		this.introspectionEndpoint = builder.introspectionEndpoint;
@@ -84,6 +94,20 @@ public final class AuthorizationServerMetadata {
 		this.authorizationResponseIssuerSupported = builder.authorizationResponseIssuerSupported;
 		this.remotelyDiscovered = remotelyDiscovered;
 	}
+
+	/**
+	 * Returns the RFC 9126 endpoint that accepts pushed authorization requests.
+	 * @return the advertised endpoint, if present
+	 * @since 1.1.0
+	 */
+	public @NonNull Optional<@NonNull URI> getPushedAuthorizationRequestEndpoint() { return Optional.ofNullable(this.pushedAuthorizationRequestEndpoint); }
+
+	/**
+	 * Returns whether this server requires pushed authorization requests.
+	 * @return true when the server requires PAR for browser authorization
+	 * @since 1.1.0
+	 */
+	public @NonNull Boolean isPushedAuthorizationRequestsRequired() { return this.pushedAuthorizationRequestsRequired; }
 
 	/**
 	 * Starts a manual metadata builder for an AS without discovery.
@@ -140,8 +164,18 @@ public final class AuthorizationServerMetadata {
 			if (!expectedIssuer.equals(actualIssuer))
 				throw OAuthValidationException.fromReason(OAuthException.Reason.ISSUER_MISMATCH);
 			Builder builder = withIssuer(expectedIssuer)
-					.authorizationEndpoint(URI.create(requiredString(members, "authorization_endpoint")))
 					.tokenEndpoint(URI.create(requiredString(members, "token_endpoint")));
+			if (members.containsKey("authorization_endpoint"))
+				builder = builder.authorizationEndpoint(URI.create(requiredString(members, "authorization_endpoint")));
+			if (members.containsKey("pushed_authorization_request_endpoint"))
+				builder = builder.pushedAuthorizationRequestEndpoint(URI.create(requiredString(members, "pushed_authorization_request_endpoint")));
+			if (members.containsKey("require_pushed_authorization_requests")) {
+				if (!(members.get("require_pushed_authorization_requests") instanceof JsonBoolean flag))
+					throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
+				builder = builder.requirePushedAuthorizationRequests(flag.getValue());
+			}
+			if (members.containsKey("device_authorization_endpoint"))
+				builder = builder.deviceAuthorizationEndpoint(URI.create(requiredString(members, "device_authorization_endpoint")));
 			if (members.containsKey("jwks_uri")) builder = builder.jwksUri(URI.create(requiredString(members, "jwks_uri")));
 			if (members.containsKey("introspection_endpoint")) builder = builder.introspectionEndpoint(URI.create(requiredString(members, "introspection_endpoint")));
 			if (members.containsKey("revocation_endpoint"))
@@ -161,7 +195,7 @@ public final class AuthorizationServerMetadata {
 					throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 				builder = builder.authorizationResponseIssuerSupported(booleanValue.getValue());
 			}
-			return builder.buildDiscovered();
+			return new AuthorizationServerMetadata(builder, true);
 		} catch (EncodingException | JsonParseException | IllegalArgumentException exception) {
 			throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 		}
@@ -198,9 +232,29 @@ public final class AuthorizationServerMetadata {
 	 * Returns the authorization endpoint.
 	 *
 	 * @return endpoint
+	 * @throws IllegalStateException if the server has no browser authorization endpoint
 	 * @since 1.0.0
 	 */
-	public @NonNull URI getAuthorizationEndpoint() { return this.authorizationEndpoint; }
+	public @NonNull URI getAuthorizationEndpoint() {
+		if (this.authorizationEndpoint == null) throw new IllegalStateException("No browser authorization endpoint was configured.");
+		return this.authorizationEndpoint;
+	}
+
+	/** Returns the browser endpoint when the server supports browser authorization.
+	 * @return browser authorization endpoint, if present
+	 * @since 1.1.0
+	 */
+	public @NonNull Optional<@NonNull URI> getBrowserAuthorizationEndpoint() {
+		return Optional.ofNullable(this.authorizationEndpoint);
+	}
+
+	/** Returns the RFC 8628 device authorization endpoint.
+	 * @return device authorization endpoint, if present
+	 * @since 1.1.0
+	 */
+	public @NonNull Optional<@NonNull URI> getDeviceAuthorizationEndpoint() {
+		return Optional.ofNullable(this.deviceAuthorizationEndpoint);
+	}
 
 	/**
 	 * Returns the token endpoint.
@@ -308,6 +362,9 @@ public final class AuthorizationServerMetadata {
 	public static final class Builder {
 		private final @NonNull String issuer;
 		private @Nullable URI authorizationEndpoint;
+		private @Nullable URI deviceAuthorizationEndpoint;
+		private @Nullable URI pushedAuthorizationRequestEndpoint;
+		private boolean pushedAuthorizationRequestsRequired;
 		private @Nullable URI tokenEndpoint;
 		private @Nullable URI jwksUri;
 		private @Nullable URI introspectionEndpoint;
@@ -372,6 +429,30 @@ public final class AuthorizationServerMetadata {
 		}
 
 		/**
+		 * Sets the RFC 9126 endpoint that accepts pushed authorization requests.
+		 * @param value endpoint URI, or null to omit
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder pushedAuthorizationRequestEndpoint(@Nullable URI value) {
+			if (value != null && !UriChecks.isPermitted(value, OutboundUriPolicy.defaultInstance(), true))
+				throw new IllegalArgumentException("Invalid pushed authorization request endpoint.");
+			this.pushedAuthorizationRequestEndpoint = value;
+			return this;
+		}
+
+		/**
+		 * Sets the server's RFC 9126 requirement for pushed authorization requests.
+		 * @param value true if required, or null to restore the false default
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder requirePushedAuthorizationRequests(@Nullable Boolean value) {
+			this.pushedAuthorizationRequestsRequired = Boolean.TRUE.equals(value);
+			return this;
+		}
+
+		/**
 		 * Sets the authorization endpoint.
 		 *
 		 * @param value endpoint, or null to restore the unset default
@@ -407,6 +488,19 @@ public final class AuthorizationServerMetadata {
          * @since 1.0.0
          */
         public @NonNull Builder introspectionEndpoint(@Nullable URI value) { this.introspectionEndpoint = value; return this; }
+		/** Sets the RFC 8628 device authorization endpoint. A device-only server may omit the browser endpoint.
+		 * @param value endpoint, or null to omit it
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder deviceAuthorizationEndpoint(@Nullable URI value) {
+			if (value != null && (value.toString().length() > DeviceAuthorization.MAXIMUM_URI_LENGTH
+					|| !UriChecks.isPermitted(value, OutboundUriPolicy.defaultInstance(), true)))
+				throw new IllegalArgumentException("Invalid device authorization endpoint.");
+			this.deviceAuthorizationEndpoint = value;
+			return this;
+		}
+
 		/**
 		 * Sets an optional revocation endpoint.
 		 *
@@ -462,21 +556,16 @@ public final class AuthorizationServerMetadata {
 		}
 
 		/**
-		 * Builds manually configured metadata.
+		 * Builds manually configured metadata. The token endpoint is required. Browser and device
+		 * authorization endpoints are needed only for their respective grants.
 		 *
 		 * @return metadata
 		 * @since 1.0.0
 		 */
 		public @NonNull AuthorizationServerMetadata build() {
-			if (this.authorizationEndpoint == null || this.tokenEndpoint == null)
-				throw new IllegalStateException("Authorization and token endpoints are required.");
+			if (this.tokenEndpoint == null)
+				throw new IllegalStateException("A token endpoint is required.");
 			return new AuthorizationServerMetadata(this, false);
-		}
-
-		private @NonNull AuthorizationServerMetadata buildDiscovered() {
-			if (this.authorizationEndpoint == null || this.tokenEndpoint == null)
-				throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
-			return new AuthorizationServerMetadata(this, true);
 		}
 	}
 }

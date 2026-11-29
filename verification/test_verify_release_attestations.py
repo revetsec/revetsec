@@ -16,6 +16,7 @@
 
 """Policy tests for verify-release-attestations.py."""
 
+from copy import deepcopy
 import hashlib
 import importlib.util
 import json
@@ -67,7 +68,7 @@ class ReleaseAttestationTests(unittest.TestCase):
 			self.bundle, EXPECTED, skip_signature_verification=True
 		)
 		self.hosted_document = {
-			"schema": "revetsec.release-evidence-join.v1",
+			"schema": "revetsec.release-evidence-join.v2",
 			"verifiedAt": "2026-11-13T22:00:00Z",
 			"coordinates": "com.revetsec:revetsec:1.0.0",
 			"evidence": "/download/release-evidence.zip",
@@ -92,6 +93,17 @@ class ReleaseAttestationTests(unittest.TestCase):
 			"signingFingerprint": None,
 			"exactBundleContent": True,
 		}
+		self.bundles = {"provenance": b'{"bundle":"provenance"}', "sbom": b'{"bundle":"sbom"}'}
+		for name, data in self.bundles.items():
+			self.hosted_document["attestations"][name]["bundleSha256"] = hashlib.sha256(data).hexdigest()
+		self.workflow_manifest = {
+			"schema": "revetsec.release-attestations.v2", "repository": "revetsec/revetsec",
+			**{key: deepcopy(self.hosted_document[key]) for key in ("run", "source", "attestations")},
+		}
+		self.run_invocation = self.hosted_document["run"]["url"] + "/attempts/1"
+		self.sbom_run_invocation = self.run_invocation
+		self.conclusion = "success"
+		self.jobs = [{"name": "Build and attest revetsec", "status": "completed", "conclusion": "success"}]
 		self.write_hosted()
 		self.commands = []
 		self.empty_timestamps = False
@@ -117,8 +129,30 @@ class ReleaseAttestationTests(unittest.TestCase):
 		self.assertEqual(timeout, 9)
 		if arguments[1:] == ["--version"]:
 			return "gh version 2.102.0 (test)\n"
+		if arguments[1] == "api":
+			if "repos/revetsec/revetsec/actions/runs/123" in arguments:
+				return self.conclusion
+			self.assertIn("repos/revetsec/revetsec/actions/runs/123/attempts/1/jobs", arguments)
+			self.assertEqual(arguments[-2:], ["--paginate", "--slurp"])
+			return json.dumps([{"jobs": [job]} for job in self.jobs])
+		if arguments[1:3] == ["run", "download"]:
+			self.assertEqual(arguments[3:8], ["123", "--repo", "github.com/revetsec/revetsec", "--name",
+			                                  "release-evidence-revetsec-1.0.0-123-1"])
+			directory = Path(arguments[arguments.index("--dir") + 1])
+			directory.mkdir()
+			for name, data in self.payloads.items():
+				(directory / name).write_bytes(data)
+			(directory / "SHA256SUMS").write_text("")
+			(directory / "ATTESTATIONS.json").write_text(json.dumps(self.workflow_manifest))
+			for name, data in self.bundles.items():
+				(directory / f"{name}.sigstore.json").write_bytes(data)
+			return ""
 		path = Path(arguments[3])
 		predicate_type = arguments[arguments.index("--predicate-type") + 1]
+		bundle_name = "sbom" if predicate_type == VERIFIER.CYCLONEDX_PREDICATE else "provenance"
+		bundle = Path(arguments[arguments.index("--bundle") + 1])
+		self.assertEqual(bundle.name, f"{bundle_name}.sigstore.json")
+		self.assertEqual(bundle.read_bytes(), self.bundles[bundle_name])
 		statement = {
 			"predicateType": predicate_type,
 			"subject": [{
@@ -137,7 +171,7 @@ class ReleaseAttestationTests(unittest.TestCase):
 			"attestation": {"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json"},
 			"verificationResult": {
 				"statement": statement,
-				"signature": {"certificate": {}},
+				"signature": {"certificate": {"runInvocationURI": self.sbom_run_invocation if bundle_name == "sbom" else self.run_invocation}},
 				"verifiedTimestamps": [] if self.empty_timestamps else [{"type": "tlog"}],
 			},
 		}])
@@ -162,17 +196,72 @@ class ReleaseAttestationTests(unittest.TestCase):
 		self.assertTrue(result["sbom"]["predicateMatchesSbom"])
 		self.assertFalse(result["approvedBundle"]["signaturesVerified"])
 		self.assertIsNone(result["approvedBundle"]["signingFingerprint"])
-		self.assertEqual(len(self.commands), 7)
-		for command in self.commands[1:]:
+		self.assertEqual(len(self.commands), 10)
+		for command in self.commands[4:]:
 			self.assertIn("--deny-self-hosted-runners", command)
 			self.assertIn("revetsec/revetsec/.github/workflows/release-evidence.yml", command)
 			self.assertIn(COMMIT, command)
+
+	def test_receipt_cannot_name_another_attestation_with_the_same_payloads(self):
+		for name in ("provenance", "sbom"):
+			with self.subTest(name=name):
+				entry = self.hosted_document["attestations"][name]
+				entry.update(id=99, url="https://github.com/revetsec/revetsec/attestations/99")
+				self.write_hosted()
+				with self.assertRaisesRegex(VERIFIER.AttestationPolicyError, "downloaded workflow attestations"):
+					self.verify()
+				entry.update(self.workflow_manifest["attestations"][name])
+
+	def test_boolean_receipt_id_is_rejected_before_contacting_github(self):
+		self.hosted_document["attestations"]["provenance"]["id"] = True
+		self.write_hosted()
+		with self.assertRaisesRegex(VERIFIER.AttestationPolicyError, "ID is invalid"):
+			self.verify()
+		self.assertFalse(self.commands)
+
+	def test_sbom_signed_by_a_different_attempt_is_rejected(self):
+		self.sbom_run_invocation = self.run_invocation[:-1] + "2"
+		with self.assertRaisesRegex(VERIFIER.AttestationPolicyError, "different run or attempt"):
+			self.verify()
+
+	def test_failed_workflow_is_rejected_before_downloading_artifacts(self):
+		self.conclusion = "failure"
+		with self.assertRaisesRegex(VERIFIER.AttestationPolicyError, "workflow run did not succeed"):
+			self.verify()
+		self.assertEqual(len(self.commands), 2)
+
+	def test_core_job_from_a_partially_successful_attempt_survives_a_kit_retry(self):
+		self.jobs.append({"name": "Build and attest revetsec-store-conformance", "status": "completed", "conclusion": "failure"})
+		result = self.verify()
+		self.assertEqual(result["runInvocationURI"], self.run_invocation)
+
+	def test_missing_ambiguous_or_unsuccessful_producing_job_is_rejected(self):
+		core_job = self.jobs[0]
+		kit_job = {**core_job, "name": "Build and attest revetsec-store-conformance"}
+		for jobs in ([kit_job], [core_job, core_job], [{**core_job, "conclusion": "cancelled"}, kit_job],
+		             [{**core_job, "status": "in_progress", "conclusion": None}, kit_job]):
+			with self.subTest(jobs=jobs):
+				self.jobs = jobs
+				self.commands.clear()
+				with self.assertRaisesRegex(VERIFIER.AttestationPolicyError, "producing job"):
+					self.verify()
+				self.assertEqual(len(self.commands), 3)
+
+	def test_adapter_uses_its_single_release_job(self):
+		def runner(arguments, timeout):
+			self.assertEqual(timeout, 9)
+			if arguments[4].endswith("/attempts/2/jobs"):
+				return json.dumps([{"jobs": [{"name": "Build and attest release payloads", "status": "completed", "conclusion": "success"}]}])
+			self.assertEqual(arguments[4], "repos/revetsec/revetsec-soklet/actions/runs/124")
+			return "success"
+		VERIFIER.require_successful_job("/test/gh", "revetsec/revetsec-soklet", {"id": 124, "attempt": 2},
+		                                "revetsec-soklet", runner, 9)
 
 	def test_verified_timestamp_is_required(self):
 		self.empty_timestamps = True
 		with self.assertRaises(VERIFIER.AttestationPolicyError) as raised:
 			self.verify()
-		self.assertIn("no timestamped", str(raised.exception))
+		self.assertIn("no verified timestamp", str(raised.exception))
 
 	def test_vulnerable_github_cli_is_rejected(self):
 		def old_runner(arguments, timeout):

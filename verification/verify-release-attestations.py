@@ -29,13 +29,17 @@ import sys
 import tempfile
 import zipfile
 
+from release_artifacts import source_repository
+from release_receipts import publish_receipt
 
-BUNDLE_VERIFIER_PATH = Path(__file__).resolve().parent / "verify-central-bundle.py"
-SPEC = importlib.util.spec_from_file_location("verify_central_bundle", BUNDLE_VERIFIER_PATH)
-BUNDLE_VERIFIER = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(BUNDLE_VERIFIER)
 
-SCHEMA = "revetsec.release-attestation-verification.v1"
+EVIDENCE_VERIFIER_PATH = Path(__file__).resolve().parent / "verify-release-evidence.py"
+SPEC = importlib.util.spec_from_file_location("verify_release_evidence", EVIDENCE_VERIFIER_PATH)
+EVIDENCE_VERIFIER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(EVIDENCE_VERIFIER)
+BUNDLE_VERIFIER = EVIDENCE_VERIFIER.BUNDLE_VERIFIER
+
+SCHEMA = "revetsec.release-attestation-verification.v2"
 PROVENANCE_PREDICATE = "https://slsa.dev/provenance/v1"
 CYCLONEDX_PREDICATE = "https://cyclonedx.org/bom"
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -86,7 +90,7 @@ def read_hosted_receipt(path, expected, commit):
 	}:
 		raise AttestationPolicyError("hosted-evidence receipt has an unexpected shape")
 	coordinates = ":".join(expected)
-	if receipt["schema"] != "revetsec.release-evidence-join.v1" or receipt["coordinates"] != coordinates:
+	if receipt["schema"] != "revetsec.release-evidence-join.v2" or receipt["coordinates"] != coordinates:
 		raise AttestationPolicyError("hosted-evidence receipt identity differs")
 	if receipt["signaturesVerified"] is not True or receipt["exactBundleContent"] is not True:
 		raise AttestationPolicyError("hosted evidence is not joined to exact signed content")
@@ -94,18 +98,18 @@ def read_hosted_receipt(path, expected, commit):
 	expected_source = {"ref": f"refs/tags/v{version}", "sha": commit}
 	if receipt["source"] != expected_source:
 		raise AttestationPolicyError("hosted-evidence source differs from the release tag and commit")
-	attestations = receipt["attestations"]
-	if not isinstance(attestations, dict) or set(attestations) != {"provenance", "sbom"}:
-		raise AttestationPolicyError("hosted evidence lacks exact provenance and SBOM identities")
-	expected_repository = f"revetsec/{artifact_id}"
-	for name, entry in attestations.items():
-		if not isinstance(entry, dict) or set(entry) != {"id", "url"}:
-			raise AttestationPolicyError(f"hosted {name} attestation has an unexpected shape")
-		identifier = entry["id"]
-		if isinstance(identifier, bool) or not isinstance(identifier, int) or identifier < 1:
-			raise AttestationPolicyError(f"hosted {name} attestation ID is invalid")
-		if entry["url"] != f"https://github.com/{expected_repository}/attestations/{identifier}":
-			raise AttestationPolicyError(f"hosted {name} attestation URL differs")
+	run = receipt["run"]
+	if not isinstance(run, dict) or set(run) != {"id", "attempt", "url"}:
+		raise AttestationPolicyError("hosted evidence run has an unexpected shape")
+	if any(type(run[key]) is not int or run[key] < 1 for key in ("id", "attempt")):
+		raise AttestationPolicyError("hosted evidence run ID or attempt is invalid")
+	repository = f"revetsec/{source_repository(artifact_id)}"
+	if run["url"] != f"https://github.com/{repository}/actions/runs/{run['id']}":
+		raise AttestationPolicyError("hosted evidence run URL differs from its identity")
+	try:
+		EVIDENCE_VERIFIER.validate_attestation_identities(receipt["attestations"], repository)
+	except EVIDENCE_VERIFIER.EvidencePolicyError as exception:
+		raise AttestationPolicyError(str(exception)) from exception
 	return receipt, data
 
 
@@ -147,48 +151,78 @@ def invoke(command_runner, arguments, timeout_seconds):
 	return result.stdout
 
 
-def parse_gh_results(output, predicate_type, artifact_name, artifact_sha256):
+def require_successful_job(gh, repository, run, artifact_id, command_runner, timeout):
+	endpoint = f"repos/{repository}/actions/runs/{run['id']}"
+	conclusion = invoke(command_runner, [str(gh), "api", "--hostname", "github.com", endpoint,
+	                                     "--jq", ".conclusion"], timeout)
+	if conclusion.strip() != "success":
+		raise AttestationPolicyError("release evidence workflow run did not succeed")
+	# A successful sibling in an earlier matrix attempt is retained by "Re-run failed jobs".
+	job_name = f"Build and attest {artifact_id}" if repository == "revetsec/revetsec" else "Build and attest release payloads"
+	jobs = invoke(command_runner, [str(gh), "api", "--hostname", "github.com",
+	                               f"{endpoint}/attempts/{run['attempt']}/jobs", "--paginate", "--slurp"], timeout)
+	try:
+		pages = json.loads(jobs)
+	except json.JSONDecodeError as invalid:
+		raise AttestationPolicyError("GitHub CLI returned invalid job records") from invalid
+	if not isinstance(pages, list) or not all(
+		isinstance(page, dict) and isinstance(page.get("jobs"), list) and all(isinstance(job, dict) for job in page["jobs"])
+		for page in pages
+	):
+		raise AttestationPolicyError("GitHub CLI returned invalid job records")
+	matches = [job for page in pages for job in page["jobs"] if job.get("name") == job_name]
+	if len(matches) != 1 or matches[0].get("status") != "completed" or matches[0].get("conclusion") != "success":
+		raise AttestationPolicyError("artifact-producing job did not succeed uniquely in the recorded attempt")
+
+
+def download_attestation_bundles(gh, repository, hosted, expected, commit, directory, command_runner, timeout):
+	_, artifact_id, version = expected
+	run = hosted["run"]
+	require_successful_job(gh, repository, run, artifact_id, command_runner, timeout)
+	artifact = f"release-evidence-{artifact_id}-{version}-{run['id']}-{run['attempt']}"
+	download = directory / "hosted"
+	invoke(command_runner, [str(gh), "run", "download", str(run["id"]), "--repo", f"github.com/{repository}",
+	                        "--name", artifact, "--dir", str(download)], timeout)
+	files = EVIDENCE_VERIFIER.read_evidence(download, artifact_id, version)
+	manifest = EVIDENCE_VERIFIER.verify_attestation_manifest(files, expected, commit)
+	for field in ("run", "source", "attestations"):
+		if manifest[field] != hosted[field]:
+			raise AttestationPolicyError(f"downloaded workflow {field} differs from the hosted receipt")
+	return download
+
+
+def parse_verified_attestation(output, predicate_type, artifact_name, artifact_sha256, run_invocation):
 	try:
 		results = json.loads(output)
 	except json.JSONDecodeError as exception:
 		raise AttestationPolicyError("GitHub CLI returned invalid verification JSON") from exception
-	if not isinstance(results, list) or not results:
-		raise AttestationPolicyError("GitHub CLI returned no verified attestations")
-	matches = []
-	allowed_subject_names = {artifact_name, f"release-evidence/{artifact_name}"}
-	for result in results:
-		if not isinstance(result, dict):
-			continue
-		verification = result.get("verificationResult")
-		if not isinstance(verification, dict):
-			continue
-		statement = verification.get("statement")
-		if not isinstance(statement, dict) or statement.get("predicateType") != predicate_type:
-			continue
-		subjects = statement.get("subject")
-		if not isinstance(subjects, list):
-			continue
-		matched_subject = any(
-			isinstance(subject, dict)
-			and subject.get("name") in allowed_subject_names
-			and isinstance(subject.get("digest"), dict)
-			and subject["digest"].get("sha256") == artifact_sha256
-			for subject in subjects
-		)
-		if not matched_subject:
-			continue
-		timestamps = verification.get("verifiedTimestamps")
-		if not isinstance(timestamps, list) or not timestamps:
-			continue
-		matches.append((statement, len(timestamps)))
-	if not matches:
-		raise AttestationPolicyError(
-			f"no timestamped {predicate_type} attestation matches {artifact_name}"
-		)
-	return matches
+	if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict):
+		raise AttestationPolicyError("GitHub CLI must return exactly one verified attestation for the named bundle")
+	verification = results[0].get("verificationResult")
+	if not isinstance(verification, dict):
+		raise AttestationPolicyError("GitHub CLI returned no verification result")
+	signature = verification.get("signature")
+	certificate = signature.get("certificate") if isinstance(signature, dict) else None
+	if not isinstance(certificate, dict) or certificate.get("runInvocationURI") != run_invocation:
+		raise AttestationPolicyError("attestation signing certificate identifies a different run or attempt")
+	statement = verification.get("statement")
+	if not isinstance(statement, dict) or statement.get("predicateType") != predicate_type:
+		raise AttestationPolicyError(f"named attestation has the wrong predicate type for {artifact_name}")
+	allowed_names = (artifact_name, f"release-evidence/{artifact_name}")
+	subjects = statement.get("subject")
+	if not isinstance(subjects, list) or not any(
+		isinstance(subject, dict) and subject.get("name") in allowed_names
+		and isinstance(subject.get("digest"), dict) and subject["digest"].get("sha256") == artifact_sha256
+		for subject in subjects
+	):
+		raise AttestationPolicyError(f"named attestation has no matching subject for {artifact_name}")
+	timestamps = verification.get("verifiedTimestamps")
+	if not isinstance(timestamps, list) or not timestamps:
+		raise AttestationPolicyError(f"named attestation has no verified timestamp for {artifact_name}")
+	return statement, len(timestamps)
 
 
-def gh_verify_arguments(gh, artifact, repository, signer_workflow, source_ref, commit, predicate):
+def gh_verify_arguments(gh, artifact, repository, signer_workflow, source_ref, commit, predicate, signed_bundle):
 	return [
 		str(gh), "attestation", "verify", str(artifact),
 		"--repo", repository,
@@ -198,7 +232,8 @@ def gh_verify_arguments(gh, artifact, repository, signer_workflow, source_ref, c
 		"--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
 		"--deny-self-hosted-runners",
 		"--predicate-type", predicate,
-		"--limit", "30",
+		"--bundle", str(signed_bundle),
+		"--hostname", "github.com",
 		"--format", "json",
 	]
 
@@ -225,14 +260,14 @@ def verify_attestations(
 		skip_signature_verification=skip_signature_verification,
 	)
 	hosted, hosted_data = read_hosted_receipt(hosted_evidence, expected, commit)
-	if hosted["approvedBundle"].get("sha256") != bundle_result["sha256"]:
+	if not isinstance(hosted["approvedBundle"], dict) or hosted["approvedBundle"].get("sha256") != bundle_result["sha256"]:
 		raise AttestationPolicyError("hosted evidence used a different approved bundle")
 	if hosted["payloads"] != bundle_result["payloads"]:
 		raise AttestationPolicyError("hosted evidence payloads differ from the approved bundle")
 	if hosted["signingFingerprint"] != bundle_result["signingFingerprint"]:
 		raise AttestationPolicyError("hosted evidence used a different release-signing key")
 	group_id, artifact_id, version = expected
-	repository = f"revetsec/{artifact_id}"
+	repository = f"revetsec/{source_repository(artifact_id)}"
 	signer_workflow = f"{repository}/.github/workflows/release-evidence.yml"
 	source_ref = f"refs/tags/v{version}"
 	gh_version = invoke(command_runner, [str(gh), "--version"], timeout_seconds).splitlines()
@@ -242,6 +277,11 @@ def verify_attestations(
 
 	with tempfile.TemporaryDirectory(prefix="revetsec-release-attestations-") as temporary:
 		directory = Path(temporary)
+		download = download_attestation_bundles(
+			gh, repository, hosted, expected, commit, directory, command_runner, timeout_seconds
+		)
+		run = hosted["run"]
+		run_invocation = f"{run['url']}/attempts/{run['attempt']}"
 		payload_names = extract_payloads(bundle, expected, directory)
 		provenance_subjects = {}
 		for name in payload_names:
@@ -250,15 +290,16 @@ def verify_attestations(
 			output = invoke(
 				command_runner,
 				gh_verify_arguments(
-					gh, path, repository, signer_workflow, source_ref, commit, PROVENANCE_PREDICATE
+					gh, path, repository, signer_workflow, source_ref, commit, PROVENANCE_PREDICATE,
+					download / "provenance.sigstore.json",
 				),
 				timeout_seconds,
 			)
-			matches = parse_gh_results(output, PROVENANCE_PREDICATE, name, digest)
+			_, timestamp_count = parse_verified_attestation(output, PROVENANCE_PREDICATE, name, digest, run_invocation)
 			provenance_subjects[name] = {
 				"sha256": digest,
-				"verifiedAttestations": len(matches),
-				"verifiedTimestamps": max(item[1] for item in matches),
+				"verifiedAttestations": 1,
+				"verifiedTimestamps": timestamp_count,
 			}
 
 		jar_name = f"{artifact_id}-{version}.jar"
@@ -273,13 +314,15 @@ def verify_attestations(
 		output = invoke(
 			command_runner,
 			gh_verify_arguments(
-				gh, jar_path, repository, signer_workflow, source_ref, commit, CYCLONEDX_PREDICATE
+				gh, jar_path, repository, signer_workflow, source_ref, commit, CYCLONEDX_PREDICATE,
+				download / "sbom.sigstore.json",
 			),
 			timeout_seconds,
 		)
-		sbom_matches = parse_gh_results(output, CYCLONEDX_PREDICATE, jar_name, sha256(jar_path.read_bytes()))
-		matching_predicates = [item for item in sbom_matches if item[0].get("predicate") == expected_sbom]
-		if not matching_predicates:
+		statement, sbom_timestamp_count = parse_verified_attestation(
+			output, CYCLONEDX_PREDICATE, jar_name, sha256(jar_path.read_bytes()), run_invocation
+		)
+		if statement.get("predicate") != expected_sbom:
 			raise AttestationPolicyError("verified CycloneDX predicate differs from the exact release SBOM")
 
 	return {
@@ -289,6 +332,7 @@ def verify_attestations(
 		"repository": repository,
 		"source": {"ref": source_ref, "sha": commit},
 		"signerWorkflow": signer_workflow,
+		"runInvocationURI": run_invocation,
 		"githubCli": gh_identity,
 		"approvedBundle": {
 			"path": str(bundle),
@@ -308,19 +352,15 @@ def verify_attestations(
 			"subject": {"name": jar_name, "sha256": bundle_result["payloads"][jar_name]},
 			"sbomSha256": sbom_digest,
 			"predicateMatchesSbom": True,
-			"verifiedAttestations": len(matching_predicates),
-			"verifiedTimestamps": max(item[1] for item in matching_predicates),
+			"verifiedAttestations": 1,
+			"verifiedTimestamps": sbom_timestamp_count,
 		},
 		"result": "PASS",
 	}
 
 
 def write_receipt(path, result):
-	if path.exists() or path.is_symlink():
-		raise AttestationPolicyError(f"receipt path already exists: {path}")
-	if not path.parent.is_dir():
-		raise AttestationPolicyError(f"receipt parent directory does not exist: {path.parent}")
-	path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+	publish_receipt(path, result, AttestationPolicyError)
 
 
 def main(argv=None):
@@ -360,7 +400,7 @@ def main(argv=None):
 			skip_signature_verification=arguments.skip_signature_verification,
 		)
 		write_receipt(arguments.output, result)
-	except (BUNDLE_VERIFIER.BundlePolicyError, AttestationPolicyError, OSError) as exception:
+	except (BUNDLE_VERIFIER.BundlePolicyError, EVIDENCE_VERIFIER.EvidencePolicyError, AttestationPolicyError, OSError) as exception:
 		print(f"Release attestation verification failed: {exception}", file=sys.stderr)
 		return 1
 	print(json.dumps(result, indent=2, sort_keys=True))

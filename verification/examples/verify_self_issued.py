@@ -24,9 +24,10 @@ import shutil
 import subprocess
 
 try:
+    import artifact_names
     import framework_artifact
 except ModuleNotFoundError:  # Also support importing the builder from repository-root tests.
-    from verification.examples import framework_artifact
+    from verification.examples import artifact_names, framework_artifact
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -94,6 +95,10 @@ def main():
         shutil.copy2(args.adapter_source / row["path"], target)
     shutil.copytree(args.adapter_source / ".git", adapter / ".git")
     if inventory(adapter) != adapter_rows: raise RuntimeError("Private adapter source changed")
+    names = artifact_names.example_jars(core / "examples/pom.xml")
+    for built, name in ((core, names["core"]), (adapter, names["adapter"])):
+        if artifact_names.project_jar(built / "pom.xml") != name:
+            raise RuntimeError("Supply the source used by the example dependency: " + name)
     fw = args.work / "repository/com/soklet/soklet/4.0.0"; fw.mkdir(parents=True)
     shutil.copy2(args.framework_jar, fw / "soklet-4.0.0.jar")
     (fw / "soklet-4.0.0.pom").write_text('<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>com.soklet</groupId><artifactId>soklet</artifactId><version>4.0.0</version></project>')
@@ -118,7 +123,8 @@ def main():
     if args.offline: command.append("-o")
     if args.repository_tail: command.append("-Dmaven.repo.local.tail=" + str(args.repository_tail.resolve()))
     run("core-install", command + ["-DskipTests", "clean", "install"], core)
-    run("adapter-install", command + ["-DskipTests", "clean", "install"], adapter)
+    core_version = artifact_names.project_version(core / "pom.xml")
+    run("adapter-install", command + ["-Drevetsec.version=" + core_version, "-DskipTests", "clean", "install"], adapter)
     run("example-verify", command + ["clean", "verify"], example)
     test_cp = example / "target/test-classpath.txt"
     run("test-classpath", command + ["dependency:build-classpath", "-DincludeScope=test", "-Dmdep.outputFile=" + str(test_cp)], example)
@@ -130,8 +136,12 @@ def main():
     run("explicit-nullability", [args.java_home / "bin/java", "-cp", audit_cp.read_text(), checker, source_list,
         audit_cp, example / "target/nullability-audit.json", "21"], example)
     runtime = [Path(x) for x in (example / "target/runtime-classpath.txt").read_text().strip().split(os.pathsep)]
-    if sorted(p.name for p in runtime) != ["revetsec-1.0.0.jar", "revetsec-soklet-1.0.0.jar", "soklet-4.0.0.jar"]:
+    if sorted(p.name for p in runtime) != sorted(names.values()):
         raise RuntimeError("Example runtime must contain exactly core, helper and framework JARs")
+    for built, name in ((core, names["core"]), (adapter, names["adapter"])):
+        resolved = next(path for path in runtime if path.name == name)
+        if digest(built / "target" / name) != digest(resolved):
+            raise RuntimeError("Runtime differs from the selected build: " + name)
     cp = os.pathsep.join([str(example / "target/test-classes"), str(example / "target/classes"), *map(str, runtime)])
     run("annotation-free-runtime", [args.java_home / "bin/java", "-cp", cp,
         "example.issuer.RuntimeSmoke", args.work / "CAPTURE.json"], example)

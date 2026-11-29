@@ -15,6 +15,7 @@
  */
 package example.playground;
 
+import com.revetsec.BrowserRequestOriginPolicy;
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
 import com.revetsec.json.JsonObject;
@@ -39,6 +40,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -49,8 +51,9 @@ import org.jspecify.annotations.Nullable;
 
 /** One trusted, local SAML connection; the app owns accounts, sessions, and browser state. */
 final class PlaygroundSaml {
-    static final String LOGIN_COOKIE = "__Host-RevetsecSamlPending";
-    static final String LOGOUT_COOKIE = "__Host-RevetsecSamlLogout";
+    private static final String LOGIN_COOKIE_PREFIX = "__Host-RevetsecSamlPending-";
+    static final String LOGOUT_BINDING_PREFIX = "__Host-RevetsecSamlLogoutBinding-";
+    static final String LOGOUT_COOKIE_PREFIX = "__Host-RevetsecSamlLogout-";
     private final BrowserSessions sessions;
     private final SafeViews views;
     private final SamlServiceProvider sp;
@@ -61,16 +64,19 @@ final class PlaygroundSaml {
     private final Clock clock;
     private final String metadataXml;
     private final boolean postLogout;
+    private final @Nullable URI redirectLogoutOrigin;
     private final @Nullable URI postLogoutOrigin;
     private final Map<@NonNull String, @NonNull String> accounts = new LinkedHashMap<>();
 
     private PlaygroundSaml(@NonNull BrowserSessions sessions, @NonNull SafeViews views,
             @NonNull SamlServiceProvider sp, @NonNull SamlIdentityProvider idp,
             @NonNull StateSealer sealer, @NonNull URI origin, @NonNull URI idpOrigin,
-            @NonNull Clock clock, @NonNull String metadataXml, boolean postLogout, @Nullable URI postLogoutOrigin) {
+            @NonNull Clock clock, @NonNull String metadataXml, boolean postLogout,
+            @Nullable URI redirectLogoutOrigin, @Nullable URI postLogoutOrigin) {
         this.sessions = sessions; this.views = views; this.sp = sp; this.idp = idp;
         this.sealer = sealer; this.origin = origin; this.idpOrigin = idpOrigin;
-        this.clock = clock; this.metadataXml = metadataXml; this.postLogout = postLogout; this.postLogoutOrigin = postLogoutOrigin;
+        this.clock = clock; this.metadataXml = metadataXml; this.postLogout = postLogout;
+        this.redirectLogoutOrigin = redirectLogoutOrigin; this.postLogoutOrigin = postLogoutOrigin;
     }
 
     static @Nullable PlaygroundSaml fromEnvironment(@NonNull Map<@NonNull String, @NonNull String> env,
@@ -80,26 +86,39 @@ final class PlaygroundSaml {
         if (metadataPath == null) return null;
         String entityId = required(env, "PLAYGROUND_SAML_IDP_ENTITY_ID");
         String connectionId = required(env, "PLAYGROUND_SAML_CONNECTION_ID");
+        Instant acquiredAt;
+        try {
+            acquiredAt = Instant.parse(required(env, "PLAYGROUND_SAML_METADATA_ACQUIRED_AT"));
+        } catch (java.time.format.DateTimeParseException malformed) {
+            throw new IllegalArgumentException("Invalid SAML metadata acquisition timestamp.");
+        }
         byte[] metadataBytes = readFile(metadataPath, 262_144);
         SamlIdentityProviderMetadataResult metadataResult = SamlIdentityProviderMetadata.fromXmlResult(
                 metadataBytes, entityId, clock);
         if (!(metadataResult instanceof SamlIdentityProviderMetadataResult.Parsed parsed))
             throw new IllegalArgumentException("SAML metadata was rejected or unavailable.");
         SamlIdentityProviderMetadata metadata = parsed.getMetadata();
-        SamlIdentityProvider idp = SamlIdentityProvider.withMetadata(metadata)
-                .connectionId(connectionId).build();
+        SamlIdentityProviderRollover rollover = SamlIdentityProviderRollover.fromConnection(
+                connectionId, entityId, Duration.ofDays(1), clock);
+        if (rollover.replaceApprovedMetadata(metadata, acquiredAt) != SamlIdentityProviderRollover.Update.INSTALLED)
+            throw new IllegalArgumentException("SAML metadata could not be installed.");
+        SamlIdentityProvider idp = rollover.getCurrent().orElseThrow(
+                () -> new IllegalArgumentException("SAML metadata is unavailable."));
         URI sso = metadata.getRedirectSingleSignOnService().orElseThrow(
                 () -> new IllegalArgumentException("SAML IdP Redirect SSO is required."));
-        metadata.getRedirectSingleLogoutService().orElseThrow(
-                () -> new IllegalArgumentException("SAML IdP Redirect logout is required."));
-        URI idpOrigin = URI.create(sso.getScheme() + "://" + sso.getRawAuthority());
+        URI idpOrigin = BrowserRequestOriginPolicy.originForEndpoint(sso);
         String logoutBinding = env.getOrDefault("PLAYGROUND_SAML_LOGOUT_BINDING", "redirect");
         if (!Set.of("redirect", "post").contains(logoutBinding))
             throw new IllegalArgumentException("SAML logout binding must be redirect or post.");
         boolean postLogout = logoutBinding.equals("post");
-        URI postSlo = postLogout ? metadata.getPostSingleLogoutService().orElseThrow(
-                () -> new IllegalArgumentException("SAML IdP POST logout is required.")) : null;
-        URI postOrigin = postSlo == null ? null : URI.create(postSlo.getScheme() + "://" + postSlo.getRawAuthority());
+        URI redirectLogoutOrigin = metadata.getRedirectSingleLogoutService()
+                .map(BrowserRequestOriginPolicy::originForEndpoint).orElse(null);
+        URI postLogoutOrigin = metadata.getPostSingleLogoutService()
+                .map(BrowserRequestOriginPolicy::originForEndpoint).orElse(null);
+        if (!postLogout && redirectLogoutOrigin == null)
+            throw new IllegalArgumentException("SAML IdP Redirect logout is required.");
+        if (postLogout && postLogoutOrigin == null)
+            throw new IllegalArgumentException("SAML IdP POST logout is required.");
 
         SamlCredential signing = credential(env, "PLAYGROUND_SAML_SIGNING_KEY_FILE",
                 "PLAYGROUND_SAML_SIGNING_CERT_FILE");
@@ -112,7 +131,7 @@ final class PlaygroundSaml {
                 new String(readFile(decryptionCertificate, 8192), StandardCharsets.UTF_8)));
         SamlServiceProvider sp = SamlServiceProvider.withEntityId(config.origin.resolve("/saml/metadata").toString())
                 .assertionConsumerServiceUrl(config.origin.resolve("/saml/acs"))
-                .singleLogoutServiceUrl(config.origin.resolve("/saml/slo"))
+                .singleLogoutServiceUrl(redirectLogoutOrigin != null ? config.origin.resolve("/saml/slo") : null)
                 .postSingleLogoutServiceUrl(postLogout ? config.origin.resolve("/saml/slo") : null)
                 .signingCredential(signing).decryptionCredentials(decryption)
                 .replayCache(InMemorySamlReplayCache.fromLimit(clock, 1024)).clock(clock).build();
@@ -122,7 +141,7 @@ final class PlaygroundSaml {
         StateSealer sealer = StateSealer.withActiveKey(SealingKey.fromBase64("playground-saml-run",
                 Base64.getEncoder().encodeToString(LocalSecrets.randomBytes()))).clock(clock).build();
         return new PlaygroundSaml(sessions, views, sp, idp, sealer, config.origin, idpOrigin,
-                clock, ready.getXml(), postLogout, postOrigin);
+                clock, ready.getXml(), postLogout, redirectLogoutOrigin, postLogoutOrigin);
     }
 
     private static @NonNull String required(@NonNull Map<@NonNull String, @NonNull String> env,
@@ -155,6 +174,9 @@ final class PlaygroundSaml {
     }
 
     @NonNull String connectionId() { return idp.getConnectionId(); }
+    @NonNull URI logoutOrigin() {
+        return java.util.Objects.requireNonNull(postLogout ? postLogoutOrigin : redirectLogoutOrigin);
+    }
     @NonNull URI identityProviderOrigin() { return idpOrigin; }
 
     @NonNull Response metadata(@NonNull Request request) {
@@ -175,56 +197,70 @@ final class PlaygroundSaml {
             if (!(result instanceof SamlAuthenticationRequestResult.Prepared prepared))
                 return PlaygroundResources.fixed(400, "SAML login configuration rejected.");
             String context = context(session, "login");
-            String sealed = prepared.getPendingAuthentication().toSealedForm(sealer, context);
+            PendingSamlAuthentication pending = prepared.getPendingAuthentication();
+            String sealed = pending.toSealedForm(sealer, context);
             if (sealed.length() > 3800) return PlaygroundResources.fixed(503, "SAML pending state unavailable.");
-            Instant expires = prepared.getPendingAuthentication().getExpiresAt();
-            session.samlFlow = new Flow(sealed, context, expires);
-            return SokletSaml.authenticationRedirect(prepared, Set.of(cookie(LOGIN_COOKIE, sealed, expires)));
+            Instant expires = pending.getExpiresAt();
+            Flow flow = new Flow(pending.getRelayStateHandle(), sealed, context, expires);
+            long cookieSeconds = BrowserSessions.remainingCookieSeconds(clock.instant(), expires);
+            if (cookieSeconds < 1) return PlaygroundResources.fixed(400, "SAML login expired or browser session unavailable.");
+            Response response = SokletSaml.authenticationRedirect(prepared, Set.of(cookie(flow.cookieName, sealed, cookieSeconds)));
+            if (!sessions.saveSamlFlow(session, flow))
+                return PlaygroundResources.fixed(400, "SAML login expired or browser session unavailable.");
+            return response;
         }
     }
 
     @NonNull Response callback(@NonNull Request request) {
-        if (!trustedCallback(request, true)) return PlaygroundResources.fixed(403, "Request denied.");
+        if (!trustedCallback(request, true, null)) return PlaygroundResources.fixed(403, "Request denied.");
         BrowserSessions.Session session = sessions.find(request).orElse(null);
-        if (session == null) return failed(400, "Browser binding is required.", clear(LOGIN_COOKIE));
+        if (session == null) return PlaygroundResources.fixed(400, "Browser binding is required.");
         synchronized (session) {
             Flow flow = session.samlFlow;
-            if (flow == null) return failed(400, "SAML pending state is unavailable.", clear(LOGIN_COOKIE));
-            long generation;
-            try { generation = sessions.claimSamlFlow(session, flow); }
-            catch (IllegalStateException cancelled) { return failed(400, "SAML pending state is unavailable.", clear(LOGIN_COOKIE)); }
-            ResponseCookie clear = clear(LOGIN_COOKIE);
-            if (!clock.instant().isBefore(flow.expires)
-                    || !sameCookie(request, LOGIN_COOKIE, flow.sealed))
-                return failed(400, "SAML browser binding rejected.", clear);
+            if (flow == null) return PlaygroundResources.fixed(400, "SAML pending state is unavailable.");
+            if (!sameCookie(request, flow.cookieName, flow.sealed))
+                return PlaygroundResources.fixed(400, "SAML browser binding rejected.");
             var read = SokletSaml.postBindingResultFor(request);
             if (!(read instanceof SokletRequestResult.Completed<SamlPostBindingParseResult> completed))
-                return failed(413, "SAML request body exceeds the limit.", clear);
-            SamlPostBindingParseResult parsed = completed.getResult();
-            if (!(parsed instanceof SamlPostBindingParseResult.Parsed post))
-                return failed(400, "SAML POST rejected.", clear);
-            SamlAuthenticationResult result = sp.completeAuthenticationResult(post.getMessage(),
-                    PendingSamlAuthenticationSource.fromSealedForm(flow.sealed, sealer, flow.context), idp);
-            if (result instanceof SamlAuthenticationResult.Unavailable
-                    || result instanceof SamlAuthenticationResult.Indeterminate)
-                return failed(503, "SAML login unavailable.", clear);
-            if (!(result instanceof SamlAuthenticationResult.Succeeded success))
-                return failed(400, "SAML authentication rejected.", clear);
-            SamlAuthentication authentication = success.getAuthentication();
-            SamlSubjectKey subject = authentication.getSubjectKey().orElse(null);
-            if (subject == null) return failed(400, "Stable SAML subject required.", clear);
-            String account = account(idp.getConnectionId(), subject);
-            if (account == null) return failed(503, "Local account directory is full.", clear);
-            JsonObject identity = JsonObject.builder().put("method", "SAML")
-                    .put("connection", idp.getConnectionId())
-                    .put("account", views.partition(idp.getConnectionId(), account, "local"))
-                    .put("validation", "Checked SAML authentication").build();
+                return PlaygroundResources.fixed(413, "SAML request body exceeds the limit.");
+            if (!(completed.getResult() instanceof SamlPostBindingParseResult.Parsed post)
+                    || post.getMessage().getRelayState().filter(flow.relayState::equals).isEmpty())
+                return PlaygroundResources.fixed(400, "SAML POST rejected.");
+            // A delayed response from another tab must never consume the current login attempt.
             try {
-                BrowserSessions.Session rotated = sessions.rotateSaml(session, generation, identity, authentication.getSessionReference());
-                return SokletOAuth.redirect(origin.resolve("/"), Set.of(clear, BrowserSessions.cookie(rotated)));
-            } catch (IllegalStateException expired) {
-                return failed(400, "Browser session expired.", clear);
+                return completeCallback(post.getMessage(), session, flow);
+            } finally {
+                session.samlFlow = null;
             }
+        }
+    }
+
+    private @NonNull Response completeCallback(@NonNull SamlPostBindingMessage message, BrowserSessions.@NonNull Session session,
+            @NonNull Flow flow) {
+        ResponseCookie clear = clear(flow.cookieName);
+        if (!clock.instant().isBefore(flow.expires))
+            return failed(400, "SAML browser binding rejected.", clear);
+        SamlAuthenticationResult result = sp.completeAuthenticationResult(message,
+                PendingSamlAuthenticationSource.fromSealedForm(flow.sealed, sealer, flow.context), idp);
+        if (result instanceof SamlAuthenticationResult.Unavailable
+                || result instanceof SamlAuthenticationResult.Indeterminate)
+            return failed(503, "SAML login unavailable.", clear);
+        if (!(result instanceof SamlAuthenticationResult.Succeeded success))
+            return failed(400, "SAML authentication rejected.", clear);
+        SamlAuthentication authentication = success.getAuthentication();
+        SamlSubjectKey subject = authentication.getSubjectKey().orElse(null);
+        if (subject == null) return failed(400, "Stable SAML subject required.", clear);
+        String account = account(idp.getConnectionId(), subject);
+        if (account == null) return failed(503, "Local account directory is full.", clear);
+        JsonObject identity = JsonObject.builder().put("method", "SAML")
+                .put("connection", idp.getConnectionId())
+                .put("account", views.partition(idp.getConnectionId(), account, "local"))
+                .put("validation", "Checked SAML authentication").build();
+        try {
+            ResponseCookie browserCookie = sessions.rotateSaml(session, flow, identity, authentication.getSessionReference());
+            return SokletOAuth.redirect(origin.resolve("/"), Set.of(clear, browserCookie));
+        } catch (IllegalStateException expired) {
+            return failed(400, "Browser session expired.", clear);
         }
     }
 
@@ -235,40 +271,42 @@ final class PlaygroundSaml {
         synchronized (session) {
             SamlSessionReference reference = closed.reference();
             Set<ResponseCookie> cookies = new LinkedHashSet<>();
-            if (closed.hadLogin()) cookies.add(clear(LOGIN_COOKIE));
+            if (closed.loginCookie() != null) cookies.add(clear(closed.loginCookie()));
             if (closed.oidcCookie() != null) cookies.add(clear(closed.oidcCookie()));
             PendingSamlLogout pending; SamlPostForm postForm = null; URI redirect = null;
             if (postLogout) {
                 SamlLogoutPostResult result = sp.beginPostLogoutResult(idp, reference);
                 if (!(result instanceof SamlLogoutPostResult.Prepared prepared))
-                    return localCloseFailure(result instanceof SamlLogoutPostResult.Unavailable ? 503 : 400, cookies);
+                    return localCloseFailure(session, result instanceof SamlLogoutPostResult.Unavailable ? 503 : 400, cookies);
                 pending = prepared.getPendingLogout(); postForm = prepared.getPostForm();
             } else {
                 SamlLogoutRedirectResult result = sp.beginLogoutResult(idp, reference);
                 if (!(result instanceof SamlLogoutRedirectResult.Prepared prepared))
-                    return localCloseFailure(result instanceof SamlLogoutRedirectResult.Unavailable ? 503 : 400, cookies);
+                    return localCloseFailure(session, result instanceof SamlLogoutRedirectResult.Unavailable ? 503 : 400, cookies);
                 pending = prepared.getPendingLogout(); redirect = prepared.getRedirectUri();
             }
             String context = context(session, postLogout ? "logout-post" : "logout");
             String sealed = pending.toSealedForm(sealer, context);
-            if (sealed.length() > 3800) return localCloseFailure(503, cookies);
+            if (sealed.length() > 3800) return localCloseFailure(session, 503, cookies);
             Instant expires = pending.getExpiresAt();
-            if (!clock.instant().isBefore(expires)) return localCloseFailure(503, cookies);
-            cookies.add(cookie(LOGOUT_COOKIE, sealed, expires));
-            Response response = postForm != null ? postForm(postForm, cookies)
-                    : SokletOAuth.redirect(java.util.Objects.requireNonNull(redirect), cookies);
-            if (!clock.instant().isBefore(expires)) return localCloseFailure(503, cookies);
-            if (!sessions.saveSamlLogout(session, closed.generation(), new LogoutFlow(sealed, context, expires, postLogout)))
-                return localCloseFailure(503, cookies);
+            long cookieSeconds = BrowserSessions.remainingCookieSeconds(clock.instant(), expires);
+            if (cookieSeconds < 1) return localCloseFailure(session, 503, cookies);
+            String relay = pending.getRelayStateHandle();
+            Set<ResponseCookie> delivery = new LinkedHashSet<>(cookies);
+            delivery.add(cookie(LOGOUT_COOKIE_PREFIX + relay, sealed, cookieSeconds));
+            delivery.add(cookie(LOGOUT_BINDING_PREFIX + relay, session.id, cookieSeconds));
+            Response response = postForm != null ? postForm(postForm, delivery)
+                    : SokletOAuth.redirect(java.util.Objects.requireNonNull(redirect), delivery);
+            if (BrowserSessions.remainingCookieSeconds(clock.instant(), expires) < 1) return localCloseFailure(session, 503, cookies);
+            if (!sessions.saveSamlLogout(session, closed.generation(), new LogoutFlow(relay, sealed, context, expires, postLogout)))
+                return localCloseFailure(session, 503, cookies);
             return response;
         }
     }
 
-    private static @NonNull Response localCloseFailure(int status, @NonNull Set<@NonNull ResponseCookie> cookies) {
-        Set<ResponseCookie> cleared = new LinkedHashSet<>();
-        for (ResponseCookie cookie : cookies) if (!cookie.getName().equals(LOGOUT_COOKIE)) cleared.add(cookie);
-        cleared.add(clear(LOGOUT_COOKIE));
-        return PlaygroundResources.fixed(status, "SAML logout unavailable.").copy().cookies(List.copyOf(cleared)).finish();
+    private @NonNull Response localCloseFailure(BrowserSessions.@NonNull Session session, int status, @NonNull Set<@NonNull ResponseCookie> cookies) {
+        sessions.retireSamlLogout(session);
+        return PlaygroundResources.fixed(status, "SAML logout unavailable.").copy().cookies(List.copyOf(cookies)).finish();
     }
 
     private static @NonNull Response postForm(@NonNull SamlPostForm form, @NonNull Set<@NonNull ResponseCookie> cookies) {
@@ -276,7 +314,7 @@ final class PlaygroundSaml {
         MarshaledResponse rendered = SokletSaml.postFormResponse(form, nonce);
         Map<String, List<String>> headers = new LinkedHashMap<>(rendered.getHeaders());
         URI action = form.getAction();
-        String origin = action.getScheme() + "://" + action.getRawAuthority();
+        URI origin = BrowserRequestOriginPolicy.originForEndpoint(action);
         headers.put("Content-Security-Policy", List.of("default-src 'none'; script-src 'nonce-" + nonce
                 + "'; form-action " + origin + "; base-uri 'none'; frame-ancestors 'none'"));
         return Response.withStatusCode(rendered.getStatusCode()).headers(headers).cookies(List.copyOf(cookies))
@@ -287,13 +325,13 @@ final class PlaygroundSaml {
         boolean post = request.getHttpMethod() == HttpMethod.POST;
         if (post && !postLogout) return PlaygroundResources.fixed(405, "SAML POST logout is not configured.")
                 .copy().headers(headers -> headers.put("Allow", List.of("GET"))).finish();
-        if (!trustedCallback(request, post)) return PlaygroundResources.fixed(403, "Request denied.");
+        if (!trustedCallback(request, post, post ? postLogoutOrigin : redirectLogoutOrigin)) return PlaygroundResources.fixed(403, "Request denied.");
         if (post) {
             var read = SokletSaml.postLogoutBindingResultFor(request);
             if (read instanceof SokletRequestResult.TooLarge<?>) return PlaygroundResources.fixed(413, "SAML logout input is too large.");
             if (!(read instanceof SokletRequestResult.Completed<SamlPostBindingParseResult> completed)) return PlaygroundResources.fixed(503, "SAML logout input unavailable.");
             SamlPostBindingParseResult parsedPost = completed.getResult();
-            if (!(parsedPost instanceof SamlPostBindingParseResult.Parsed parsed)) return malformedLogout(request);
+            if (!(parsedPost instanceof SamlPostBindingParseResult.Parsed parsed)) return malformedLogout();
             SamlPostBindingMessage message = parsed.getMessage();
             if (message.getKind() == SamlPostBindingMessage.Kind.REQUEST) {
                 SamlLogoutRequestResult result = sp.acceptLogoutRequestResult(message, idp);
@@ -308,7 +346,7 @@ final class PlaygroundSaml {
             return completeLogout(request, null, message);
         }
         SamlRedirectBindingParseResult parsed = SokletSaml.redirectBindingResultFor(request);
-        if (!(parsed instanceof SamlRedirectBindingParseResult.Parsed redirect)) return malformedLogout(request);
+        if (!(parsed instanceof SamlRedirectBindingParseResult.Parsed redirect)) return malformedLogout();
         SamlRedirectBindingMessage message = redirect.getMessage();
         if (message.getKind() == SamlRedirectBindingMessage.Kind.REQUEST) {
             SamlLogoutRequestResult result = sp.acceptLogoutRequestResult(message, idp);
@@ -327,46 +365,49 @@ final class PlaygroundSaml {
         return completeLogout(request, message, null);
     }
 
-    private @NonNull Response malformedLogout(@NonNull Request request) {
-        BrowserSessions.Session session = sessions.findForSamlLogout(request).orElse(null);
-        if (session != null) {
-            synchronized (session) {
-                if (session.samlLogout == null && BrowserSessions.cookieValue(request, LOGOUT_COOKIE).isPresent())
-                    return failed(400, "SAML logout binding rejected.", clear(LOGOUT_COOKIE));
-            }
-        }
+    private @NonNull Response malformedLogout() {
+        sessions.cleanup();
         return PlaygroundResources.fixed(400, "SAML logout binding rejected.");
+    }
+
+    private static @NonNull Response clearLogoutCookies(@NonNull Response response, @NonNull String relay) {
+        return response.copy().cookies(List.of(clear(LOGOUT_BINDING_PREFIX + relay), clear(LOGOUT_COOKIE_PREFIX + relay))).finish();
+    }
+
+    private @NonNull Response endLogout(BrowserSessions.@NonNull Session session, @NonNull LogoutFlow flow,
+            @NonNull Response response) {
+        sessions.retireSamlLogout(session);
+        return clearLogoutCookies(response, flow.relayState);
     }
 
     private @NonNull Response completeLogout(@NonNull Request request, @Nullable SamlRedirectBindingMessage redirect,
             @Nullable SamlPostBindingMessage post) {
-        BrowserSessions.Session session = sessions.findForSamlLogout(request).orElse(null);
-        if (session == null) return PlaygroundResources.fixed(400, "Browser binding is required.");
+        String relay = (post != null ? post.getRelayState() : java.util.Objects.requireNonNull(redirect).getRelayState()).orElse(null);
+        if (relay == null) return malformedLogout();
+        BrowserSessions.Session session = sessions.findForSamlLogout(request, relay).orElse(null);
+        if (session == null) {
+            Response missing = PlaygroundResources.fixed(400, "SAML logout binding unavailable.");
+            // A matching browser binding cookie identifies the expired or retired attempt to clear.
+            return BrowserSessions.cookieValue(request, LOGOUT_BINDING_PREFIX + relay).isPresent()
+                    ? clearLogoutCookies(missing, relay) : missing;
+        }
         synchronized (session) {
             LogoutFlow flow = session.samlLogout;
-            if (flow == null) return failed(400, "SAML logout pending state unavailable.", clear(LOGOUT_COOKIE));
-            if (!clock.instant().isBefore(flow.expires)) {
-                session.samlLogout = null;
-                return failed(400, "SAML logout pending state expired.", clear(LOGOUT_COOKIE));
-            }
+            if (flow == null) return PlaygroundResources.fixed(400, "SAML logout binding unavailable.");
+            if (!clock.instant().isBefore(flow.expires))
+                return endLogout(session, flow, PlaygroundResources.fixed(400, "SAML logout pending state expired."));
             if (flow.post != (post != null)) return PlaygroundResources.fixed(400, "SAML logout binding rejected.");
-            if (!sameCookie(request, LOGOUT_COOKIE, flow.sealed))
+            if (!sameCookie(request, LOGOUT_COOKIE_PREFIX + flow.relayState, flow.sealed))
                 return PlaygroundResources.fixed(400, "SAML logout browser binding rejected.");
             PendingSamlLogoutSource source = PendingSamlLogoutSource.fromSealedForm(flow.sealed, sealer, flow.context);
             SamlLogoutResult result = post != null ? sp.completeLogoutResult(post, source, idp)
                     : sp.completeLogoutResult(java.util.Objects.requireNonNull(redirect), source, idp);
-            if (!clock.instant().isBefore(flow.expires)) {
-                session.samlLogout = null;
-                return failed(400, "SAML logout pending state expired.", clear(LOGOUT_COOKIE));
-            }
-            if (result instanceof SamlLogoutResult.Succeeded) {
-                session.samlLogout = null;
-                return SokletOAuth.redirect(origin.resolve("/"), Set.of(clear(LOGOUT_COOKIE)));
-            }
-            if (result instanceof SamlLogoutResult.StatusReceived) {
-                session.samlLogout = null;
-                return failed(400, "SAML provider reported an unsuccessful logout.", clear(LOGOUT_COOKIE));
-            }
+            if (!clock.instant().isBefore(flow.expires))
+                return endLogout(session, flow, PlaygroundResources.fixed(400, "SAML logout pending state expired."));
+            if (result instanceof SamlLogoutResult.Succeeded)
+                return endLogout(session, flow, SokletOAuth.redirect(origin.resolve("/"), Set.of()));
+            if (result instanceof SamlLogoutResult.StatusReceived)
+                return endLogout(session, flow, PlaygroundResources.fixed(400, "SAML provider reported an unsuccessful logout."));
             if (result instanceof SamlLogoutResult.Unavailable || result instanceof SamlLogoutResult.Indeterminate)
                 return PlaygroundResources.fixed(503, "SAML logout unavailable.");
             return PlaygroundResources.fixed(400, "SAML logout rejected.");
@@ -388,7 +429,7 @@ final class PlaygroundSaml {
         return hosts.size() == 1 && hosts.get(0).equals(origin.getRawAuthority());
     }
 
-    private boolean trustedCallback(@NonNull Request request, boolean opaquePostOrigin) {
+    private boolean trustedCallback(@NonNull Request request, boolean opaquePostOrigin, @Nullable URI logoutOrigin) {
         if (!trustedHost(request)) return false;
         List<String> origins = PlaygroundAdmission.headerValues(request, "Origin");
         // SAML ACS and POST SLO are cross-site protocol endpoints, so the browser-origin policy does not apply.
@@ -396,7 +437,7 @@ final class PlaygroundSaml {
         // signed SAML and saved browser pending state (returns) or full session matching remain mandatory.
         return origins.isEmpty() || origins.size() == 1 && (origins.get(0).equals(idpOrigin.toString())
                 || origins.get(0).equals(origin.toString())
-                || (opaquePostOrigin && postLogoutOrigin != null && origins.get(0).equals(postLogoutOrigin.toString()))
+                || (logoutOrigin != null && origins.get(0).equals(logoutOrigin.toString()))
                 || (opaquePostOrigin && origins.get(0).equals("null")));
     }
 
@@ -410,16 +451,13 @@ final class PlaygroundSaml {
                 actual.getBytes(StandardCharsets.US_ASCII), expected.getBytes(StandardCharsets.US_ASCII));
     }
 
-    private @NonNull ResponseCookie cookie(@NonNull String name, @NonNull String value,
-            @NonNull Instant expires) {
-        Duration age = Duration.between(clock.instant(), expires);
+    private static @NonNull ResponseCookie cookie(@NonNull String name, @NonNull String value, long seconds) {
         return ResponseCookie.with(name, value).path("/").secure(true).httpOnly(true)
-                .sameSite(ResponseCookie.SameSite.NONE).maxAge(age.isNegative() ? Duration.ZERO : age).build();
+                .sameSite(ResponseCookie.SameSite.NONE).maxAge(Duration.ofSeconds(seconds)).build();
     }
 
     private static @NonNull ResponseCookie clear(@NonNull String name) {
-        return ResponseCookie.with(name, "").path("/").secure(true).httpOnly(true)
-                .sameSite(ResponseCookie.SameSite.NONE).maxAge(Duration.ZERO).build();
+        return cookie(name, "", 0);
     }
 
     private static @NonNull Response failed(int status, @NonNull String message,
@@ -428,22 +466,29 @@ final class PlaygroundSaml {
     }
 
     static final class Flow {
+        // Accessed under the BrowserSessions store monitor until this attempt ends.
+        final Set<String> logoutSelectors = new HashSet<>();
+        final String relayState;
+        final String cookieName;
         final String sealed;
         final String context;
         final Instant expires;
-        Flow(@NonNull String sealed, @NonNull String context, @NonNull Instant expires) {
+        Flow(@NonNull String relayState, @NonNull String sealed, @NonNull String context, @NonNull Instant expires) {
+            this.relayState = relayState;
+            this.cookieName = LOGIN_COOKIE_PREFIX + relayState;
             this.sealed = sealed; this.context = context; this.expires = expires;
         }
         @Override public @NonNull String toString() { return "SamlFlow{data=<redacted>}"; }
     }
 
     static final class LogoutFlow {
+        final String relayState;
         final String sealed;
         final String context;
         final Instant expires;
         final boolean post;
-        LogoutFlow(@NonNull String sealed, @NonNull String context, @NonNull Instant expires, boolean post) {
-            this.sealed = sealed; this.context = context; this.expires = expires; this.post = post;
+        LogoutFlow(@NonNull String relayState, @NonNull String sealed, @NonNull String context, @NonNull Instant expires, boolean post) {
+            this.relayState = relayState; this.sealed = sealed; this.context = context; this.expires = expires; this.post = post;
         }
         @Override public @NonNull String toString() { return "SamlLogoutFlow{data=<redacted>}"; }
     }

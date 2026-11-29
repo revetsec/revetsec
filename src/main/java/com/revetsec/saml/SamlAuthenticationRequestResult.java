@@ -23,7 +23,7 @@ import java.net.URI;
 
 /**
  * A prepared SP-initiated login, a configuration rejection, or an unavailable signing/time source.
- * Only {@link Prepared} can be sent to the browser.
+ * {@link Prepared} carries a browser redirect and {@link PostPrepared} carries a browser form.
  *
  * @since 1.0.0
  */
@@ -115,7 +115,7 @@ public sealed interface SamlAuthenticationRequestResult permits SamlAuthenticati
     }
 
     /**
-     * The time, randomness or signing capability was unavailable.
+     * The time, randomness or signing capability was unavailable, or preparation outlived the pending request.
      *
      * @since 1.0.0
      */

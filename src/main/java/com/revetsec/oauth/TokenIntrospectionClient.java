@@ -21,6 +21,7 @@ import com.revetsec.internal.Limits;
 import com.revetsec.internal.ObserverDispatch;
 import com.revetsec.internal.http.*;
 import com.revetsec.internal.jose.*;
+import com.revetsec.internal.oauth.OAuthClock;
 import com.revetsec.jose.*;
 import com.revetsec.json.*;
 import java.net.URI;
@@ -145,12 +146,11 @@ public final class TokenIntrospectionClient implements AccessTokenValidator {
 			IntrospectionFailureGuard.Attempt attempt = this.guard.acquire(deadline, this.settings.requestTimeout());
 			IntrospectionResponse parsed;
 			long started = System.nanoTime();
-			Instant requestStart = this.settings.clock().instant();
 			boolean receivedResponse = false;
 			try {
 				RawResponse response = this.client.introspectionRequest(token, target, deadline, this.observer);
 				receivedResponse = true;
-				parsed = IntrospectionResponse.parse(response, requestStart);
+				parsed = IntrospectionResponse.parse(response, () -> OAuthClock.read(this.settings.clock()));
 				this.guard.healthy(attempt);
 			} catch (OAuthException failure) {
 				if (failure.getReason() == OAuthException.Reason.INTERRUPTED || deadline.isExpired()) this.guard.abandon(attempt);
@@ -162,7 +162,7 @@ public final class TokenIntrospectionClient implements AccessTokenValidator {
 				this.guard.abandon(attempt);
 				throw misuse;
 			}
-			VerifiedAccessToken result = parsed.validate(this.settings.issuer(), this.audiences, this.required, this.settings.clock().instant(), this.skew);
+			VerifiedAccessToken result = parsed.validate(this.settings.issuer(), this.audiences, this.required, OAuthClock.read(this.settings.clock()), this.skew);
 			ObserverDispatch.dispatch(this.observer, AccessTokenObserver::didValidateAccessToken);
 			return result;
 		} catch (AccessTokenValidationException rejection) {

@@ -22,10 +22,10 @@ def prepare(selected_path,profile,work,java_home):
                     if not target.exists():shutil.copyfile(names[Path(rel).name],target)
                     elif digest(target)!=digest(names[Path(rel).name]):raise ValueError('Manifest dependency differs')
     # Core is loaded through the common artifact's manifest first; select that actual path explicitly.
-    core=root/'lib/revetsec-1.0.0.jar'
-    if not core.exists():raise ValueError('Selected core manifest copy missing')
+    core=root / 'lib' / Path(artifacts['core']['path']).name
+    if not core.is_file() or digest(core) != artifacts['core']['sha256']:raise ValueError('Selected core manifest copy missing')
     copied['core']=core;identities['core']['path']=str(core)
-    framework=root/'lib/soklet-4.0.0.jar'
+    framework=root / 'lib' / Path(artifacts['framework']['path']).name
     if framework.exists():copied['framework']=framework;identities['framework']['path']=str(framework)
     classes=root/'socket-fixture';classes.mkdir();module=source/'examples'/('rp-initiated-logout-soklet'if profile=='logout'else'provider-backend-tokens-soklet');original_classes=module/'target/test-classes';prefixes=['example/logout/soklet/SokletLogoutSocketFixture']if profile=='logout'else['example/provider/soklet/ProviderSokletSocketFixture','example/provider/ProviderFixture']
     class_hashes={}

@@ -35,10 +35,10 @@ Test names are relative to `src/test/java/com/revetsec`; example tests are label
 | 10.4.7 | N/A: dynamic client registration unsupported; CIMD has a separate bounded admission contract |
 | 10.4.8 | Revetsec/store contract: `oauth.server.OAuthRefreshRotationTests` |
 | 10.4.9 | App-owned revocation UI; core operations: `oauth.server.OAuthIssuerTokenStatusTests` |
-| 10.4.10 | Revetsec/app credentials: `oauth.server.OAuthAuthorizationServerTests`; PAR unsupported |
+| 10.4.10 | Revetsec/app credentials: `oauth.server.OAuthAuthorizationServerTests`; Revetsec client PAR: `oauth.PushedAuthorizationRequestTests`. The issuing server has no PAR endpoint. |
 | 10.4.11 | App-owned registered/requested/consented scopes; `oauth.server.OAuthCodeRedemptionTests` |
 | 10.4.12 | Revetsec supports query responses; `oauth.server.OAuthAuthorizationServerTests` |
-| 10.4.13 | Unsupported: PAR |
+| 10.4.13 | Revetsec client: required and optional PAR (`oauth.PushedAuthorizationRequestTests`). Issuing-server PAR remains unsupported. |
 | 10.4.14 | Unsupported: sender-constrained issuance |
 | 10.4.15 | N/A: RAR unsupported |
 | 10.4.16 | Unsupported issuer authentication modes; client-side signer: `oauth.ClientAuthenticationTests` |

@@ -71,6 +71,19 @@ final class AuthorizationRequestTests {
 	}
 
 	@Test
+	void aLiteralQuestionMarkAtTheEndOfAFixedQueryBelongsToItsValue() throws Exception {
+		for (String suffix : List.of("?tenant=one?", "?tenant=one?&")) {
+			var metadata = AuthorizationServerMetadata.withIssuer("https://issuer.example")
+					.authorizationEndpoint(URI.create("https://issuer.example/authorize" + suffix))
+					.tokenEndpoint(URI.create("https://issuer.example/token")).build();
+			var redirect = client(metadata).beginAuthorization();
+			var query = QueryParameters.parse(redirect.getAuthorizationUri().getRawQuery());
+			assertEquals(List.of("one?"), query.getValues("tenant"));
+			assertEquals(List.of("code"), query.getValues("response_type"));
+		}
+	}
+
+	@Test
 	void strictAdvertisementAndReservedAdditionalParameters() {
 		AuthorizationServerMetadata absent = metadata();
 		assertThrows(OAuthValidationException.class, () -> OAuthClient.withAuthorizationServerMetadata(absent)

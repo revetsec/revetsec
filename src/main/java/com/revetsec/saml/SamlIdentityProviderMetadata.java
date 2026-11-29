@@ -25,11 +25,19 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
 import javax.annotation.concurrent.Immutable;
+import javax.xml.datatype.DatatypeConstants;
+import javax.xml.datatype.DatatypeFactory;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.URI;
 import java.security.cert.X509Certificate;
 import java.security.PublicKey;
 import java.time.Clock;
+import java.time.DateTimeException;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -40,7 +48,7 @@ import java.util.Optional;
  * One bounded, application-supplied SAML IdP metadata descriptor. No network fetch occurs and
  * parsing does not approve the entity as an application connection.
  * A verified signature authenticates content, not its age. The application owns retrieval,
- * refresh, maximum age and expiry of any installed connection built from this snapshot.
+ * refresh and the acquisition-age policy. {@link SamlIdentityProviderRollover} enforces expiry for managed connections.
  *
  * @since 1.0.0
  */
@@ -62,6 +70,7 @@ public final class SamlIdentityProviderMetadata {
     private final @NonNull List<@NonNull X509Certificate> signingCertificates;
     private final boolean wantAuthnRequestsSigned;
     private final @Nullable Instant validUntil;
+    private final @NonNull List<@NonNull CacheDuration> cacheDurations;
     private final @NonNull List<@NonNull String> authorizedScopes;
 
     private SamlIdentityProviderMetadata(@NonNull String entityId, @Nullable URI redirectSso,
@@ -69,7 +78,7 @@ public final class SamlIdentityProviderMetadata {
             @Nullable URI redirectSloResponse, @Nullable URI postSloResponse,
             @NonNull List<@NonNull X509Certificate> signingCertificates,
             boolean wantAuthnRequestsSigned, @Nullable Instant validUntil,
-            @NonNull List<@NonNull String> authorizedScopes) {
+            @NonNull List<@NonNull CacheDuration> cacheDurations, @NonNull List<@NonNull String> authorizedScopes) {
         this.entityId = entityId;
         this.redirectSso = redirectSso;
         this.postSso = postSso;
@@ -80,6 +89,7 @@ public final class SamlIdentityProviderMetadata {
         this.signingCertificates = List.copyOf(signingCertificates);
         this.wantAuthnRequestsSigned = wantAuthnRequestsSigned;
         this.validUntil = validUntil;
+        this.cacheDurations = List.copyOf(cacheDurations);
         this.authorizedScopes = List.copyOf(authorizedScopes);
     }
 
@@ -148,7 +158,7 @@ public final class SamlIdentityProviderMetadata {
      * selected entity, its IdP role, or a verified containing aggregate. The earliest covered
      * deadline wins. An unsigned parent's deadline cannot satisfy this policy.
      * This checks expiry at parse completion, not publication age or freshness of the retrieval.
-     * Applications must cap trusted acquisition age and retire installed connections themselves;
+     * Use trusted acquisition time when installing into {@link SamlIdentityProviderRollover};
      * reparsing the same bytes must not reset that acquisition time.
      *
      * @param xml application-supplied metadata bytes
@@ -244,19 +254,27 @@ public final class SamlIdentityProviderMetadata {
         Element descriptor = null;
         for (Node child = entity.getFirstChild(); child != null; child = child.getNextSibling()) {
             if (!(child instanceof Element candidate)) continue;
-            if (is(candidate, MD, "IDPSSODescriptor")) {
+            if (is(candidate, MD, "IDPSSODescriptor") && List.of(
+                    candidate.getAttributeNS(null, "protocolSupportEnumeration").trim().split("\\s+", -1))
+                    .contains("urn:oasis:names:tc:SAML:2.0:protocol")) {
                 if (descriptor != null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
                 descriptor = candidate;
             }
         }
-        if (descriptor == null || !descriptor.getAttributeNS(null, "protocolSupportEnumeration")
-                .matches("(?:^|.*\\s)urn:oasis:names:tc:SAML:2\\.0:protocol(?:\\s.*|$)"))
-            return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+        if (descriptor == null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
         Instant roleLimit = validity(descriptor, now);
         if (descriptor.hasAttributeNS(null, "validUntil") && roleLimit == null)
             return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
         if (roleLimit != null && (validUntil == null || roleLimit.isBefore(validUntil)))
             validUntil = roleLimit;
+        List<CacheDuration> cacheDurations = new ArrayList<>(3);
+        for (Element level : aggregate && aggregateCovered ? List.of(root, entity, descriptor) : List.of(entity, descriptor)) {
+            if (level.hasAttributeNS(null, "cacheDuration")) {
+                CacheDuration duration = CacheDuration.parse(level.getAttributeNS(null, "cacheDuration"));
+                if (duration == null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+                cacheDurations.add(duration);
+            }
+        }
         URI redirect = null;
         URI post = null;
         URI logout = null;
@@ -311,7 +329,9 @@ public final class SamlIdentityProviderMetadata {
                 for (Node extension = element.getFirstChild(); extension != null;
                         extension = extension.getNextSibling()) {
                     if (!(extension instanceof Element scope) || !is(scope, SHIBMD, "Scope")) continue;
-                    if ("true".equals(scope.getAttributeNS(null, "regexp"))) continue;
+                    Boolean regexp = booleanAttribute(scope, "regexp");
+                    if (regexp == null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+                    if (regexp) continue;
                     String literal = textOnly(scope);
                     if (literal == null || literal.isEmpty() || literal.length() > 255
                             || literal.contains("@") || literal.contains("*") || literal.contains(" ")
@@ -322,9 +342,8 @@ public final class SamlIdentityProviderMetadata {
         }
         if ((redirect == null && post == null) || certificates.isEmpty())
             return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-        String wants = descriptor.getAttributeNS(null, "WantAuthnRequestsSigned");
-        if (!wants.isEmpty() && !wants.equals("true") && !wants.equals("false")
-                && !wants.equals("1") && !wants.equals("0"))
+        Boolean wants = booleanAttribute(descriptor, "WantAuthnRequestsSigned");
+        if (wants == null)
             return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
         if (trustedMetadataKeys != null) {
             Instant completed;
@@ -336,8 +355,17 @@ public final class SamlIdentityProviderMetadata {
         }
         return new SamlIdentityProviderMetadataResult.Parsed(new SamlIdentityProviderMetadata(entityId,
                 redirect, post, logout, postLogout, logoutResponse, postLogoutResponse,
-                certificates, wants.equals("true") || wants.equals("1"),
-                validUntil, scopes));
+                certificates, wants, validUntil, cacheDurations, scopes));
+    }
+
+    // Both optional metadata attributes have a default of false.
+    private static @Nullable Boolean booleanAttribute(@NonNull Element element, @NonNull String name) {
+        if (!element.hasAttributeNS(null, name)) return false;
+        return switch (element.getAttributeNS(null, name).trim()) {
+            case "true", "1" -> Boolean.TRUE;
+            case "false", "0" -> Boolean.FALSE;
+            default -> null;
+        };
     }
 
     private static boolean freshnessAllows(@Nullable Instant validUntil, @NonNull Instant now,
@@ -360,9 +388,14 @@ public final class SamlIdentityProviderMetadata {
     private static @Nullable URI endpoint(@NonNull String text) {
         try {
             URI value = URI.create(text);
-            return "https".equalsIgnoreCase(value.getScheme()) && value.getHost() != null
-                    && value.getRawUserInfo() == null && value.getRawFragment() == null ? value : null;
+            return isHttpsEndpoint(value) ? value : null;
         } catch (IllegalArgumentException exception) { return null; }
+    }
+
+    static boolean isHttpsEndpoint(@NonNull URI value) {
+        return "https".equalsIgnoreCase(value.getScheme()) && value.getHost() != null
+                && value.getPort() != 0 && value.getPort() <= 65_535
+                && value.getRawUserInfo() == null && value.getRawFragment() == null;
     }
 
     private static @Nullable X509Certificate certificate(@NonNull Element descriptor) {
@@ -486,6 +519,63 @@ public final class SamlIdentityProviderMetadata {
      * @since 1.0.0
      */
     public @NonNull Optional<@NonNull Instant> getValidUntil() { return Optional.ofNullable(validUntil); }
+
+    /**
+     * Computes the earliest applicable metadata {@code cacheDuration} from the original trusted
+     * acquisition time. Pinned parsing includes only attributes covered by the verified signature.
+     * Years and months follow the UTC calendar. A zero duration requests immediate refresh.
+     * The result is a retrieval hint independent of {@link #getValidUntil()}.
+     * @param acquiredAt original trusted retrieval time
+     * @return earliest advertised refresh time, or empty if no covered duration applies
+     * @since 1.1.0
+     */
+    public @NonNull Optional<@NonNull Instant> getCacheRefreshAt(@NonNull Instant acquiredAt) {
+        Objects.requireNonNull(acquiredAt);
+        return cacheDurations.stream().map(duration -> duration.after(acquiredAt)).min(Instant::compareTo);
+    }
+
+    private record CacheDuration(long months, @NonNull Duration elapsed) {
+        private static @Nullable CacheDuration parse(@NonNull String value) {
+            if (value.length() > 128) return null;
+            try {
+                var xml = DatatypeFactory.newDefaultInstance().newDuration(value.trim());
+                if (xml.getSign() < 0) return null;
+                long months = Math.addExact(Math.multiplyExact(integer(xml, DatatypeConstants.YEARS), 12),
+                        integer(xml, DatatypeConstants.MONTHS));
+                var seconds = (BigDecimal) xml.getField(DatatypeConstants.SECONDS);
+                Duration elapsed = Duration.ofDays(integer(xml, DatatypeConstants.DAYS))
+                        .plusHours(integer(xml, DatatypeConstants.HOURS)).plusMinutes(integer(xml, DatatypeConstants.MINUTES));
+                if (seconds != null) elapsed = elapsed.plusSeconds(seconds.toBigInteger().longValueExact())
+                        .plusNanos(seconds.remainder(BigDecimal.ONE).movePointRight(9).longValue());
+                return new CacheDuration(months, elapsed);
+            } catch (IllegalArgumentException invalid) {
+                return null;
+            } catch (ArithmeticException overflow) {
+                // Every component is nonnegative. A long overflow places the sum beyond Instant.MAX.
+                return new CacheDuration(0, Duration.ofSeconds(Long.MAX_VALUE));
+            }
+        }
+
+        private static long integer(javax.xml.datatype.@NonNull Duration value, DatatypeConstants.@NonNull Field field) {
+            BigInteger number = (BigInteger) value.getField(field);
+            return number == null ? 0 : number.longValueExact();
+        }
+
+        private @NonNull Instant after(@NonNull Instant acquiredAt) {
+            try {
+                if (months == 0) return acquiredAt.plus(elapsed);
+                // Gregorian months repeat every 400 years, including the month-end adjustment.
+                // Use an equivalent date in that cycle so every Instant has a representable LocalDate.
+                long day = Math.floorDiv(acquiredAt.getEpochSecond(), 86_400L);
+                LocalDate start = LocalDate.ofEpochDay(Math.floorMod(day, 146_097L));
+                long days = Math.multiplyExact(months / 4_800, 146_097L);
+                days = Math.addExact(days, ChronoUnit.DAYS.between(start, start.plusMonths(months % 4_800)));
+                return acquiredAt.plus(days, ChronoUnit.DAYS).plus(elapsed);
+            } catch (DateTimeException | ArithmeticException overflow) {
+                return Instant.MAX;
+            }
+        }
+    }
     /**
      * Returns literal identifier scopes advertised by this metadata. The application still
      * approves the scopes before building a connection.

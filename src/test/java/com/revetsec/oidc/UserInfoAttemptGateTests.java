@@ -31,6 +31,21 @@ final class UserInfoAttemptGateTests {
 	private static @NonNull Deadline deadline() { return Deadline.fromNow(Duration.ofSeconds(10)); }
 	private static @NonNull OAuthException failure() { return OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.NETWORK_FAILURE); }
 	@Test
+	void abandonedRecoveryProbeAllowsAnotherProbeWithoutChangingEndpointHealth() {
+		AtomicLong time = new AtomicLong();
+		UserInfoAttemptGate gate = new UserInfoAttemptGate(Duration.ofSeconds(1), time::get);
+		gate.failed(gate.acquire(deadline(), REQUEST), failure());
+		time.set(Duration.ofSeconds(1).toNanos());
+		var abandoned = gate.acquire(deadline(), REQUEST);
+		gate.abandon(abandoned);
+		var replacement = gate.acquire(deadline(), REQUEST);
+		gate.abandon(abandoned);
+		assertEquals(OAuthException.Reason.ATTEMPT_LIMIT,
+				assertThrows(OAuthException.class, () -> gate.acquire(deadline(), REQUEST)).getReason());
+		gate.healthy(replacement);
+	}
+
+	@Test
 	void concurrentHealthyCompletionDoesNotMaskANewFailureAndOldSuccessCannotClearIt() {
 		AtomicLong time = new AtomicLong(); UserInfoAttemptGate gate = new UserInfoAttemptGate(Duration.ofSeconds(1), time::get);
 		UserInfoAttemptGate.Attempt first = gate.acquire(deadline(), REQUEST), second = gate.acquire(deadline(), REQUEST), third = gate.acquire(deadline(), REQUEST);
@@ -59,6 +74,23 @@ final class UserInfoAttemptGateTests {
 		gate.healthy(gate.acquire(deadline(), REQUEST)); gate.failed(gate.acquire(deadline(), REQUEST), failure());
 		time.addAndGet(Duration.ofSeconds(1).toNanos()); gate.healthy(gate.acquire(deadline(), REQUEST));
 	}
+	@Test
+	void cachedRetryHintCountsDownToZeroWhileTheLocalCooldownContinues() {
+		AtomicLong time = new AtomicLong();
+		UserInfoAttemptGate gate = new UserInfoAttemptGate(Duration.ofSeconds(10), time::get);
+		OAuthException received = OidcTransactionAccess.get().endpointStatusFailure(429, Duration.ofSeconds(4));
+		gate.failed(gate.acquire(deadline(), REQUEST), received);
+		time.set(Duration.ofMillis(2500).toNanos());
+		var cached = assertThrows(OAuthErrorResponseException.class, () -> gate.acquire(deadline(), REQUEST));
+		assertEquals(Duration.ofMillis(1500), cached.getRetryAfter().orElseThrow());
+		time.set(Duration.ofSeconds(5).toNanos());
+		cached = assertThrows(OAuthErrorResponseException.class, () -> gate.acquire(deadline(), REQUEST));
+		assertEquals(Duration.ZERO, cached.getRetryAfter().orElseThrow());
+		time.set(Duration.ofSeconds(10).toNanos());
+		gate.failed(gate.acquire(deadline(), REQUEST), OidcTransactionAccess.get().endpointStatusFailure(429, null));
+		assertTrue(assertThrows(OAuthErrorResponseException.class, () -> gate.acquire(deadline(), REQUEST)).getRetryAfter().isEmpty());
+	}
+
 	@Test
 	void retryAfterIsCappedAtTenMinutesAndNeverShortensNormalBackoff() {
 		for (Duration retry : new Duration[]{Duration.ofDays(1000), Duration.ZERO}) {

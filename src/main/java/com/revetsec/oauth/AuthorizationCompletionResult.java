@@ -18,6 +18,7 @@ package com.revetsec.oauth;
 
 import org.jspecify.annotations.NonNull;
 import javax.annotation.concurrent.Immutable;
+import java.util.Map;
 import static java.util.Objects.requireNonNull;
 
 /**
@@ -40,10 +41,6 @@ public abstract sealed class AuthorizationCompletionResult permits Authorization
 		return new Succeeded(requireNonNull(tokens));
 	}
 
-	static @NonNull AuthorizationCompletionResult fromDenial() {
-		return new Denied();
-	}
-
 	static @NonNull AuthorizationCompletionResult fromReason(OAuthException.@NonNull Reason reason) {
 		return new Rejected(requireNonNull(reason));
 	}
@@ -52,8 +49,10 @@ public abstract sealed class AuthorizationCompletionResult permits Authorization
 		return new Failed(requireNonNull(reason));
 	}
 
-	static @NonNull AuthorizationCompletionResult fromAuthorizationError(@NonNull OAuthEndpointError error) {
-		return new RejectedAuthorizationError(requireNonNull(error));
+	static @NonNull AuthorizationCompletionResult fromAuthorizationError(@NonNull OAuthEndpointError error,
+			@NonNull Map<@NonNull String, @NonNull String> applicationData) {
+		return error == OAuthEndpointError.ACCESS_DENIED ? new Denied(applicationData)
+				: new RejectedAuthorizationError(error, applicationData);
 	}
 	static @NonNull AuthorizationCompletionResult fromEndpoint(@NonNull OAuthErrorResponseException failure) {
 		return new RejectedEndpoint(OAuthEndpointError.fromWireValue(failure.getErrorCode().orElse("")), failure.getStatus());
@@ -94,7 +93,17 @@ public abstract sealed class AuthorizationCompletionResult permits Authorization
 	 */
 	@Immutable
 	public static final class Denied extends AuthorizationCompletionResult {
-		private Denied() {  }
+		private final @NonNull Map<@NonNull String, @NonNull String> applicationData;
+		private Denied(@NonNull Map<@NonNull String, @NonNull String> applicationData) {
+			this.applicationData = Map.copyOf(applicationData);
+		}
+
+		/**
+		 * Returns the application data saved when this browser transaction began.
+		 * @return immutable application data from the checked pending authorization
+		 * @since 1.1.0
+		 */
+		public @NonNull Map<@NonNull String, @NonNull String> getApplicationData() { return this.applicationData; }
 	}
 
 	/**
@@ -141,7 +150,19 @@ public abstract sealed class AuthorizationCompletionResult permits Authorization
 	@Immutable
 	public static final class RejectedAuthorizationError extends AuthorizationCompletionResult {
 		private final @NonNull OAuthEndpointError error;
-		private RejectedAuthorizationError(@NonNull OAuthEndpointError error) { this.error = requireNonNull(error); }
+		private final @NonNull Map<@NonNull String, @NonNull String> applicationData;
+		private RejectedAuthorizationError(@NonNull OAuthEndpointError error, @NonNull Map<@NonNull String, @NonNull String> applicationData) {
+			this.error = requireNonNull(error);
+			this.applicationData = Map.copyOf(applicationData);
+		}
+
+		/**
+		 * Returns the application data saved when this browser transaction began.
+		 * @return immutable application data from the checked pending authorization
+		 * @since 1.1.0
+		 */
+		public @NonNull Map<@NonNull String, @NonNull String> getApplicationData() { return this.applicationData; }
+
 		/**
 		 * Returns the fixed authorization error; unknown extension codes share one fallback.
 		 * @return authorization error

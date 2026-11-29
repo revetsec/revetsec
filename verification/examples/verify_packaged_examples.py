@@ -25,10 +25,11 @@ import subprocess
 import sys
 
 try:
+    import artifact_names
     import adapter_compatibility
     import framework_artifact
 except ModuleNotFoundError:  # Also support importing the builder from repository-root tests.
-    from verification.examples import adapter_compatibility, framework_artifact
+    from verification.examples import adapter_compatibility, artifact_names, framework_artifact
 
 ROOT = Path(__file__).resolve().parents[2]
 PINS = json.loads((ROOT / "examples/pins.json").read_text())
@@ -38,13 +39,23 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def select_core_revision(source, requested, examples_pom):
+    head = subprocess.check_output(["git", "-C", str(source), "rev-parse", "--verify", "HEAD^{commit}"],
+                                   text=True).strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", head) or (requested is not None and requested != head):
+        raise ValueError("Core source must match its exact revision")
+    if artifact_names.project_jar(source / "pom.xml") != artifact_names.example_jars(examples_pom)["core"]:
+        raise ValueError("Core source version must match the examples' revetsec.version")
+    return head
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--maven", required=True, type=Path)
     parser.add_argument("--java-home", required=True, type=Path)
     parser.add_argument("--core-source", required=True, type=Path)
-    parser.add_argument("--core-revision", help="Exact core commit for this build; defaults to the recorded pin")
+    parser.add_argument("--core-revision", help="Exact core commit for this build; defaults to the selected core checkout's HEAD")
     parser.add_argument("--adapter-source", required=True, type=Path)
     parser.add_argument("--framework-jar", required=True, type=Path)
     parser.add_argument("--framework-pom", required=True, type=Path)
@@ -61,7 +72,11 @@ def main():
     compiler_version = re.fullmatch(r"javac (\d+)(?:\..*)?", compiler)
     if compiler_version is None or int(compiler_version.group(1)) < PINS["framework"]["minimum_java"]:
         parser.error("Soklet applications require JDK 21 or newer; core remains compatible with Java 17")
-    pins = {**PINS, "core": {**PINS["core"], "revision": args.core_revision or PINS["core"]["revision"]}}
+    try:
+        revision = select_core_revision(args.core_source, args.core_revision, ROOT / "examples/pom.xml")
+    except (ValueError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
+    pins = {**PINS, "core": {**PINS["core"], "revision": revision}}
     args.work.mkdir(parents=True, mode=0o700)
     env = {**os.environ, "JAVA_HOME": str(args.java_home),
            "PATH": str(args.java_home / "bin") + os.pathsep + os.environ["PATH"]}
@@ -104,7 +119,7 @@ def main():
         command.append("-o")
     if args.repository_tail:
         command.append("-Dmaven.repo.local.tail=" + str(args.repository_tail.resolve()))
-    core = copy_source("core", args.core_source, require_exact=args.core_revision is not None)
+    core = copy_source("core", args.core_source, require_exact=True)
     adapter = copy_source("adapter", args.adapter_source)
     run("core-install", command + ["-DskipTests", "clean", "install"], core)
     framework_jar = args.framework_jar.resolve()
@@ -117,6 +132,9 @@ def main():
     framework_path.mkdir(parents=True, exist_ok=True)
     shutil.copy2(framework_jar, framework_path / "soklet-4.0.0.jar")
     shutil.copy2(framework_pom, framework_path / "soklet-4.0.0.pom")
+    # Use the selected core build for both the pinned adapter tests and the examples.
+    core_version = artifact_names.project_version(core / "pom.xml")
+    command += ["-Drevetsec.version=" + core_version]
     # The adapter's Soklet dependency is provided scope, but javac still needs
     # the published Central framework artifact in this private repository.
     compatibility = adapter_compatibility.prepare_adapter(core, adapter, pins["adapter"]["revision"])
@@ -152,9 +170,15 @@ def main():
             audit_classpath.read_text(), str(checker), str(source_list), str(audit_classpath),
             str(example / "target/nullability-audit.json"), "21"], example)
         dependencies = [Path(x) for x in (example / "target/runtime-classpath.txt").read_text().strip().split(os.pathsep)]
-        expected = {"revetsec-1.0.0.jar", "revetsec-soklet-1.0.0.jar", "soklet-4.0.0.jar"}
+        expected = {artifact_names.project_jar(core / "pom.xml"), artifact_names.project_jar(adapter / "pom.xml"),
+                    "soklet-" + pins["framework"]["version"] + ".jar"}
         if len(dependencies) != 3 or {x.name for x in dependencies} != expected:
             raise RuntimeError("Unexpected runtime dependencies for " + name)
+        for built in (core, adapter):
+            name_in_repo = artifact_names.project_jar(built / "pom.xml")
+            resolved = next(path for path in dependencies if path.name == name_in_repo)
+            if sha(resolved) != sha(built / "target" / name_in_repo):
+                raise RuntimeError("Runtime differs from the selected build: " + name_in_repo)
         framework_dependency = next(x for x in dependencies if x.name.startswith("soklet-"))
         if framework_artifact.jar_coordinates(framework_dependency) != pins["framework"]["coordinates"]:
             raise RuntimeError("Runtime framework artifact is not " + pins["framework"]["coordinates"])

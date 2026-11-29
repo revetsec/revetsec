@@ -21,11 +21,14 @@ import com.revetsec.internal.crypto.SealedStateType;
 import com.revetsec.internal.crypto.UnsealException;
 import com.revetsec.internal.crypto.ConstantTime;
 import com.revetsec.internal.http.Deadline;
+import com.revetsec.internal.oauth.OAuthClock;
 import org.jspecify.annotations.NonNull;
 
 import javax.annotation.concurrent.ThreadSafe;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Optional;
 
 import static java.util.Objects.requireNonNull;
@@ -49,13 +52,15 @@ final class PendingAuthorizationResolver {
 		requireNonNull(deadline);
 		if (callbackState.isEmpty())
 			throw OAuthValidationException.fromReason(OAuthException.Reason.STATE_MISMATCH);
+		// Sample before consuming single-use state, then check freshness again after opening it.
+		Instant openingTime = OAuthClock.read(clock);
 		String encoded;
 		if (source.store() != null) {
 			Optional<String> consumed;
 			try {
-				if (deadline.isExpired()) throw PendingAuthorizationStoreException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_STORE_UNAVAILABLE);
+				checkStoreBudget(deadline);
 				consumed = requireNonNull(source.store().consume(requireNonNull(source.browserBinding()), callbackState, deadline.remaining()));
-				if (deadline.isExpired()) throw PendingAuthorizationStoreException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_STORE_UNAVAILABLE);
+				checkStoreBudget(deadline);
 			} catch (VirtualMachineError fatal) {
 				throw fatal;
 			} catch (PendingAuthorizationStoreException failure) {
@@ -71,7 +76,7 @@ final class PendingAuthorizationResolver {
 			try {
 				encoded = SealedStateAccess.get().unseal(requireNonNull(source.sealer()),
 						SealedStateType.PENDING_AUTHORIZATION, requireNonNull(source.sealedForm()),
-						requireNonNull(source.context()), clock);
+						requireNonNull(source.context()), Clock.fixed(openingTime, ZoneOffset.UTC));
 			} catch (UnsealException exception) {
 				throw OAuthValidationException.fromReason(exception.getKind() == UnsealException.Kind.EXPIRED
 						? OAuthException.Reason.PENDING_AUTHORIZATION_EXPIRED
@@ -90,8 +95,21 @@ final class PendingAuthorizationResolver {
 		PendingAuthorization pending = decoded.pending();
 		if (!ConstantTime.isEqual(pending.state(), callbackState))
 			throw OAuthValidationException.fromReason(OAuthException.Reason.STATE_MISMATCH);
-		if (!clock.instant().isBefore(pending.getExpiresAt()))
+		if (!openingTime.isBefore(pending.getExpiresAt()))
 			throw OAuthValidationException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_EXPIRED);
+		if (openingTime.isBefore(pending.getCreatedAt()))
+			throw OAuthConfigurationException.fromReason(OAuthException.Reason.CLOCK_UNAVAILABLE);
+		Instant readyAt = OAuthClock.read(clock);
+		if (readyAt.isBefore(openingTime))
+			throw OAuthConfigurationException.fromReason(OAuthException.Reason.CLOCK_UNAVAILABLE);
+		if (!readyAt.isBefore(pending.getExpiresAt()))
+			throw OAuthValidationException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_EXPIRED);
+		ClientAssertionPreparation.checkActive(deadline);
 		return pending;
+	}
+
+	private static void checkStoreBudget(@NonNull Deadline deadline) {
+		if (deadline.isExpired() || Thread.currentThread().isInterrupted())
+			throw PendingAuthorizationStoreException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_STORE_UNAVAILABLE);
 	}
 }

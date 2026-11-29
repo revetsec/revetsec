@@ -130,6 +130,123 @@ final class KeycloakOAuthIT {
 	}
 
 	@Test
+	void deviceAuthorizationCompletesAfterBrowserApproval() throws Exception {
+		OAuthClient device = client("revetsec-device-client", ClientAuthentication.noneInstance());
+		var start = device.beginDeviceAuthorizationResult(TokenRequestOptions.builder().build());
+		DeviceAuthorization grant = assertInstanceOf(DeviceAuthorizationResult.Started.class, start,
+				start::toString).getAuthorization();
+		assertFalse(grant.getUserCode().isEmpty());
+		var initial = assertInstanceOf(DeviceTokenPollResult.Retryable.class, grant.pollResult());
+		java.util.concurrent.TimeUnit.NANOSECONDS.sleep(initial.getRetryAfter().toNanos());
+		var pending = assertInstanceOf(DeviceTokenPollResult.Retryable.class, grant.pollResult());
+		assertEquals(DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING, pending.getReason());
+		// The pinned verification page accepts the complete link, signs in the test user and requests consent.
+		HttpClient browser = TestTls.httpClientBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
+		URI verification = grant.getVerificationUriComplete().orElseThrow();
+		assertEquals("https", verification.getScheme());
+		assertEquals(URI.create(issuer).getRawAuthority(), verification.getRawAuthority());
+		var page = followProviderRedirects(browser, browser.send(HttpRequest.newBuilder(verification).GET().build(),
+				HttpResponse.BodyHandlers.ofString()));
+		Matcher login = LOGIN_FORM.matcher(page.body());
+		assertTrue(login.find(), "The device verification page should present the login form");
+		page = followProviderRedirects(browser, sendProviderForm(browser, page.uri(), login.group(1),
+				"username=test-user&password=test-only-password-not-a-secret&credentialId="));
+		assertTrue(page.body().contains("kc-oauth"), "Expected Keycloak to request device approval after sign-in");
+		Matcher form = POST_FORM.matcher(page.body());
+		assertTrue(form.find(), "Expected the device consent form");
+		String action = attribute(form.group().substring(0, form.group().indexOf('>') + 1), "action");
+		Matcher inputs = INPUT.matcher(form.group(1));
+		String consent = "accept=Yes";
+		while (inputs.find()) {
+			String input = inputs.group();
+			if (input.contains("name=\"code\"")) consent += "&code=" + encode(attribute(input, "value"));
+		}
+		page = followProviderRedirects(browser, sendProviderForm(browser, page.uri(), action, consent));
+		assertEquals(200, page.statusCode());
+		java.util.concurrent.TimeUnit.NANOSECONDS.sleep(pending.getRetryAfter().toNanos());
+		TokenResponse tokens = assertInstanceOf(DeviceTokenPollResult.Succeeded.class, grant.pollResult()).getTokens();
+		assertFalse(tokens.getAccessToken().getValue().isEmpty());
+		assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, grant.pollResult()).getReason());
+	}
+
+	private static @NonNull HttpResponse<@NonNull String> sendProviderForm(@NonNull HttpClient browser,
+			@NonNull URI pageUri, @NonNull String rawAction, @NonNull String body) throws Exception {
+		URI action = pageUri.resolve(rawAction.replace("&amp;", "&"));
+		assertEquals("https", action.getScheme());
+		assertEquals(URI.create(issuer).getRawAuthority(), action.getRawAuthority());
+		return browser.send(HttpRequest.newBuilder(action).header("Content-Type", "application/x-www-form-urlencoded")
+				.POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+	}
+
+	private static @NonNull HttpResponse<@NonNull String> followProviderRedirects(@NonNull HttpClient browser,
+			@NonNull HttpResponse<@NonNull String> initial) throws Exception {
+		HttpResponse<String> page = initial;
+		for (int i = 0; i < 8 && (page.statusCode() == 302 || page.statusCode() == 303); i++) {
+			URI target = page.uri().resolve(page.headers().firstValue("Location").orElseThrow());
+			assertEquals("https", target.getScheme());
+			assertEquals(URI.create(issuer).getRawAuthority(), target.getRawAuthority());
+			page = browser.send(HttpRequest.newBuilder(target).GET().build(), HttpResponse.BodyHandlers.ofString());
+		}
+		return page;
+	}
+
+	@Test
+	void pushedOidcLoginCompletesWithRequiredParAndPkce() throws Exception {
+		String clientId = "revetsec-par-client";
+		ClientAuthentication credentials = ClientAuthentication.fromClientSecretBasic("test-only-par-client-secret");
+		URI direct = oidcClient(clientId, credentials).build().beginAuthentication().getAuthorizationUri();
+		var refused = TestTls.httpClient().send(HttpRequest.newBuilder(direct).GET().build(), HttpResponse.BodyHandlers.ofString());
+		assertEquals("invalid_request", queryResponse(refused).getError().orElseThrow());
+
+		OidcClient client = oidcClient(clientId, credentials).requirePushedAuthorizationRequests(true).build();
+		AuthorizationRedirect begin = client.beginAuthentication();
+		URI authorization = begin.getAuthorizationUri();
+		QueryParameters query = QueryParameters.parse(authorization.getRawQuery());
+		assertEquals(Set.of("client_id", "request_uri"), query.getValuesByName().keySet());
+		assertEquals(java.util.List.of(clientId), query.getValues("client_id"));
+		assertEquals(1, query.getValues("request_uri").size());
+		assertTrue(URI.create(query.getValues("request_uri").get(0)).isAbsolute());
+
+		StateSealer sealer = TestSealers.fromFixedKey();
+		String sealed = begin.getPendingAuthorization().toSealedForm(sealer, clientId);
+		OidcAuthentication auth = assertInstanceOf(OidcAuthenticationResult.Succeeded.class,
+				client.completeAuthenticationResult(queryResponse(login(authorization)),
+						PendingAuthorizationSource.fromSealedForm(sealed, sealer, clientId), CALLBACK)).getAuthentication();
+		assertEquals(issuer, auth.getIssuer());
+		checkUserInfo(client, auth, false);
+	}
+
+	@Test
+	void signupOpensProviderRegistrationAndCompletesAuthentication() throws Exception {
+		String clientId = "revetsec-par-client";
+		OidcClient client = oidcClient(clientId, ClientAuthentication.fromClientSecretBasic("test-only-par-client-secret"))
+				.requirePushedAuthorizationRequests(true).build();
+		AuthorizationRedirect begin = client.beginAuthentication(OidcAuthenticationOptions.builder().prompt("create").build());
+		StateSealer sealer = TestSealers.fromFixedKey();
+		String sealed = begin.getPendingAuthorization().toSealedForm(sealer, "signup");
+
+		HttpClient browser = TestTls.httpClientBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
+		var page = followProviderRedirects(browser, browser.send(HttpRequest.newBuilder(begin.getAuthorizationUri()).GET().build(),
+				HttpResponse.BodyHandlers.ofString()));
+		assertEquals(200, page.statusCode());
+		Matcher form = POST_FORM.matcher(page.body());
+		assertTrue(form.find());
+		String opening = form.group().substring(0, form.group().indexOf('>') + 1);
+		assertEquals("kc-register-form", attribute(opening, "id"));
+		assertEquals("post", attribute(opening, "method").toLowerCase(java.util.Locale.ROOT));
+		String email = "signup-fixture@example.test";
+		String data = "username=signup-fixture&firstName=Signup&lastName=Fixture&email=" + encode(email)
+				+ "&password=test-only-signup-secret&password-confirm=test-only-signup-secret";
+		var response = queryResponse(sendProviderForm(browser, page.uri(), attribute(opening, "action"), data));
+		OidcAuthentication auth = assertInstanceOf(OidcAuthenticationResult.Succeeded.class, client.completeAuthenticationResult(
+				response, PendingAuthorizationSource.fromSealedForm(sealed, sealer, "signup"), CALLBACK)).getAuthentication();
+		assertEquals(issuer, auth.getIssuer());
+		var info = assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(auth)).getUserInfo();
+		assertEquals(auth.getSubject(), info.getSubject());
+		assertEquals(email, assertInstanceOf(com.revetsec.json.JsonString.class, info.getClaims().find("email").orElseThrow()).getValue());
+	}
+
+	@Test
 	void confidentialAndPublicCodeFlowsRefreshAndRevocation() throws Exception {
 		TokenResponse confidential = completeCodeFlow("revetsec-test-client",
 				ClientAuthentication.fromClientSecretBasic("test-only-client-secret-not-a-real-secret"));
@@ -316,7 +433,8 @@ final class KeycloakOAuthIT {
 
 	private static @NonNull HttpResponse<@NonNull String> login(@NonNull URI authorization) throws Exception {
 		HttpClient browser = TestTls.httpClientBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
-		HttpResponse<String> page = browser.send(HttpRequest.newBuilder(authorization).GET().build(), HttpResponse.BodyHandlers.ofString());
+		HttpResponse<String> page = followProviderRedirects(browser, browser.send(
+				HttpRequest.newBuilder(authorization).GET().build(), HttpResponse.BodyHandlers.ofString()));
 		assertEquals(200, page.statusCode());
 		Matcher form = LOGIN_FORM.matcher(page.body()); assertTrue(form.find());
 		URI action = URI.create(form.group(1).replace("&amp;", "&"));

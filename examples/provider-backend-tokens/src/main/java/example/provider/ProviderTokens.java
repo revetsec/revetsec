@@ -56,6 +56,7 @@ final class ProviderTokens {
         budget.check();
         if(!(result instanceof JwtValidationResult.Succeeded success))return null;
         JwtClaims claims=success.getJwt().getClaims();String expected=provider==BackendApplication.Provider.GOOGLE?this.googleAudience:this.appleAudience;
+        if(claims.getClaim("events").isPresent())return null;
         if(!claims.getAudiences().equals(List.of(expected))||!same(nonce,text(claims,"nonce")))return null;
         String subject=claims.getSubject().orElse("");
         if(subject.isEmpty()||subject.length()>255||!subject.chars().allMatch(c->c>=0x21&&c<=0x7e))return null;

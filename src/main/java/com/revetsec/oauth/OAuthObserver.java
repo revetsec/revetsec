@@ -98,6 +98,11 @@ public interface OAuthObserver extends JoseObserver {
 	 * @since 1.0.0
 	 */
 	default void didUseUnencodedBasic() { }
+	/** Called once after a client successfully enables Google device authorization compatibility.
+	 * @since 1.1.0
+	 */
+	default void didEnableGoogleDeviceAuthorizationCompatibility() { }
+
 	/**
 	 * Called once after a client successfully enables endpoint-audience assertion compatibility.
 	 * @param audience TOKEN_ENDPOINT compatibility selection

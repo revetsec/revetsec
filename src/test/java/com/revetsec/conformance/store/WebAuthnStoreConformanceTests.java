@@ -13,7 +13,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.revetsec.webauthn;
+package com.revetsec.conformance.store;
+
+import com.revetsec.webauthn.WebAuthnStore;
+import com.revetsec.webauthn.WebAuthnStoreCommitReceipt;
+import com.revetsec.webauthn.WebAuthnStoreCommitResult;
+import com.revetsec.webauthn.WebAuthnStoreEntry;
+import com.revetsec.webauthn.WebAuthnStoreKey;
+import com.revetsec.webauthn.WebAuthnStoreReadResult;
+import com.revetsec.webauthn.WebAuthnStoreSnapshot;
+import com.revetsec.webauthn.WebAuthnStoreWrite;
 
 import com.revetsec.StoreTemporalCondition;
 import com.revetsec.StoreTimeObservation;
@@ -36,15 +45,17 @@ import static org.junit.jupiter.api.Assertions.*;
 @javax.annotation.concurrent.NotThreadSafe
 public abstract class WebAuthnStoreConformanceTests {
  protected static final @NonNull Duration BUDGET=Duration.ofSeconds(5);
- protected static final @NonNull WebAuthnStoreKey ROOT=WebAuthnStoreKey.forNamespaceClock("conformance", "login.example.com");
- protected static final @NonNull WebAuthnStoreKey FIRST=WebAuthnStoreKey.forCredential("conformance", "login.example.com",new byte[]{1});
- protected static final @NonNull WebAuthnStoreKey SECOND=WebAuthnStoreKey.forCredential("conformance", "login.example.com",new byte[]{2});
+ protected static final @NonNull String NAMESPACE="conformance";
+ protected static final @NonNull String RP_ID="login.example.com";
+ protected static final @NonNull WebAuthnStoreKey ROOT=WebAuthnStoreKey.forNamespaceClock(NAMESPACE, RP_ID);
+ protected static final @NonNull WebAuthnStoreKey FIRST=WebAuthnStoreKey.forCredential(NAMESPACE, RP_ID,new byte[]{1});
+ protected static final @NonNull WebAuthnStoreKey SECOND=WebAuthnStoreKey.forCredential(NAMESPACE, RP_ID,new byte[]{2});
 
  protected abstract @NonNull WebAuthnStore newStore();
- protected abstract @NonNull WebAuthnStore newStoreWithEntryLimit(int maximumEntries);
+ protected abstract @NonNull WebAuthnStore newStoreWithEntryLimit(@NonNull Integer maximumEntries);
  protected abstract void advanceAuthorityPast(@NonNull WebAuthnStore store,@NonNull Instant exclusiveEnd)throws Exception;
 
- @Test void completeReadSetConflictCancelsTheWholeWrite() {
+ @Test protected final void completeReadSetConflictCancelsTheWholeWrite() {
   WebAuthnStore store=initialized();
   WebAuthnStoreSnapshot before=snapshot(store,Set.of(ROOT,FIRST,SECOND));
   assertEquals(Set.of(ROOT,FIRST,SECOND),before.getEntries().keySet());
@@ -61,23 +72,45 @@ public abstract class WebAuthnStoreConformanceTests {
   assertArrayEquals(new byte[]{22},present(after,SECOND).getSealedBytes());
  }
 
- @Test void barrierChecksPredicatesWithoutRewritingVersions() {
+ @Test protected final void changedReadOnlyCredentialInvalidatesAWriteAndABarrier() {
+  WebAuthnStore store = initialized();
+  WebAuthnStoreSnapshot empty = snapshot(store, Set.of(ROOT, SECOND));
+  assertEquals(WebAuthnStoreCommitResult.COMMITTED, store.compareAndCommit(write(empty,
+    List.of(WebAuthnStoreWrite.Mutation.insert(SECOND, new byte[]{21}))), BUDGET).getStatus());
+
+  WebAuthnStoreSnapshot observed = snapshot(store, Set.of(ROOT, FIRST, SECOND));
+  WebAuthnStoreWrite insert = write(observed, List.of(WebAuthnStoreWrite.Mutation.insert(FIRST, new byte[]{11})));
+  WebAuthnStoreWrite barrier = write(observed, List.of());
+  WebAuthnStoreWrite replacement = write(observed, List.of(WebAuthnStoreWrite.Mutation.replace(SECOND, new byte[]{22})));
+  WebAuthnStoreCommitReceipt committed = store.compareAndCommit(replacement, BUDGET);
+  assertEquals(WebAuthnStoreCommitResult.COMMITTED, committed.getStatus());
+  StoreTimingAssertions.assertValidated(observed.getTimeObservation(), replacement.getTemporalCondition(), committed.getTiming().orElseThrow());
+
+  assertEquals(WebAuthnStoreCommitResult.CONFLICT, store.compareAndCommit(insert, BUDGET).getStatus());
+  assertEquals(WebAuthnStoreCommitResult.CONFLICT, store.compareAndCommit(barrier, BUDGET).getStatus());
+  WebAuthnStoreSnapshot after = snapshot(store, Set.of(FIRST, SECOND));
+  assertInstanceOf(WebAuthnStoreEntry.Absent.class, after.getEntry(FIRST));
+  assertArrayEquals(new byte[]{22}, present(after, SECOND).getSealedBytes());
+ }
+
+ @Test protected final void barrierChecksPredicatesWithoutRewritingVersions() {
   WebAuthnStore store=initialized();
   WebAuthnStoreSnapshot empty=snapshot(store,Set.of(ROOT,FIRST));
   assertEquals(WebAuthnStoreCommitResult.COMMITTED,store.compareAndCommit(write(empty,
     List.of(WebAuthnStoreWrite.Mutation.insert(FIRST,new byte[]{31}))),BUDGET).getStatus());
   WebAuthnStoreSnapshot before=snapshot(store,Set.of(ROOT,FIRST));
   byte[] rootVersion=present(before,ROOT).getVersion(),firstVersion=present(before,FIRST).getVersion();
-  WebAuthnStoreCommitReceipt receipt=store.compareAndCommit(write(before,List.of()),BUDGET);
+  WebAuthnStoreWrite barrier=write(before,List.of());
+  WebAuthnStoreCommitReceipt receipt=store.compareAndCommit(barrier,BUDGET);
   assertEquals(WebAuthnStoreCommitResult.COMMITTED,receipt.getStatus());
-  assertTrue(receipt.getTiming().isPresent());
+  StoreTimingAssertions.assertValidated(before.getTimeObservation(), barrier.getTemporalCondition(), receipt.getTiming().orElseThrow());
   WebAuthnStoreSnapshot after=snapshot(store,Set.of(ROOT,FIRST));
   assertArrayEquals(rootVersion,present(after,ROOT).getVersion());
   assertArrayEquals(firstVersion,present(after,FIRST).getVersion());
   assertArrayEquals(new byte[]{31},present(after,FIRST).getSealedBytes());
  }
 
- @Test void futureFloorAndEmptyBudgetRefuseWithoutAnyWrite() {
+ @Test protected final void futureFloorAndEmptyBudgetRefuseWithoutAnyWrite() {
   WebAuthnStore store=initialized();
   WebAuthnStoreSnapshot before=snapshot(store,Set.of(ROOT,FIRST));
   StoreTimeObservation.Healthy observed=assertInstanceOf(StoreTimeObservation.Healthy.class,before.getTimeObservation());
@@ -91,7 +124,7 @@ public abstract class WebAuthnStoreConformanceTests {
   assertInstanceOf(WebAuthnStoreEntry.Absent.class,snapshot(store,Set.of(FIRST)).getEntry(FIRST));
  }
 
- @Test void expiredExclusiveWindowRefusesWithoutMutation() throws Exception {
+ @Test protected final void expiredExclusiveWindowRefusesWithoutMutation() throws Exception {
   WebAuthnStore store=initialized();
   WebAuthnStoreSnapshot before=snapshot(store,Set.of(ROOT,FIRST));
   StoreTimeObservation.Healthy observed=assertInstanceOf(StoreTimeObservation.Healthy.class,before.getTimeObservation());
@@ -104,7 +137,7 @@ public abstract class WebAuthnStoreConformanceTests {
   assertInstanceOf(WebAuthnStoreEntry.Absent.class,snapshot(store,Set.of(FIRST)).getEntry(FIRST));
  }
 
- @Test void capacityRefusalPreservesTheNamespaceRoot() {
+ @Test protected final void capacityRefusalPreservesTheNamespaceRoot() {
   WebAuthnStore store=newStoreWithEntryLimit(1);
   assertEquals(WebAuthnStoreCommitResult.COMMITTED,store.compareAndCommit(write(snapshot(store,Set.of(ROOT)),
     List.of(WebAuthnStoreWrite.Mutation.insert(ROOT,new byte[]{1}))),BUDGET).getStatus());
@@ -116,7 +149,7 @@ public abstract class WebAuthnStoreConformanceTests {
   assertInstanceOf(WebAuthnStoreEntry.Absent.class,after.getEntry(FIRST));
  }
 
- @Test void sameAbsenceHasOneWinnerAndReplacementChangesVersion() throws Exception {
+ @Test protected final void sameAbsenceHasOneWinnerAndReplacementChangesVersion() throws Exception {
   WebAuthnStore store=initialized();
   WebAuthnStoreSnapshot before=snapshot(store,Set.of(ROOT,FIRST));
   WebAuthnStoreWrite one=write(before,List.of(WebAuthnStoreWrite.Mutation.insert(FIRST,new byte[]{51})));

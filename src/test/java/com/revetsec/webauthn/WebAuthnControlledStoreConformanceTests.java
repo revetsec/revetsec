@@ -15,6 +15,8 @@
  */
 package com.revetsec.webauthn;
 
+import com.revetsec.conformance.store.WebAuthnStoreConformanceTests;
+
 import com.revetsec.StoreTemporalCondition;
 import com.revetsec.StoreTimeObservation;
 import com.revetsec.internal.StoreTimeAccess;

@@ -92,6 +92,8 @@ public final class PendingSamlAuthenticationSource {
                 Objects.requireNonNull(store), browserBinding);
     }
 
+    boolean consumesStoredRecord() { return store != null; }
+
     @NonNull Resolution resolve(@NonNull Clock clock, @Nullable String relayState, @NonNull Duration budget) {
         String record = sealedForm;
         String sealContext = context;

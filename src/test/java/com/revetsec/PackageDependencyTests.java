@@ -124,6 +124,7 @@ final class PackageDependencyTests {
 			Map.entry(INTERNAL + ".json", JSON),
 			Map.entry(INTERNAL + ".jose", JOSE),
 			Map.entry(INTERNAL + ".oauth", OAUTH),
+			Map.entry(INTERNAL + ".issuer", SERVER),
 			Map.entry(INTERNAL + ".xml", SAML),
 			Map.entry(INTERNAL + ".webauthn", WEBAUTHN),
 			Map.entry(INTERNAL + ".password", PASSWORD),
@@ -144,6 +145,7 @@ final class PackageDependencyTests {
 	static final Map<String, Set<String>> RESTRICTED_INTERNAL_PACKAGES = Map.of(
 			INTERNAL + ".xml", Set.of(SAML),
 			INTERNAL + ".oauth", Set.of(OAUTH, OIDC, SERVER),
+			INTERNAL + ".issuer", Set.of(SERVER),
 			INTERNAL + ".http", Set.of(JOSE, OAUTH, OIDC, SERVER, INTERNAL + ".oauth"),
 			INTERNAL + ".webauthn", Set.of(WEBAUTHN),
 			INTERNAL + ".password", Set.of(PASSWORD),

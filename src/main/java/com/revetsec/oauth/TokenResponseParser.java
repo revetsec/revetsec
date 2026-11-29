@@ -18,7 +18,6 @@ package com.revetsec.oauth;
 
 import com.revetsec.internal.Limits;
 import com.revetsec.internal.http.RawResponse;
-import com.revetsec.internal.http.RetryAfter;
 import com.revetsec.internal.json.JsonCodec;
 import com.revetsec.internal.json.JsonLimits;
 import com.revetsec.internal.json.JsonParseException;
@@ -37,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /** Strict token JSON interpretation. Response bytes are cleared after parsing. */
 @ThreadSafe
@@ -47,14 +47,14 @@ final class TokenResponseParser {
 	private TokenResponseParser() {
 	}
 
-	static @NonNull TokenResponse parse(@NonNull RawResponse response, @NonNull Instant requestStart, @Nullable Set<@NonNull String> requestedScopes) {
-		return parsePayload(response, requestStart, requestedScopes).toTokenResponse();
+	static @NonNull TokenResponse parse(@NonNull RawResponse response, @NonNull Instant requestStartedAt, @Nullable Set<@NonNull String> requestedScopes) {
+		return parsePayload(response, requestStartedAt, System.nanoTime(), requestedScopes, () -> requestStartedAt).toTokenResponse();
 	}
 
-	static @NonNull TokenEndpointPayload parsePayload(@NonNull RawResponse response, @NonNull Instant requestStart,
-			@Nullable Set<@NonNull String> requestedScopes) {
+	static @NonNull TokenEndpointPayload parsePayload(@NonNull RawResponse response, @NonNull Instant requestStartedAt, long requestStartNanos,
+			@Nullable Set<@NonNull String> requestedScopes, @NonNull Supplier<@NonNull Instant> dateReference) {
 		int status = response.status();
-		if (status != 200) throw error(response, requestStart);
+		if (status != 200) throw error(response, dateReference);
 		byte[] body = response.body();
 		try {
 			JsonObject object = null;
@@ -74,14 +74,14 @@ final class TokenResponseParser {
 			if (members.containsKey("error")) {
 				String error = safeErrorString(object);
 				throw OAuthErrorResponseException.fromResponse(status, error,
-						RetryAfter.parse(response.headers(), requestStart));
+						OAuthHttpErrors.retryAfter(response, dateReference));
 			}
 			String value = requiredString(members, "access_token");
 			if (!isVisibleAscii(value))
 				throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 			String tokenType = requiredString(members, "token_type");
 			Instant expiresAt = members.containsKey("expires_in")
-					? expiry(requestStart, members.get("expires_in")) : null;
+					? expiry(requestStartedAt, members.get("expires_in")) : null;
 			String refreshToken = members.containsKey("refresh_token")
 					? requiredString(members, "refresh_token") : null;
 			String idToken = members.get("id_token") instanceof JsonString idTokenValue
@@ -93,13 +93,18 @@ final class TokenResponseParser {
 				if (!SENSITIVE.contains(name)) safe.put(name, member);
 			});
 			return new TokenEndpointPayload(value, tokenType, expiresAt, refreshToken, idToken, members.containsKey("id_token"),
-					scope, scopes, requestStart, JsonObject.fromMembers(safe));
+					scope, scopes, requestStartedAt, requestStartNanos, JsonObject.fromMembers(safe));
 		} finally {
 			Arrays.fill(body, (byte) 0);
 		}
 	}
 
-	static @NonNull OAuthErrorResponseException error(@NonNull RawResponse response, @NonNull Instant requestStart) {
+	static @NonNull OAuthErrorResponseException error(@NonNull RawResponse response, @NonNull Supplier<@NonNull Instant> dateReference) {
+		return error(response, dateReference, false);
+	}
+
+	static @NonNull OAuthErrorResponseException error(@NonNull RawResponse response, @NonNull Supplier<@NonNull Instant> dateReference,
+			boolean googleDeviceAuthorization) {
 		if (response.status() == 200)
 			throw new IllegalArgumentException("An endpoint error requires a non-200 status.");
 		byte[] body = response.body();
@@ -109,13 +114,19 @@ final class TokenResponseParser {
 				try {
 					JsonValue parsed = JsonCodec.parse(body,
 							JsonLimits.protocolDocument(Limits.HTTP_ERROR_BODY_SIZE.getDefaultIntValue()));
-					if (parsed instanceof JsonObject object) code = safeErrorString(object);
+					if (parsed instanceof JsonObject object) {
+						if (googleDeviceAuthorization && response.status() == 403 && !object.getMembers().containsKey("error")
+								&& object.getMembers().get("error_code") instanceof JsonString quota
+								&& "rate_limit_exceeded".equals(quota.getValue()))
+							return OAuthErrorResponseException.fromGoogleDeviceQuota(OAuthHttpErrors.retryAfter(response, dateReference));
+						code = safeErrorString(object);
+					}
 				} catch (JsonParseException ignored) {
 					// A failed endpoint may return arbitrary error text.
 				}
 			}
 			return OAuthErrorResponseException.fromResponse(response.status(), code,
-					RetryAfter.parse(response.headers(), requestStart));
+					OAuthHttpErrors.retryAfter(response, dateReference));
 		} finally {
 			Arrays.fill(body, (byte) 0);
 		}
@@ -141,7 +152,7 @@ final class TokenResponseParser {
 		return true;
 	}
 
-	private static @NonNull Instant expiry(@NonNull Instant start, @NonNull JsonValue value) {
+	private static @NonNull Instant expiry(@NonNull Instant requestStartedAt, @NonNull JsonValue value) {
 		String digits;
 		if (value instanceof JsonString text) {
 			digits = text.getValue();
@@ -158,7 +169,7 @@ final class TokenResponseParser {
 			if (digits.charAt(i) < '0' || digits.charAt(i) > '9')
 				throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 		try {
-			return start.plusSeconds(Long.parseLong(digits));
+			return requestStartedAt.plusSeconds(Long.parseLong(digits));
 		} catch (NumberFormatException | ArithmeticException | DateTimeException exception) {
 			throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 		}

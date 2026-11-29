@@ -31,7 +31,9 @@ import javax.annotation.concurrent.NotThreadSafe;
 /** Application-authored page framing for one approved query; storage and count accuracy are app-owned.
  * INDEX pages require a nonnegative accurate totalResults and a consistent result window. CURSOR
  * pages declare more results exactly when a nextCursor is present; the first page has no
- * previousCursor. A short page alone does not prove exhaustion. For either method, a zero count
+ * previousCursor. When present, the total must cover the resources on the page. A first cursor page
+ * with a positive count requires a nextCursor if its total exceeds its resource count. A short page
+ * alone does not prove exhaustion. For either method, a zero count
  * requires accurate totalResults, empty resources and no traversal cursors or more-results flag.
  * Construction checks framing and resource-type identity, not the truth of storage metadata or
  * cursor authenticity. The originating provider checks private query/resource associations before
@@ -58,7 +60,7 @@ public final class ScimListPage {
         nextCursor = b.nextCursor;
         previousCursor = b.previousCursor;
         moreResultsAvailable = b.moreResultsAvailable != null && b.moreResultsAvailable;
-        if (resources.size() > query.getCount() || (totalResults != null && totalResults < 0))
+        if (resources.size() > query.getCount() || (totalResults != null && totalResults < resources.size()))
             throw new IllegalArgumentException("Inconsistent SCIM page counts.");
         if (query.getPaginationMethod() == ScimPaginationMethod.INDEX) {
             if (totalResults == null
@@ -74,6 +76,9 @@ public final class ScimListPage {
             if (moreResultsAvailable != (nextCursor != null)
                     || (query.isFirstCursorPage() && previousCursor != null))
                 throw new IllegalArgumentException("Invalid cursor page framing.");
+            if (query.isFirstCursorPage() && query.getCount() > 0 && totalResults != null
+                    && moreResultsAvailable != (totalResults > resources.size()))
+                throw new IllegalArgumentException("First cursor page continuation disagrees with total results.");
         }
         if (query.getCount() == 0
                 && (totalResults == null
@@ -258,9 +263,10 @@ public final class ScimListPage {
 
         /** Checks combined counts, cursors, resource-type identity and page framing, then creates the page.
          * This does not verify storage/count accuracy or token authenticity. INDEX requires totalResults
-         * and a consistent window; CURSOR requires nextCursor iff moreResultsAvailable and no previous
-         * cursor on the first page. Count-only pages require an accurate total, empty resources and no
-         * traversal cursors or more-results declaration.
+         * and a consistent window. CURSOR requires nextCursor iff moreResultsAvailable. A first cursor
+         * page with a positive count requires a next cursor when its total exceeds its resource count.
+         * The first page cannot have a previous cursor. Count-only pages require an accurate total,
+         * empty resources and no traversal cursors or more-results declaration.
          * @return the immutable page
          * @throws IllegalArgumentException if trusted page values violate the query's bounds or framing
          * @since 1.0.0

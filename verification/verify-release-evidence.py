@@ -29,6 +29,9 @@ import sys
 import tempfile
 import zipfile
 
+from release_artifacts import source_repository
+from release_receipts import publish_receipt
+
 
 BUNDLE_VERIFIER_PATH = Path(__file__).resolve().parent / "verify-central-bundle.py"
 SPEC = importlib.util.spec_from_file_location("verify_central_bundle", BUNDLE_VERIFIER_PATH)
@@ -54,6 +57,8 @@ def required_names(artifact_id, version):
 		*BUNDLE_VERIFIER.expected_files(artifact_id, version),
 		MANIFEST_NAME,
 		ATTESTATION_MANIFEST_NAME,
+		"provenance.sigstore.json",
+		"sbom.sigstore.json",
 	)
 
 
@@ -194,9 +199,9 @@ def verify_attestation_manifest(files, expected, commit):
 		"schema", "repository", "run", "source", "attestations",
 	}:
 		raise EvidencePolicyError("ATTESTATIONS.json has an unexpected shape")
-	if document["schema"] != "revetsec.release-attestations.v1":
+	if document["schema"] != "revetsec.release-attestations.v2":
 		raise EvidencePolicyError("ATTESTATIONS.json has the wrong schema")
-	expected_repository = f"revetsec/{artifact_id}"
+	expected_repository = f"revetsec/{source_repository(artifact_id)}"
 	if document["repository"] != expected_repository:
 		raise EvidencePolicyError("ATTESTATIONS.json repository differs from the component")
 	run = document["run"]
@@ -214,13 +219,24 @@ def verify_attestation_manifest(files, expected, commit):
 	if source != {"ref": f"refs/tags/v{version}", "sha": commit}:
 		raise EvidencePolicyError("ATTESTATIONS.json source differs from the release tag and commit")
 	attestations = document["attestations"]
+	validate_attestation_identities(attestations, expected_repository)
+	for name, attestation in attestations.items():
+		if attestation["bundleSha256"] != hashlib.sha256(files[f"{name}.sigstore.json"]).hexdigest():
+			raise EvidencePolicyError(f"ATTESTATIONS.json {name} bundle digest differs")
+	return document
+
+
+def validate_attestation_identities(attestations, expected_repository):
 	if not isinstance(attestations, dict) or set(attestations) != {"provenance", "sbom"}:
 		raise EvidencePolicyError("ATTESTATIONS.json must name provenance and SBOM attestations")
 	identifiers = set()
 	for name in ("provenance", "sbom"):
 		attestation = attestations[name]
-		if not isinstance(attestation, dict) or set(attestation) != {"id", "url"}:
+		if not isinstance(attestation, dict) or set(attestation) != {"id", "url", "bundleSha256"}:
 			raise EvidencePolicyError(f"ATTESTATIONS.json {name} entry has an unexpected shape")
+		digest = attestation["bundleSha256"]
+		if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+			raise EvidencePolicyError(f"{name} bundle digest is invalid")
 		identifier = attestation["id"]
 		if isinstance(identifier, bool) or not isinstance(identifier, int) or identifier < 1:
 			raise EvidencePolicyError(f"ATTESTATIONS.json {name} ID is invalid")
@@ -230,7 +246,6 @@ def verify_attestation_manifest(files, expected, commit):
 		expected_url = f"https://github.com/{expected_repository}/attestations/{identifier}"
 		if attestation["url"] != expected_url:
 			raise EvidencePolicyError(f"ATTESTATIONS.json {name} URL differs from its identity")
-	return document
 
 
 def validate_payloads(files, expected):
@@ -285,7 +300,7 @@ def verify_evidence(
 			"hosted evidence differs from the approved signed bundle: " + ", ".join(mismatches)
 		)
 	return {
-		"schema": "revetsec.release-evidence-join.v1",
+		"schema": "revetsec.release-evidence-join.v2",
 		"verifiedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
 		"coordinates": f"{group_id}:{artifact_id}:{version}",
 		"evidence": str(evidence),
@@ -301,11 +316,7 @@ def verify_evidence(
 
 
 def write_receipt(path, result):
-	if path.exists() or path.is_symlink():
-		raise EvidencePolicyError(f"receipt path already exists: {path}")
-	if not path.parent.is_dir():
-		raise EvidencePolicyError(f"receipt parent directory does not exist: {path.parent}")
-	path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+	publish_receipt(path, result, EvidencePolicyError)
 
 
 def main(argv=None):

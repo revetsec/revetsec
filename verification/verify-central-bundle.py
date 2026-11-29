@@ -35,6 +35,9 @@ import sys
 import tempfile
 import zipfile
 
+from release_artifacts import STORE_KIT, kit_dependency_graph, source_repository
+from release_receipts import publish_receipt
+
 
 CHECKSUMS = ("md5", "sha1", "sha256", "sha512")
 HEX_LENGTHS = {"md5": 32, "sha1": 40, "sha256": 64, "sha512": 128}
@@ -153,7 +156,7 @@ def verify_release_pom_metadata(path, group_id, artifact_id, version):
 		values = {path_expression: POM_VERIFIER.literal_text(project, path_expression, label) for path_expression, label in required}
 	except POM_VERIFIER.PomPolicyError as exception:
 		raise BundlePolicyError(f"release POM metadata: {exception}") from exception
-	expected_scm = f"https://github.com/revetsec/{artifact_id}"
+	expected_scm = f"https://github.com/revetsec/{source_repository(artifact_id)}"
 	if values["m:scm/m:url"] != expected_scm:
 		raise BundlePolicyError(f"release POM SCM URL is {values['m:scm/m:url']!r}, expected {expected_scm!r}")
 	expected_tag = f"v{version}"
@@ -163,12 +166,44 @@ def verify_release_pom_metadata(path, group_id, artifact_id, version):
 		raise BundlePolicyError("release POM groupId must be com.revetsec")
 
 
+def maven_purl(coordinates):
+	group, artifact, version = coordinates.split(":")
+	return f"pkg:maven/{group}/{artifact}@{version}?type=jar"
+
+
+def verify_kit_sbom_graph(root, components, dependencies, version):
+	graph = kit_dependency_graph(version)
+	if not isinstance(components, list) or len(components) + 1 != len(graph):
+		raise BundlePolicyError("store kit SBOM dependency components differ")
+	actual_components = set()
+	for item in [root, *components]:
+		if not isinstance(item, dict):
+			raise BundlePolicyError("store kit SBOM component must be an object")
+		coordinates = ":".join(str(item.get(key)) for key in ("group", "name", "version"))
+		if (coordinates not in graph or item.get("type") != "library"
+			or item.get("purl") != maven_purl(coordinates) or item.get("bom-ref") != item["purl"]):
+			raise BundlePolicyError("store kit SBOM component identity differs")
+		actual_components.add(coordinates)
+	if actual_components != set(graph):
+		raise BundlePolicyError("store kit SBOM dependency component set differs")
+	expected_edges = {maven_purl(key): sorted(map(maven_purl, children)) for key, children in graph.items()}
+	if not isinstance(dependencies, list) or len(dependencies) != len(graph):
+		raise BundlePolicyError("store kit SBOM dependency graph differs")
+	for node in dependencies:
+		if not isinstance(node, dict) or not isinstance(node.get("ref"), str):
+			raise BundlePolicyError("store kit SBOM dependency graph node is invalid")
+		children = node.get("dependsOn")
+		if (not isinstance(children, list) or not all(isinstance(child, str) for child in children)
+			or sorted(children) != expected_edges.pop(node["ref"], None)):
+			raise BundlePolicyError("store kit SBOM dependency graph differs")
+
+
 def verify_sbom(path, group_id, artifact_id, version):
 	try:
 		document = json.loads(path.read_text(encoding="utf-8"))
 	except (OSError, UnicodeError, json.JSONDecodeError) as exception:
 		raise BundlePolicyError("CycloneDX SBOM is not valid UTF-8 JSON") from exception
-	if document.get("bomFormat") != "CycloneDX" or document.get("specVersion") != "1.6":
+	if not isinstance(document, dict) or document.get("bomFormat") != "CycloneDX" or document.get("specVersion") != "1.6":
 		raise BundlePolicyError("SBOM must be CycloneDX 1.6")
 	if "serialNumber" in document:
 		raise BundlePolicyError("reproducible SBOM must not contain a serial number")
@@ -181,15 +216,23 @@ def verify_sbom(path, group_id, artifact_id, version):
 	actual = (component.get("group"), component.get("name"), component.get("version"))
 	if actual != (group_id, artifact_id, version):
 		raise BundlePolicyError(f"SBOM root component is {actual!r}, expected {(group_id, artifact_id, version)!r}")
-	if document.get("components", []) != []:
-		raise BundlePolicyError("runtime-focused SBOM must contain no dependency components")
-	purl = component.get("purl")
+	components = document.get("components", [])
 	dependencies = document.get("dependencies")
-	if dependencies != [{"ref": purl, "dependsOn": []}]:
-		raise BundlePolicyError("SBOM dependency graph must contain only the dependency-free root component")
-	properties = {item.get("name"): item.get("value") for item in metadata.get("properties", [])}
-	if properties.get("cdx:reproducible") != "enabled" or properties.get("maven.scopes") != "":
-		raise BundlePolicyError("SBOM does not declare reproducible, empty-scope generation")
+	property_entries = metadata.get("properties")
+	if not isinstance(property_entries, list) or not all(isinstance(item, dict) and isinstance(item.get("name"), str) for item in property_entries):
+		raise BundlePolicyError("SBOM metadata properties are invalid")
+	properties = {item["name"]: item.get("value") for item in property_entries}
+	if artifact_id == STORE_KIT:
+		verify_kit_sbom_graph(component, components, dependencies, version)
+		expected_scopes = "compile,runtime"
+	else:
+		if components != []:
+			raise BundlePolicyError("runtime-focused SBOM must contain no dependency components")
+		if dependencies != [{"ref": component.get("purl"), "dependsOn": []}]:
+			raise BundlePolicyError("SBOM dependency graph must contain only the dependency-free root component")
+		expected_scopes = ""
+	if properties.get("cdx:reproducible") != "enabled" or properties.get("maven.scopes") != expected_scopes:
+		raise BundlePolicyError("SBOM does not declare reproducible generation with the required scopes")
 
 
 def parse_valid_signature(status, payload_name):
@@ -351,11 +394,7 @@ def reproducibility_receipt(first, second):
 
 
 def write_receipt(path, result):
-	if path.exists() or path.is_symlink():
-		raise BundlePolicyError(f"receipt path already exists: {path}")
-	if not path.parent.is_dir():
-		raise BundlePolicyError(f"receipt parent directory does not exist: {path.parent}")
-	path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+	publish_receipt(path, result, BundlePolicyError)
 
 
 def main(argv=None):

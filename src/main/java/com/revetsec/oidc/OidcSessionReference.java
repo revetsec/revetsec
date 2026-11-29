@@ -41,7 +41,7 @@ import static java.util.Objects.requireNonNull;
 
 /**
  * Continuity reference for refresh and future logout. It holds original continuity claims, client binding and a
- * SHA-256 nonce digest and the original flow's ACR acceptance set. It is not proof of identity and contains no access, refresh or compact ID token. Persist
+ * SHA-256 digest of any original nonce and the original flow's ACR acceptance set. It is not proof of identity and contains no access, refresh or compact ID token. Persist
  * it in trusted application storage or seal it; parsing a serialized reference does not authenticate its fields.
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  * @since 1.0.0
@@ -52,7 +52,7 @@ public final class OidcSessionReference {
 	private static final Set<String> CLAIM_NAMES = Set.of("iss", "sub", "aud", "iat", "azp", "auth_time", "sid");
 	private final JsonObject continuityClaims;
 	private final String clientId;
-	private final String nonceDigest;
+	private final @Nullable String nonceDigest;
 	private final Set<String> requiredAcrValues;
 	private final @Nullable String sessionId;
 	OidcSessionReference(@NonNull IdToken token, @NonNull String clientId) {
@@ -63,10 +63,10 @@ public final class OidcSessionReference {
 		JsonObject.Builder fields = JsonObject.builder();
 		for (String name : CLAIM_NAMES) token.getClaims().getClaim(name).ifPresent(value -> fields.put(name, value));
 		this.continuityClaims = fields.build(); this.clientId = requireNonNull(clientId);
-		this.nonceDigest = digest(((JsonString) token.getClaims().getClaim("nonce").orElseThrow()).getValue());
+		this.nonceDigest = token.getClaims().getClaim("nonce").map(value -> digest(((JsonString) value).getValue())).orElse(null);
 		this.sessionId = token.getClaims().getClaim("sid").map(value -> ((JsonString) value).getValue()).orElse(null);
 	}
-	private OidcSessionReference(@NonNull JsonObject claims, @NonNull String clientId, @NonNull String nonceDigest, @NonNull Set<@NonNull String> requiredAcrValues) {
+	private OidcSessionReference(@NonNull JsonObject claims, @NonNull String clientId, @Nullable String nonceDigest, @NonNull Set<@NonNull String> requiredAcrValues) {
 		this.requiredAcrValues = Set.copyOf(OidcAuthenticationOptions.requireAcrValues(requiredAcrValues));
 		this.continuityClaims = claims; this.clientId = clientId; this.nonceDigest = nonceDigest;
 		this.sessionId = claims.find("sid").map(value -> ((JsonString) value).getValue()).orElse(null);
@@ -88,9 +88,10 @@ public final class OidcSessionReference {
 	 */
 	public @NonNull Set<@NonNull String> getRequiredAcrValues() { return this.requiredAcrValues; }
 	@NonNull JsonObject continuityClaims() { return this.continuityClaims; }
-	boolean matchesNonce(@NonNull String nonce) { return ConstantTime.isEqual(this.nonceDigest, digest(nonce)); }
+	boolean matchesNonce(@NonNull String nonce) { return this.nonceDigest != null && ConstantTime.isEqual(this.nonceDigest, digest(nonce)); }
 	boolean matchesOriginalReference(@NonNull OidcSessionReference other) {
-		if (!this.clientId.equals(other.clientId) || !this.requiredAcrValues.equals(other.requiredAcrValues) || !ConstantTime.isEqual(this.nonceDigest, other.nonceDigest)
+		boolean sameNonce = this.nonceDigest == null ? other.nonceDigest == null : ConstantTime.isEqual(this.nonceDigest, other.nonceDigest);
+		if (!this.clientId.equals(other.clientId) || !this.requiredAcrValues.equals(other.requiredAcrValues) || !sameNonce
 				|| !audiences(this.continuityClaims).equals(audiences(other.continuityClaims))) return false;
 		Map<String, JsonValue> original = new HashMap<>(this.continuityClaims.getMembers());
 		Map<String, JsonValue> restored = new HashMap<>(other.continuityClaims.getMembers());
@@ -136,14 +137,17 @@ public final class OidcSessionReference {
 	 * @since 1.0.0
 	 */
 	public @NonNull String toSerializedForm() {
-		String value = JsonObject.builder().put("v", 2L).put("client_id", this.clientId).put("claims", this.continuityClaims).put("nonce_digest", this.nonceDigest).put("required_acr_values", JsonArray.fromElements(this.requiredAcrValues.stream().sorted().map(acr -> (JsonValue) JsonString.fromValue(acr)).toList())).build().toJson();
+		JsonObject.Builder envelope = JsonObject.builder().put("v", this.nonceDigest == null ? 3L : 2L)
+				.put("client_id", this.clientId).put("claims", this.continuityClaims);
+		if (this.nonceDigest != null) envelope.put("nonce_digest", this.nonceDigest);
+		String value = envelope.put("required_acr_values", JsonArray.fromElements(this.requiredAcrValues.stream().sorted().map(acr -> (JsonValue) JsonString.fromValue(acr)).toList())).build().toJson();
 		if (value.length() > MAXIMUM_BYTES) throw invalid();
 		byte[] bytes;
 		try { bytes = StrictUtf8.encode(value); } catch (EncodingException malformed) { throw invalid(); }
 		try { if (bytes.length > MAXIMUM_BYTES) throw invalid(); return value; } finally { Arrays.fill(bytes, (byte) 0); }
 	}
 	/**
-	 * Parses a bounded version-2 reference from trusted application storage, returning a fixed rejection for invalid structure.
+	 * Parses a bounded version-2 or nonce-free version-3 reference from trusted application storage, returning a fixed rejection for invalid structure.
 	 * Version 1 lacks the original acceptance policy and is rejected; authenticate again rather than infer it.
 	 * This supplies no identity. Untrusted browser storage must use
 	 * {@link #fromSealedFormResult(String, StateSealer, String)}.
@@ -170,14 +174,20 @@ public final class OidcSessionReference {
 		try {
 			if (serializedForm.length() > MAXIMUM_BYTES) throw new IllegalArgumentException();
 			bytes = StrictUtf8.encode(serializedForm); JsonValue value = JsonCodec.parse(bytes, JsonLimits.protocolDocument(MAXIMUM_BYTES));
-			if (!(value instanceof JsonObject envelope) || !envelope.getMembers().keySet().equals(Set.of("v", "client_id", "claims", "nonce_digest", "required_acr_values"))
-					|| !referenceLong(envelope, "v").filter(v -> v == 2).isPresent() || !(envelope.getMembers().get("claims") instanceof JsonObject claims)) throw new IllegalArgumentException();
+			if (!(value instanceof JsonObject envelope) || !(envelope.getMembers().get("claims") instanceof JsonObject claims)) throw new IllegalArgumentException();
+			long version = referenceLong(envelope, "v").orElseThrow(IllegalArgumentException::new);
+			Set<String> fields = version == 2 ? Set.of("v", "client_id", "claims", "nonce_digest", "required_acr_values")
+					: Set.of("v", "client_id", "claims", "required_acr_values");
+			if ((version != 2 && version != 3) || !envelope.getMembers().keySet().equals(fields)) throw new IllegalArgumentException();
 			String client = JsonFields.string(envelope, "client_id").filter(v -> !v.isEmpty()).orElseThrow(IllegalArgumentException::new);
-			String digest = JsonFields.string(envelope, "nonce_digest").orElseThrow(IllegalArgumentException::new);
-			if (digest.length() != 43) throw new IllegalArgumentException();
-			byte[] decoded = Base64Url.decode(digest);
-			try { if (decoded.length != 32) throw new IllegalArgumentException(); }
-			finally { Arrays.fill(decoded, (byte) 0); }
+			String digest = null;
+			if (version == 2) {
+				digest = JsonFields.string(envelope, "nonce_digest").orElseThrow(IllegalArgumentException::new);
+				if (digest.length() != 43) throw new IllegalArgumentException();
+				byte[] decoded = Base64Url.decode(digest);
+				try { if (decoded.length != 32) throw new IllegalArgumentException(); }
+				finally { Arrays.fill(decoded, (byte) 0); }
+			}
 			if (!CLAIM_NAMES.containsAll(claims.getMembers().keySet()) || !JsonFields.string(claims, "iss").filter(v -> !v.isEmpty()).isPresent()) throw new IllegalArgumentException();
 			String subject = JsonFields.string(claims, "sub").orElseThrow(IllegalArgumentException::new);
 			if (subject.isEmpty() || subject.length() > 255 || subject.chars().anyMatch(c -> c > 0x7f)) throw new IllegalArgumentException();

@@ -1,12 +1,12 @@
 # Compatibility Policy
 
-Version 1.0.0 establishes Revetsec's first public compatibility baseline. Revetsec follows [Semantic Versioning](https://semver.org/) from this version, with release tags `vX.Y.Z`:
+Version 1.0.0 establishes Revetsec's first public compatibility baseline. Revetsec uses `vX.Y.Z` release tags and follows [Semantic Versioning](https://semver.org/) with the exceptions described below.
 
 * **Major** (`2.0.0`): may remove or incompatibly change public API. Migration notes are provided in the CHANGELOG.
-* **Minor** (`1.1.0`): additive public API, and behavior changes documented under "Migration Notes" in the CHANGELOG.
+* **Minor** releases add public API. Behavior changes have migration notes in the CHANGELOG.
 * **Patch** (`1.0.1`): fixes only; no new public API.
 
-The [security-tightening policy](#security-tightening-policy) below is the one deliberate exception.
+The 1.1.0 release makes one source- and binary-incompatible correction to the published 1.0.0 API. `TokenResponse.getReceivedAt()` becomes `getRequestStartedAt()` to identify the instant used to calculate expiry. Callers of the old method must update and recompile. The [security-tightening policy](#security-tightening-policy) also describes which validation changes may ship in minor and patch releases.
 
 ## What counts as public API
 
@@ -28,7 +28,7 @@ Public top-level types in the exported packages below, and their reachable publi
 
 ### 1.0.0 declaration inventory (2026-11-16)
 
-The [complete current type list](docs/public-api-inventory.md) measures the `1.0.0` release source using the same exported-type rules as `PublicApiContractTests`, cross-checked against compiled declarations. Count each public top-level declaration once and each accessible public or protected nested declaration once under its declaring type. Builders, enums and restricted result variants count as types; methods, constructors, fields, enum constants and compiler-generated helpers do not. No protected nested declarations occur in this release. Adapter artifacts and internal packages are outside these totals.
+The table records the published 1.0.0 declarations, cross-checked against compiled classes. The [current type list](docs/public-api-inventory.md) applies the same exported-type rules as `PublicApiContractTests` to the development branch. Count each public top-level declaration once and each accessible public or protected nested declaration once under its declaring type. Builders, enums and restricted result variants count as types; methods, constructors, fields, enum constants and compiler-generated helpers do not. No protected nested declarations occur in this release. Adapter artifacts and internal packages are outside these totals.
 
 | Package | Top-level | Nested | Total |
 | --- | ---: | ---: | ---: |
@@ -87,7 +87,7 @@ Contract tests run in every build:
 * `PackageDependencyTests` checks the allowed dependencies between packages, and that no `internal` type appears in a public or protected signature.
 * `SourcePolicyTests` bans a list of source constructs, including `sun.*` imports and `setAccessible`.
 
-For releases after 1.0.0, the [japicmp](https://siom79.github.io/japicmp/) Maven plugin (the `api-diff` profile) compares the build with the previous release. It fails the build on binary- or source-incompatible changes and checks the version number against the nature of the change. The profile is skipped for 1.0.0 itself because no earlier public baseline exists.
+The [japicmp](https://siom79.github.io/japicmp/) Maven plugin (the `api-diff` profile) compares the build with the previous release. It fails the build on binary- or source-incompatible changes and checks the version number against the nature of the change. In the core 1.0.0 comparison, the single method exception is `TokenResponse#getReceivedAt()`. Remove that exception when advancing the baseline to 1.1.0. Each adapter has its own published baseline.
 
 ## Security-tightening policy
 

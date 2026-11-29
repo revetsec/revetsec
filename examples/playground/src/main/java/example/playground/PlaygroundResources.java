@@ -22,6 +22,7 @@ import com.revetsec.oidc.OidcClient;
 import com.soklet.*;
 import com.soklet.annotation.GET;
 import com.soklet.annotation.POST;
+import java.net.URI;
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -82,7 +83,7 @@ public final class PlaygroundResources {
     @GET("/style.css") public @NonNull Response style(@NonNull Request request) { return asset(request, "style.css", "text/css; charset=UTF-8"); }
 
     @GET("/api/session") public @NonNull Response session(@NonNull Request request) {
-        if (!PlaygroundAdmission.trusted(request, profile.config, false)) return fixed(403, "Request denied.");
+        if (!PlaygroundAdmission.trusted(request, profile.config)) return fixed(403, "Request denied.");
         BrowserSessions.Session session = sessions.find(request).orElse(null);
         if (session == null) return sessionView(null);
         synchronized (session) { return sessionView(session); }
@@ -90,7 +91,7 @@ public final class PlaygroundResources {
 
     /** Bootstrap has no authenticated effect; later controls still require the session's CSRF token. */
     @POST("/api/session") public @NonNull Response beginSession(@NonNull Request request) {
-        if (request.getHttpMethod() != HttpMethod.POST || !PlaygroundAdmission.trusted(request, profile.config, false)
+        if (request.getHttpMethod() != HttpMethod.POST || !PlaygroundAdmission.trusted(request, profile.config)
                 || !PlaygroundAdmission.browserOriginAllowed(request, profile.config)
                 || !PlaygroundAdmission.headerValues(request, "Content-Type").equals(List.of("application/x-www-form-urlencoded"))
                 || request.getRawQuery().isPresent() || request.isContentTooLarge()
@@ -100,7 +101,7 @@ public final class PlaygroundResources {
             BrowserSessions.Session existing = sessions.find(request).orElse(null);
             if (existing != null) { synchronized (existing) { return sessionView(existing); } }
             BrowserSessions.Session session = sessions.begin();
-            synchronized (session) { return sessionView(session).copy().cookies(List.of(BrowserSessions.cookie(session))).finish(); }
+            synchronized (session) { return sessionView(session).copy().cookies(List.of(sessions.cookie(session))).finish(); }
         } catch (IllegalStateException full) { return fixed(503, "Local session store is full."); }
     }
 
@@ -121,7 +122,7 @@ public final class PlaygroundResources {
     @GET("/.well-known/oauth-protected-resource/mcp")
     public @NonNull Response metadata(@NonNull Request request) {
         PlaygroundConfig config = profile.config;
-        if (!PlaygroundAdmission.trusted(request, config, false)) return fixed(403, "Request denied.");
+        if (!PlaygroundAdmission.trusted(request, config)) return fixed(403, "Request denied.");
         ProtectedResourceMetadata metadata = ProtectedResourceMetadata.withResource(config.resourceUri())
                 .authorizationServers(List.of(config.issuer)).scopesSupported(PlaygroundConfig.SCOPES.stream().sorted().toList())
                 .allowInsecureLoopback(config.loopbackHttp).build();
@@ -162,9 +163,9 @@ public final class PlaygroundResources {
     public @NonNull Response callback(@NonNull Request request) {
         if (request.getHttpMethod() != HttpMethod.GET && request.getHttpMethod() != HttpMethod.POST)
             return fixed(405, "Method not allowed.");
-        if (!PlaygroundAdmission.trusted(request, profile.config, true)) return fixed(403, "Request denied.");
+        if (!PlaygroundAdmission.trustedHost(request, profile.config)) return fixed(403, "Request denied.");
         event("OIDC callback received");
-        return oidc.callback(profile.config, request);
+        return oidc.callback(request);
     }
 
     @GET("/saml/metadata") public @NonNull Response samlMetadata(@NonNull Request request) {
@@ -273,7 +274,7 @@ public final class PlaygroundResources {
 
     private BrowserSessions.@Nullable Session controlSession(@NonNull Request request) {
         sessions.cleanup();
-        if (!PlaygroundAdmission.trusted(request, profile.config, false)) return null;
+        if (!PlaygroundAdmission.trusted(request, profile.config)) return null;
         if (!PlaygroundAdmission.browserOriginAllowed(request, profile.config)) return null;
         BrowserSessions.Session session = sessions.find(request).orElse(null);
         if (session == null) return null;
@@ -361,21 +362,24 @@ public final class PlaygroundResources {
     private @NonNull Response asset(@NonNull Request request, @NonNull String name, @NonNull String type) {
         sessions.cleanup();
         cleanupEvents();
-        if (!PlaygroundAdmission.trusted(request, profile.config, false)) return fixed(403, "Request denied.");
+        if (!PlaygroundAdmission.trusted(request, profile.config)) return fixed(403, "Request denied.");
         try (var input = PlaygroundResources.class.getResourceAsStream("/web/" + name)) {
             if (input == null) throw new IllegalStateException("Packaged static resource missing.");
             byte[] bytes = input.readNBytes(65_537);
             if (bytes.length > 65_536) throw new IllegalStateException("Packaged static resource exceeds cap.");
             Response response = response(200, new String(bytes, StandardCharsets.UTF_8), type);
             if (name.equals("index.html")) {
-                java.net.URI provider = java.net.URI.create(profile.config.issuer);
-                String action = provider.getScheme() + "://" + provider.getRawAuthority();
-                String samlAction = saml == null ? "" : " " + saml.identityProviderOrigin();
+                java.util.SortedSet<String> actions = new java.util.TreeSet<>();
+                for (URI allowed : profile.config.authorizationOrigins) actions.add(allowed.toString());
+                if (saml != null) {
+                    actions.add(saml.identityProviderOrigin().toString());
+                    actions.add(saml.logoutOrigin().toString());
+                }
                 return response.copy().headers(headers -> {
                     headers.put("Referrer-Policy", List.of("same-origin"));
                     headers.put("Content-Security-Policy", List.of(
                             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self' "
-                                    + action + samlAction + "; base-uri 'none'; frame-ancestors 'none'"));
+                                    + String.join(" ", actions) + "; base-uri 'none'; frame-ancestors 'none'"));
                 }).finish();
             }
             return response;

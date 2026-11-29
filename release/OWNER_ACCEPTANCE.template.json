@@ -1,6 +1,6 @@
 {
-  "schema": "revetsec.owner-acceptance.v1",
-  "version": "1.0.0",
+  "schema": "revetsec.owner-acceptance.v2",
+  "version": "1.1.0",
   "gate": "",
   "disposition": "PENDING",
   "acceptedAt": "",
@@ -29,5 +29,6 @@
       "sha256": ""
     }
   ],
-  "notes": []
+  "notes": [],
+  "qualifiedDependencies": []
 }

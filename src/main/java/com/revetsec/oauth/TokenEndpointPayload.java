@@ -41,19 +41,20 @@ final class TokenEndpointPayload {
 	private final @Nullable String clientSecret;
 	private final @Nullable String scope;
 	private final @Nullable Set<@NonNull String> grantedScopes;
-	private final @NonNull Instant requestStart;
+	private final @NonNull Instant requestStartedAt;
+	private final long requestStartNanos;
 	private final @NonNull JsonObject safeParameters;
 
 	TokenEndpointPayload(@NonNull String accessToken, @NonNull String tokenType,
 			@Nullable Instant expiresAt, @Nullable String refreshToken, @Nullable String idToken, boolean idTokenPresent,
 			@Nullable String scope, @Nullable Set<@NonNull String> grantedScopes,
-			@NonNull Instant requestStart, @NonNull JsonObject safeParameters) {
+			@NonNull Instant requestStartedAt, long requestStartNanos, @NonNull JsonObject safeParameters) {
 		this(accessToken, tokenType, expiresAt, refreshToken, idToken, idTokenPresent, scope, grantedScopes,
-				requestStart, safeParameters, null);
+				requestStartedAt, requestStartNanos, safeParameters, null);
 	}
 	private TokenEndpointPayload(@NonNull String accessToken, @NonNull String tokenType, @Nullable Instant expiresAt,
 			@Nullable String refreshToken, @Nullable String idToken, boolean idTokenPresent, @Nullable String scope,
-			@Nullable Set<@NonNull String> grantedScopes, @NonNull Instant requestStart, @NonNull JsonObject safeParameters, @Nullable String clientSecret) {
+			@Nullable Set<@NonNull String> grantedScopes, @NonNull Instant requestStartedAt, long requestStartNanos, @NonNull JsonObject safeParameters, @Nullable String clientSecret) {
 		this.clientSecret = clientSecret;
 		this.accessToken = requireNonNull(accessToken);
 		this.tokenType = requireNonNull(tokenType);
@@ -62,13 +63,14 @@ final class TokenEndpointPayload {
 		this.idToken = idToken; this.idTokenPresent = idTokenPresent;
 		this.scope = scope;
 		this.grantedScopes = grantedScopes == null ? null : Set.copyOf(grantedScopes);
-		this.requestStart = requireNonNull(requestStart);
+		this.requestStartedAt = requireNonNull(requestStartedAt);
+		this.requestStartNanos = requestStartNanos;
 		this.safeParameters = requireNonNull(safeParameters);
 	}
 
 	@NonNull TokenEndpointPayload withClientSecret(@Nullable String secret) {
 		return secret == null ? this : new TokenEndpointPayload(this.accessToken, this.tokenType, this.expiresAt,
-				this.refreshToken, this.idToken, this.idTokenPresent, this.scope, this.grantedScopes, this.requestStart,
+				this.refreshToken, this.idToken, this.idTokenPresent, this.scope, this.grantedScopes, this.requestStartedAt, this.requestStartNanos,
 				this.safeParameters, secret);
 	}
 	@Nullable String clientSecret() { return this.clientSecret; }
@@ -77,10 +79,15 @@ final class TokenEndpointPayload {
 	@NonNull String accessToken() { return this.accessToken; }
 	@NonNull String tokenType() { return this.tokenType; }
 
+	com.revetsec.internal.oauth.OidcTransactionAccess.@NonNull RefreshCompletion oidcCompletion() {
+		return new com.revetsec.internal.oauth.OidcTransactionAccess.RefreshCompletion(idToken(), idTokenPresent(), accessToken(),
+				tokenType(), this::toTokenResponse, clientSecret());
+	}
+
 	@NonNull TokenResponse toTokenResponse() {
 		return new TokenResponse(new AccessToken(this.accessToken, this.tokenType, this.expiresAt),
 				this.refreshToken == null ? null : RefreshToken.fromValue(this.refreshToken),
-				this.scope, this.grantedScopes, this.requestStart, this.safeParameters);
+				this.scope, this.grantedScopes, this.requestStartedAt, this.requestStartNanos, this.safeParameters);
 	}
 
 	@Override

@@ -24,7 +24,6 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Objects;
-import java.util.concurrent.CountDownLatch;
 import org.jspecify.annotations.NonNull;
 
 /** Owned loopback only; actual packaged app/core/adapter/framework, no runtime annotations. */
@@ -34,10 +33,9 @@ public final class ScimDirectoryNativeFixture {
         selected(PlaygroundScimDirectory.class,"APPLICATION");selected(ScimServiceProvider.class,"CORE");
         selected(SokletScim.class,"ADAPTER");selected(Soklet.class,"FRAMEWORK");
         PlaygroundScimDirectory app=Objects.requireNonNull(PlaygroundScimDirectory.fromEnvironment(URI.create("https://app.example"),System.getenv()));
-        try(Soklet server=Soklet.fromConfig(ScimPlayground.config(app,"127.0.0.1",Integer.parseInt(args[0])))){
-            Runtime.getRuntime().addShutdownHook(new Thread(server::close,"scim-owned-fixture-cleanup"));
-            server.start();System.out.println("READY");new CountDownLatch(1).await();
-        }
+        Soklet server = Soklet.run(ScimPlayground.config(app, "127.0.0.1", Integer.parseInt(args[0])));
+        System.out.println("READY");
+        if (!server.awaitShutdown().isComplete()) throw new IllegalStateException("Fixture shutdown incomplete");
     }
     private static void selected(@NonNull Class<?> type,@NonNull String name)throws Exception{
         Path expected=Path.of(Objects.requireNonNull(System.getenv("SCIM_"+name+"_JAR"))).toRealPath();

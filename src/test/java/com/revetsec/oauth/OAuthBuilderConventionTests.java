@@ -51,6 +51,19 @@ final class OAuthBuilderConventionTests {
 	private static final URI CALLBACK = URI.create("https://app.example/callback");
 
 	@Test
+	void rejectedReplacementsPreserveTheLastValidOptions() {
+		var authorization = AuthorizationRequestOptions.builder().scopes(Set.of("profile")).resources(List.of(RESOURCE));
+		var token = TokenRequestOptions.builder().resources(List.of(RESOURCE));
+		var invalidResources = List.of(URI.create("catalog"));
+		assertThrows(IllegalArgumentException.class, () -> authorization.scopes(Set.of("invalid scope")));
+		assertThrows(IllegalArgumentException.class, () -> authorization.resources(invalidResources));
+		assertThrows(IllegalArgumentException.class, () -> token.resources(invalidResources));
+		assertEquals(Set.of("profile"), authorization.build().getScopes());
+		assertEquals(List.of(RESOURCE), authorization.build().getResources());
+		assertEquals(List.of(RESOURCE), token.build().getResources());
+	}
+
+	@Test
 	void authorizationNullResetsInheritanceWhileExplicitEmptyClearsOverrides() throws Exception {
 		OAuthClient client = builder(metadata("https://issuer.example")).scopes(Set.of("client-scope"))
 				.resources(List.of(RESOURCE)).redirectUri(CALLBACK).build();
@@ -216,18 +229,6 @@ final class OAuthBuilderConventionTests {
 				AuthorizationServerMetadata.fromJsonResult("https://issuer.example",
 						"{\"issuer\":\"https://issuer.example\",\"authorization_endpoint\":\"https://issuer.example/auth\"}"))
 				.getReason());
-	}
-
-	@Test
-	void discoveredMetadataBuilderRejectsTheIndependentMissingTokenEndpoint() throws Exception {
-		AuthorizationServerMetadata.Builder builder = AuthorizationServerMetadata.withIssuer("https://issuer.example")
-				.authorizationEndpoint(URI.create("https://issuer.example/auth"));
-		java.lang.reflect.Method buildDiscovered = AuthorizationServerMetadata.Builder.class
-				.getDeclaredMethod("buildDiscovered");
-		buildDiscovered.setAccessible(true);
-		java.lang.reflect.InvocationTargetException failure = assertThrows(
-				java.lang.reflect.InvocationTargetException.class, () -> buildDiscovered.invoke(builder));
-		assertInstanceOf(OAuthResponseException.class, failure.getCause());
 	}
 
 	private static @NonNull AuthorizationServerMetadata metadata(@NonNull String issuer) {

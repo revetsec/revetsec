@@ -16,6 +16,7 @@
 package com.revetsec.saml;
 
 import com.revetsec.internal.pem.Pem;
+import com.revetsec.testing.TestClock;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
 
@@ -23,6 +24,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
@@ -55,6 +57,21 @@ final class SamlIndependentFixtureTests {
                     SamlAuthenticationResult.Succeeded.class, result, name + ": " + result);
             assertEquals("independent-fixture", success.getAuthentication().getIdentityProviderConnectionId());
         }
+    }
+
+    @Test void unsolicitedLoginChecksAssertionExpiryAfterReplayAdmission() throws Exception {
+        var clock = TestClock.fromInstant(CLOCK.instant());
+        var store = InMemorySamlReplayCache.fromLimit(clock, 4);
+        SamlReplayCache delayed = (key, expiresAt, budget) -> {
+            var marked = store.markIfAbsent(key, expiresAt, budget);
+            clock.advance(Duration.ofMinutes(1));
+            return marked;
+        };
+        var sp = SamlServiceProvider.withEntityId("https://sp.test/Selftest")
+                .assertionConsumerServiceUrl(URI.create("https://sp.test/acs"))
+                .clockSkew(Duration.ZERO).clock(clock).replayCache(delayed).build();
+        assertInstanceOf(SamlAuthenticationResult.Indeterminate.class, sp.completeUnsolicitedAuthenticationResult(
+                message("case1-response-assertion-rsa-sha256"), identityProvider("idp-rsa-2048.crt")));
     }
 
     @Test void independentlyMintedSha1AndRsa15RemainRejected() throws Exception {
@@ -97,7 +114,7 @@ final class SamlIndependentFixtureTests {
                 .compatibility(sha1 ? Set.of(SamlCompatibilityMode.SHA1_SIGNATURES) : Set.of()).build();
     }
 
-    private static @NonNull SamlPostBindingMessage message(@NonNull String name) throws Exception {
+    static @NonNull SamlPostBindingMessage message(@NonNull String name) throws Exception {
         String encoded = java.net.URLEncoder.encode(Base64.getEncoder().encodeToString(
                 bytes(name + ".xml")), StandardCharsets.UTF_8);
         return assertInstanceOf(SamlPostBindingParseResult.Parsed.class,
@@ -106,7 +123,7 @@ final class SamlIndependentFixtureTests {
                         List.of("application/x-www-form-urlencoded"), null)).getMessage();
     }
 
-    private static @NonNull String resource(@NonNull String name) throws IOException {
+    static @NonNull String resource(@NonNull String name) throws IOException {
         return new String(bytes(name), StandardCharsets.US_ASCII);
     }
 

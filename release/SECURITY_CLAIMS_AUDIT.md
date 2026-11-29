@@ -1,6 +1,6 @@
-# Revetsec 1.0.0 security claims audit
+# Revetsec 1.1.0 security claims audit
 
-**Scope:** public claims in the four 1.0.0 release-source repositories. This document records the allowed wording boundary; it is not an independent audit, an owner-acceptance receipt, or proof that the release was published. Final security-claims and release acceptance remain separate, hash-bound owner gates in the release record.
+This audit covers public claims in the four 1.1.0 code repositories. It records the wording supported by the code and documentation. The security-claims owner approves these exact bytes in a separate receipt. The release owner records final acceptance.
 
 ## Approved
 
@@ -8,7 +8,10 @@
 - Core targets Java 17 and requires Java 17.0.3 or newer. The Soklet adapter targets Java 21 and Soklet 4.0.0; the Servlet adapters target Java 17 and their named Servlet API versions.
 - Revetsec implements the exact application-side OAuth, OpenID Connect, JOSE, SAML, SCIM, WebAuthn, TOTP/recovery and password-hashing surfaces described in the [README](../README.md), [public API inventory](../docs/public-api-inventory.md), and protocol guides. The application-owned responsibilities and unsupported protocol profiles stated there remain part of each claim.
 - Inputs, algorithms, work, storage effects and network operations are bounded only where the corresponding API or guide states an exact bound. Named compatibility modes are explicit, off by default and documented in the [compatibility-mode registry](../docs/compatibility-modes.md).
-- Release tooling can verify signed Central bundles, reproducible payloads, hosted provenance, Central publication, fresh Maven and Gradle consumers, API documentation and the final release record. These are verifier capabilities; they become release evidence only when successful receipts are bound to the exact release commits and artifacts.
+- OAuth clients support the documented RFC 8628 device grant and an opt-in Google device profile. The implementation and tests cover the response and polling behavior described in the [OAuth client guide](../docs/oauth-client.md).
+- OIDC relying parties can verify provider-initiated logout tokens and return session selectors. Applications own session termination and replay handling. SAML service providers can replace application-approved metadata under the key, endpoint and expiry policies in the [SAML SP guide](../docs/saml-sp.md).
+- The separate JUnit store kit checks the documented WebAuthn, TOTP and OAuth issuer store contracts against an application-supplied test fixture. Deployment-specific behavior requires its own evidence.
+- Release tooling checks signed Central bundles including Javadoc JARs, reproducible payloads, hosted provenance, Central publication, fresh Maven and Gradle consumers, and the final release record. Successful receipts bind these checks to the exact release commits and artifacts.
 
 ## Narrowed
 
@@ -24,6 +27,6 @@
 - Any unqualified claim of complete OAuth, OpenID Connect, JOSE, SAML, SCIM, WebAuthn, TOTP, password-hashing or OWASP ASVS compliance.
 - Any claim that local or hosted test success proves compatibility with every provider, JDK, servlet container, database, network edge or storage implementation.
 - Any claim of constant-time execution, hard wall-clock deadlines, unlimited input or work, all-provider cryptographic support, automatic account linking, application authorization, durable single use, distributed consistency or end-to-end recovery.
-- Any claim that an unsigned candidate build, a verifier dry run, an intermediate review, a template record or an unaccepted receipt constitutes the 1.0.0 release.
+- Any claim that an unsigned candidate build, a verifier dry run, an intermediate review, a template record or an unaccepted receipt constitutes the 1.1.0 release.
 
 The detailed reporting and non-claim boundary is in [SECURITY.md](../SECURITY.md). The release-evidence model and required receipts are in [verification/README.md](../verification/README.md) and [RELEASING.md](../RELEASING.md).

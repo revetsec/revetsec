@@ -2,6 +2,8 @@
 /target/
 /fuzz/target/
 /conformance/target/
+/store-conformance/target/
+/store-conformance/consumer/target/
 /differential/target/
 /examples/target/
 /examples/*/target/

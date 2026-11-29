@@ -13,6 +13,10 @@ import tempfile
 import time
 import zipfile
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "verification/examples"))
+from artifact_names import project_jar
+
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = Path(__file__).resolve().parent
 CADDY_IMAGE = "sha256:0c994536bddb66445885237f1a5dcc1916bccea922661c76b4e9fc24061f9b52"
@@ -149,7 +153,7 @@ def main():
     if not args.output.is_absolute() or args.output.exists():
         parser.error("Use a new absolute output directory")
     artifact_paths = {
-        "core": ROOT / "target/revetsec-1.0.0.jar",
+        "core": ROOT / "target" / project_jar(ROOT / "pom.xml"),
         "common": ROOT / "examples/provider-backend-tokens/target/revetsec-provider-backend-tokens-1.0.0.jar",
         "carrier": ROOT / "examples/provider-backend-tokens-soklet/target/provider-backend-tokens-soklet-1.0.0.jar",
         "framework": ROOT / "examples/provider-backend-tokens-soklet/target/lib/soklet-4.0.0.jar",

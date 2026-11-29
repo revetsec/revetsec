@@ -15,13 +15,15 @@
  */
 package com.revetsec.webauthn;
 
+import com.revetsec.conformance.store.WebAuthnStoreConformanceTests;
+
 import java.time.Instant;
 import org.jspecify.annotations.NonNull;
 
 @javax.annotation.concurrent.NotThreadSafe
 final class InMemoryWebAuthnStoreConformanceTests extends WebAuthnStoreConformanceTests {
  @Override protected @NonNull WebAuthnStore newStore(){return InMemoryWebAuthnStore.fromLimits(16,10000L);}
- @Override protected @NonNull WebAuthnStore newStoreWithEntryLimit(int maximumEntries){
+ @Override protected @NonNull WebAuthnStore newStoreWithEntryLimit(@NonNull Integer maximumEntries){
   return InMemoryWebAuthnStore.fromLimits(maximumEntries,10000L);
  }
  @Override protected void advanceAuthorityPast(@NonNull WebAuthnStore store,@NonNull Instant exclusiveEnd)

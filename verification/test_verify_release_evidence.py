@@ -74,7 +74,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
 			(self.evidence / name).write_bytes(data)
 		(self.evidence / "SHA256SUMS").write_bytes(self.manifest())
 		attestations = {
-			"schema": "revetsec.release-attestations.v1",
+			"schema": "revetsec.release-attestations.v2",
 			"repository": "revetsec/revetsec",
 			"run": {
 				"id": 123,
@@ -93,6 +93,10 @@ class ReleaseEvidenceTests(unittest.TestCase):
 				},
 			},
 		}
+		for name, entry in attestations["attestations"].items():
+			data = name.encode()
+			(self.evidence / f"{name}.sigstore.json").write_bytes(data)
+			entry["bundleSha256"] = hashlib.sha256(data).hexdigest()
 		(self.evidence / "ATTESTATIONS.json").write_text(
 			json.dumps(attestations, indent=2, sort_keys=True) + "\n", encoding="utf-8"
 		)
@@ -160,6 +164,20 @@ class ReleaseEvidenceTests(unittest.TestCase):
 			self.verify()
 		self.assertIn("missing=['revetsec-1.0.0-sources.jar']", str(raised.exception))
 
+	def test_kit_manifest_belongs_to_core_source_repository(self):
+		expected = ("com.revetsec", "revetsec-store-conformance", "1.0.0")
+		manifest = self.evidence / "ATTESTATIONS.json"
+		files = {p.name: p.read_bytes() for p in self.evidence.iterdir()}
+		self.assertEqual(VERIFIER.verify_attestation_manifest(files, expected, COMMIT)["repository"], "revetsec/revetsec")
+		files[manifest.name] = files[manifest.name].replace(b"revetsec/revetsec", b"revetsec/revetsec-store-conformance")
+		with self.assertRaisesRegex(VERIFIER.EvidencePolicyError, "repository"):
+			VERIFIER.verify_attestation_manifest(files, expected, COMMIT)
+
+	def test_changed_sigstore_bundle_is_rejected(self):
+		(self.evidence / "sbom.sigstore.json").write_bytes(b"other bundle")
+		with self.assertRaisesRegex(VERIFIER.EvidencePolicyError, "sbom bundle digest differs"):
+			self.verify()
+
 	def test_attestation_manifest_wrong_source_commit_is_rejected(self):
 		path = self.evidence / "ATTESTATIONS.json"
 		document = json.loads(path.read_text(encoding="utf-8"))
@@ -199,7 +217,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
 		result = self.verify()
 		receipt = self.root / "join.json"
 		VERIFIER.write_receipt(receipt, result)
-		self.assertIn("revetsec.release-evidence-join.v1", receipt.read_text(encoding="utf-8"))
+		self.assertIn("revetsec.release-evidence-join.v2", receipt.read_text(encoding="utf-8"))
 		with self.assertRaises(VERIFIER.EvidencePolicyError) as raised:
 			VERIFIER.write_receipt(receipt, result)
 		self.assertIn("already exists", str(raised.exception))

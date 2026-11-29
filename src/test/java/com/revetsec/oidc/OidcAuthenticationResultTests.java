@@ -132,16 +132,23 @@ final class OidcAuthenticationResultTests {
     void denialStillRequiresBrowserBindingAndProviderFailuresRemainExceptions() throws Exception {
         try (TestHttpsServer server = TestHttpsServer.start()) {
             OidcClient client = builder(server).build();
-            AuthorizationRedirect redirect = client.beginAuthentication();
+            var data = Map.of("returnTo", "/account");
+            AuthorizationRedirect redirect = client.beginAuthentication(OidcAuthenticationOptions.builder().applicationData(data).build());
             String state = QueryParameters.parse(redirect.getAuthorizationUri().getRawQuery()).getValues("state").get(0);
             PendingAuthorizationSource source = sealed(redirect);
             assertEquals(OAuthException.Reason.STATE_MISMATCH, assertInstanceOf(OidcAuthenticationResult.RejectedAuthorization.class,
                     client.completeAuthenticationResult(assertInstanceOf(AuthorizationResponseParseResult.Succeeded.class, AuthorizationResponse.fromQueryStringResult("state=wrong&error=access_denied")).getResponse(), source, CALLBACK)).getReason());
-            assertInstanceOf(OidcAuthenticationResult.Denied.class,
+            var denial = assertInstanceOf(OidcAuthenticationResult.Denied.class,
                     client.completeAuthenticationResult(assertInstanceOf(AuthorizationResponseParseResult.Succeeded.class, AuthorizationResponse.fromQueryStringResult("state=" + state + "&error=access_denied")).getResponse(), source, CALLBACK));
+            assertEquals(data, denial.getApplicationData());
+            assertFalse(denial.toString().contains("/account"));
+            var error = assertInstanceOf(OidcAuthenticationResult.RejectedAuthorizationError.class, client.completeAuthenticationResult(
+                    assertInstanceOf(AuthorizationResponseParseResult.Succeeded.class, AuthorizationResponse.fromQueryStringResult("state=" + state + "&error=temporarily_unavailable")).getResponse(), source, CALLBACK));
+            assertEquals(com.revetsec.oauth.OAuthEndpointError.TEMPORARILY_UNAVAILABLE, error.getError());
+            assertEquals(data, error.getApplicationData());
+            assertThrows(UnsupportedOperationException.class, () -> error.getApplicationData().clear());
+            assertFalse(error.toString().contains("/account"));
             assertEquals(0, server.getRequests().size());
-            assertEquals(com.revetsec.oauth.OAuthEndpointError.TEMPORARILY_UNAVAILABLE, assertInstanceOf(OidcAuthenticationResult.RejectedAuthorizationError.class, client.completeAuthenticationResult(
-                    assertInstanceOf(AuthorizationResponseParseResult.Succeeded.class, AuthorizationResponse.fromQueryStringResult("state=" + state + "&error=temporarily_unavailable")).getResponse(), source, CALLBACK)).getError());
             respond(server, "/token", 503, "application/json", "{\"error\":\"temporarily_unavailable\"}");
             assertThrows(OAuthErrorResponseException.class, () -> client.completeAuthenticationResult(callback(redirect), source, CALLBACK));
             assertEquals(1, server.getRequests().size());

@@ -47,6 +47,7 @@ final class OAuthEndpointResultTests {
         Map.entry("access_denied", OAuthEndpointError.ACCESS_DENIED),
         Map.entry("unsupported_response_type", OAuthEndpointError.UNSUPPORTED_RESPONSE_TYPE),
         Map.entry("invalid_scope", OAuthEndpointError.INVALID_SCOPE),
+        Map.entry("invalid_target", OAuthEndpointError.INVALID_TARGET),
         Map.entry("server_error", OAuthEndpointError.SERVER_ERROR),
         Map.entry("temporarily_unavailable", OAuthEndpointError.TEMPORARILY_UNAVAILABLE),
         Map.entry("invalid_client", OAuthEndpointError.INVALID_CLIENT),
@@ -65,7 +66,7 @@ final class OAuthEndpointResultTests {
         Map.entry("request_uri_not_supported", OAuthEndpointError.REQUEST_URI_NOT_SUPPORTED),
         Map.entry("registration_not_supported", OAuthEndpointError.REGISTRATION_NOT_SUPPORTED));
     standard.forEach((wire, expected) -> assertEquals(expected, OAuthEndpointError.fromWireValue(wire)));
-    for (String unknown : List.of("", "INVALID_CLIENT", " invalid_client", "invalid_client ", "vendor_extension", PRIVATE,
+    for (String unknown : List.of("", "INVALID_CLIENT", " invalid_client", "invalid_client ", "authorization_declined", "vendor_extension", PRIVATE,
         "invalid_client\nTEST-ONLY-header")) {
       OAuthEndpointError fixed = OAuthEndpointError.fromWireValue(unknown);
       assertEquals(OAuthEndpointError.UNRECOGNIZED, fixed);
@@ -80,7 +81,8 @@ final class OAuthEndpointResultTests {
       OAuthClient client = client(server).build();
       Map<String, OAuthEndpointError> errors = Map.of("invalid_client", OAuthEndpointError.INVALID_CLIENT,
           "invalid_grant", OAuthEndpointError.INVALID_GRANT, "invalid_scope", OAuthEndpointError.INVALID_SCOPE,
-          "vendor_extension", OAuthEndpointError.UNRECOGNIZED, PRIVATE, OAuthEndpointError.UNRECOGNIZED);
+          "invalid_target", OAuthEndpointError.INVALID_TARGET, "vendor_extension", OAuthEndpointError.UNRECOGNIZED,
+          PRIVATE, OAuthEndpointError.UNRECOGNIZED);
       for (String code : errors.keySet()) {
         respond(server, 400, "{\"error\":\"" + code + "\",\"error_description\":\"" + PRIVATE + "\"}");
         OAuthTokenRequestResult.Rejected rejected = assertInstanceOf(OAuthTokenRequestResult.Rejected.class,
@@ -90,12 +92,12 @@ final class OAuthEndpointResultTests {
         assertFalse(rejected.toString().contains(PRIVATE));
         assertFalse(rejected.toString().contains(code));
       }
-      assertEquals(5, server.getHitCount("/token"));
+      assertEquals(errors.size(), server.getHitCount("/token"));
       respond(server, 400, "{\"error\":\"invalid_grant\"}");
       OAuthTokenRequestResult.Rejected refresh = assertInstanceOf(OAuthTokenRequestResult.Rejected.class,
           client.refreshResult(RefreshToken.fromValue("TEST-ONLY-refresh"), TokenRequestOptions.builder().build()));
       assertEquals(OAuthEndpointError.INVALID_GRANT, refresh.getError());
-      assertEquals(6, server.getHitCount("/token"));
+      assertEquals(errors.size() + 1, server.getHitCount("/token"));
     }
   }
 
@@ -179,6 +181,7 @@ final class OAuthEndpointResultTests {
       OAuthClient client = client(server).build();
       Map<String, OAuthEndpointError> errors = Map.of("login_required", OAuthEndpointError.LOGIN_REQUIRED,
           "temporarily_unavailable", OAuthEndpointError.TEMPORARILY_UNAVAILABLE,
+          "invalid_target", OAuthEndpointError.INVALID_TARGET, "authorization_declined", OAuthEndpointError.UNRECOGNIZED,
           "vendor_extension", OAuthEndpointError.UNRECOGNIZED);
       for (String error : errors.keySet()) {
         AuthorizationRedirect redirect = client.beginAuthorization();

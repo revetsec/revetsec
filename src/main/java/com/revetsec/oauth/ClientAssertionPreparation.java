@@ -18,6 +18,7 @@ package com.revetsec.oauth;
 
 import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.http.UriChecks;
+import com.revetsec.internal.oauth.OAuthClock;
 import com.revetsec.internal.json.JsonCodec;
 import com.revetsec.jose.JwsSigningException;
 import com.revetsec.json.JsonObject;
@@ -40,6 +41,9 @@ final class ClientAssertionPreparation {
 
 	@Immutable
 	record Prepared(@NonNull String value, @NonNull Instant issued, @NonNull Instant expires) {
+		void requireFresh(@NonNull Instant now) {
+			if (now.isBefore(this.issued) || !now.isBefore(this.expires)) throw signingFailed();
+		}
 		@Override public @NonNull String toString() { return "Prepared{assertion=<redacted>}"; }
 	}
 
@@ -75,7 +79,7 @@ final class ClientAssertionPreparation {
 		byte @Nullable [] claims = null;
 		byte[] nonce = new byte[32];
 		try {
-			Instant now = settings.clock().instant();
+			Instant now = OAuthClock.read(settings.clock());
 			long issuedSecond = now.getEpochSecond();
 			long expirySecond = Math.addExact(issuedSecond, authentication.assertionLifetime().toSeconds());
 			// Same NumericDate range as the existing strict JOSE reader: [-9999, 10000).
@@ -109,12 +113,9 @@ final class ClientAssertionPreparation {
 	static void checkReady(@Nullable Prepared prepared, @NonNull Clock clock, @NonNull Deadline deadline) {
 		if (prepared == null) return;
 		checkActive(deadline);
-		Instant now;
-		try { now = java.util.Objects.requireNonNull(clock.instant()); }
-		catch (RuntimeException invalid) { throw signingFailed(); }
-		if (now.isBefore(prepared.issued()) || !now.isBefore(prepared.expires())) throw signingFailed();
+		prepared.requireFresh(OAuthClock.read(clock));
 	}
-	private static void checkActive(@NonNull Deadline deadline) {
+	static void checkActive(@NonNull Deadline deadline) {
 		if (Thread.currentThread().isInterrupted()) throw OAuthTransportException.fromReason(OAuthException.Reason.INTERRUPTED, null);
 		if (deadline.isExpired()) throw OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null);
 	}

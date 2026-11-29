@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 
 import static java.util.Objects.requireNonNull;
 
@@ -50,22 +51,25 @@ import static java.util.Objects.requireNonNull;
  */
 @ThreadSafe
 public final class ClientCredentialsTokenSource {
+	private static final Duration MAXIMUM_BACKOFF = Duration.ofMinutes(5);
+	private final @NonNull LongSupplier ticker;
 	private final @NonNull OAuthClient client;
 	private final @NonNull TokenRequestOptions options;
 	private final @NonNull Duration fallbackCacheDuration;
 	private final @NonNull Duration maximumCacheDuration;
 	private final @NonNull Duration renewBefore;
 	private final @NonNull Clock clock;
+	private final ReentrantLock observationLock = new ReentrantLock();
 	private final ReentrantLock lock = new ReentrantLock();
 	private @Nullable Cached cached;
 	private @Nullable CompletableFuture<@NonNull AccessTokenAcquisitionResult> flight;
 	private @Nullable OAuthException lastFailure;
 	private AccessTokenAcquisitionResult.@Nullable Rejected lastRejection;
-	private long lastFailureNanos;
-	private int failureCount;
+	private @NonNull Backoff backoff = Backoff.NONE;
 	private @Nullable Instant lastClock;
 
-	private ClientCredentialsTokenSource(@NonNull Builder builder) {
+	private ClientCredentialsTokenSource(@NonNull Builder builder, @NonNull LongSupplier ticker) {
+		this.ticker = ticker;
 		this.client = builder.client;
 		TokenRequestOptions.Builder optionsBuilder = TokenRequestOptions.builder().scopes(builder.scopes);
 		if (builder.resourcesOverridden) optionsBuilder = optionsBuilder.resources(builder.resources);
@@ -102,7 +106,11 @@ public final class ClientCredentialsTokenSource {
 		Deadline callDeadline = Deadline.fromNow(this.client.totalDeadline());
 		for (;;) {
 			AccessTokenAcquisitionResult result = getAccessTokenOnce(callDeadline);
-			if (result != null) return result;
+			if (result != null) {
+				// Clock reads, shared renewals, and fallback selection can exhaust this caller's budget.
+				requireActive(callDeadline);
+				return result;
+			}
 		}
 	}
 
@@ -115,24 +123,30 @@ public final class ClientCredentialsTokenSource {
 		Cached old;
 		this.lock.lock();
 		try {
+			// With no fallback token, a retained endpoint outcome needs only the cooldown's ticker.
 			requireActive(callDeadline);
-			Instant now = this.clock.instant();
-			old = currentCached(now);
-			if (old != null && now.isBefore(old.renewAt) && now.isBefore(old.expiresAt))
+			if (this.cached == null) {
+				AccessTokenAcquisitionResult retained = outcomeDuringBackoff(null, this.ticker.getAsLong());
+				if (retained != null) return retained;
+			}
+		} finally {
+			this.lock.unlock();
+		}
+		boolean clockAvailable = observeClockIfAvailable(callDeadline);
+		this.lock.lock();
+		try {
+			requireActive(callDeadline);
+			long nowNanos = this.ticker.getAsLong();
+			old = clockAvailable ? usableCached(nowNanos) : null;
+			if (old != null && requireNonNull(this.lastClock).isBefore(old.renewAt) && nowNanos - old.renewNanos < 0)
 				return AccessTokenAcquisitionResult.fromAccessToken(old.token);
+			AccessTokenAcquisitionResult retained = outcomeDuringBackoff(old, nowNanos);
+			if (retained != null) return retained;
+			if (!clockAvailable) throw OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null);
 			if (this.flight != null) {
-				if (old != null && now.isBefore(old.expiresAt)) return AccessTokenAcquisitionResult.fromAccessToken(old.token);
+				if (old != null) return AccessTokenAcquisitionResult.fromAccessToken(old.token);
 				waitFor = this.flight;
 			} else {
-				long base = Duration.ofSeconds(30).toNanos();
-				long backoff = Math.min(base << Math.min(4, Math.max(0, this.failureCount - 1)),
-						Duration.ofMinutes(5).toNanos());
-				if ((this.lastFailure != null || this.lastRejection != null)
-						&& System.nanoTime() - this.lastFailureNanos < backoff) {
-					if (old != null && now.isBefore(old.expiresAt)) return AccessTokenAcquisitionResult.fromAccessToken(old.token);
-					if (this.lastRejection != null) return this.lastRejection;
-					throw OAuthHttpErrors.copyForCaller(requireNonNull(this.lastFailure));
-				}
 				mine = new CompletableFuture<>();
 				this.flight = mine;
 			}
@@ -143,12 +157,11 @@ public final class ClientCredentialsTokenSource {
 			AccessTokenAcquisitionResult shared = await(waitFor, callDeadline);
 			if (shared instanceof AccessTokenAcquisitionResult.Rejected) return shared;
 			AccessToken token = ((AccessTokenAcquisitionResult.Succeeded) shared).getAccessToken();
+			observeClock(callDeadline);
 			this.lock.lock();
 			try {
-				Instant now = this.clock.instant();
-				Cached current = currentCached(now);
-				if (current != null && current.token == token
-						&& now.isBefore(current.expiresAt)) return shared;
+				Cached current = usableCached(this.ticker.getAsLong());
+				if (current != null && current.token == token) return shared;
 			} finally {
 				this.lock.unlock();
 			}
@@ -156,28 +169,28 @@ public final class ClientCredentialsTokenSource {
 		}
 		CompletableFuture<AccessTokenAcquisitionResult> leader = requireNonNull(mine);
 		try {
-			OAuthTokenRequestResult requested = this.client.requestClientCredentialsResult(this.options);
+			OAuthTokenRequestResult requested = this.client.requestClientCredentialsResult(this.options, callDeadline);
 			if (requested instanceof OAuthTokenRequestResult.Rejected rejected)
-				return retainRejection(leader, rejected);
+				return retainRejection(leader, rejected, old, callDeadline);
 			TokenResponse response = ((OAuthTokenRequestResult.Succeeded) requested).getTokens();
-			Instant now = this.clock.instant();
-			Instant explicit = response.getExpiresAt().orElse(null);
-			Duration lifetime = explicit == null ? this.fallbackCacheDuration
-					: Duration.between(now, explicit);
-			if (lifetime.isNegative() || lifetime.isZero())
-				throw OAuthValidationException.fromReason(OAuthException.Reason.TOKEN_EXPIRED);
-			if (lifetime.compareTo(this.maximumCacheDuration) > 0) lifetime = this.maximumCacheDuration;
-			Duration lead = Limits.clientCredentialsRenewalLeadTime(this.renewBefore, lifetime);
 			AccessToken token = response.getAccessToken();
-			Cached fresh = new Cached(token, now, now.plus(lifetime), now.plus(lifetime).minus(lead));
+			observeClock(callDeadline);
 			this.lock.lock();
 			try {
+				Instant now = requireNonNull(this.lastClock);
+				long nowNanos = this.ticker.getAsLong();
+				Duration lifetime = response.remainingAccessTokenLifetime(() -> now).orElse(this.fallbackCacheDuration);
+				if (lifetime.isNegative() || lifetime.isZero())
+					throw OAuthValidationException.fromReason(OAuthException.Reason.TOKEN_EXPIRED);
+				if (lifetime.compareTo(this.maximumCacheDuration) > 0) lifetime = this.maximumCacheDuration;
+				Duration lead = Limits.clientCredentialsRenewalLeadTime(this.renewBefore, lifetime);
+				Instant expiresAt = now.plus(lifetime);
 				if (this.flight == leader) {
-					this.cached = fresh;
+					long expiresNanos = nowNanos + lifetime.toNanos();
+					this.cached = new Cached(token, now, expiresAt, expiresAt.minus(lead),
+							expiresNanos, expiresNanos - lead.toNanos());
 					this.flight = null;
-					this.lastFailure = null;
-					this.lastRejection = null;
-					this.failureCount = 0;
+					clearBackoff();
 				}
 			} finally {
 				this.lock.unlock();
@@ -188,36 +201,32 @@ public final class ClientCredentialsTokenSource {
 		} catch (OAuthException failure) {
 			boolean interrupted = failure.getReason() == OAuthException.Reason.INTERRUPTED
 					|| Thread.currentThread().isInterrupted();
-			boolean callerLocal = interrupted || callDeadline.isExpired();
 			if (interrupted) Thread.currentThread().interrupt();
-			AccessToken fallback = null;
+			boolean endpointResponse = failure instanceof OAuthErrorResponseException;
+			if (!endpointResponse) observeClock(callDeadline);
 			this.lock.lock();
 			try {
 				if (this.flight == leader) {
-					this.flight = null;
-					if (!callerLocal) {
-						this.lastFailure = OAuthHttpErrors.copyForCaller(failure);
+					if (failure instanceof OAuthErrorResponseException metadata && metadata.isMetadataResponse()) {
+						// Discovery owns this cooldown, including when it replays a cached response.
+						clearBackoff();
+					} else {
 						this.lastRejection = null;
-						this.lastFailureNanos = System.nanoTime();
-						this.failureCount = Math.min(5, this.failureCount + 1);
+						this.lastFailure = OAuthHttpErrors.copyForCaller(failure);
+						recordBackoff(failure instanceof OAuthErrorResponseException response ? response.getRetryAfter().orElse(null) : null);
 					}
-					Instant now = this.clock.instant();
-					Cached current = currentCached(now);
-					if (current != null && now.isBefore(current.expiresAt))
-						fallback = current.token;
 				}
 			} finally {
 				this.lock.unlock();
 			}
+			AccessToken fallback = fallbackAfterFailure(old, callDeadline, endpointResponse);
 			if (fallback != null) {
 				AccessTokenAcquisitionResult result = AccessTokenAcquisitionResult.fromAccessToken(fallback);
 				leader.complete(result);
 				return result;
 			}
-			leader.completeExceptionally(callerLocal
-					? OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null)
-					: OAuthHttpErrors.copyForCaller(failure));
-			if (interrupted) throw OAuthTransportException.fromReason(OAuthException.Reason.INTERRUPTED, null);
+			leader.completeExceptionally(OAuthHttpErrors.copyForCaller(failure));
+			requireActive(callDeadline);
 			throw failure;
 		} catch (RuntimeException failure) {
 			boolean interrupted = Thread.currentThread().isInterrupted();
@@ -231,8 +240,7 @@ public final class ClientCredentialsTokenSource {
 					if (!callerLocal) {
 						this.lastFailure = OAuthHttpErrors.copyForCaller(safe);
 						this.lastRejection = null;
-						this.lastFailureNanos = System.nanoTime();
-						this.failureCount = Math.min(5, this.failureCount + 1);
+						recordBackoff(null);
 					}
 				}
 			} finally {
@@ -258,35 +266,116 @@ public final class ClientCredentialsTokenSource {
 	@SuppressWarnings("ReferenceEquality")
 	private @NonNull AccessTokenAcquisitionResult retainRejection(
 			@NonNull CompletableFuture<@NonNull AccessTokenAcquisitionResult> leader,
-			OAuthTokenRequestResult.@NonNull Rejected rejection) {
+			OAuthTokenRequestResult.@NonNull Rejected rejection, @Nullable Cached old, @NonNull Deadline deadline) {
 		AccessTokenAcquisitionResult.Rejected rejected = AccessTokenAcquisitionResult.fromRejection(rejection);
-		AccessTokenAcquisitionResult result = rejected;
 		this.lock.lock();
 		try {
 			if (this.flight == leader) {
-				Instant now = this.clock.instant();
-				Cached current = currentCached(now);
-				this.flight = null;
 				this.lastFailure = null;
 				this.lastRejection = rejected;
-				this.lastFailureNanos = System.nanoTime();
-				this.failureCount = Math.min(5, this.failureCount + 1);
-				if (current != null && now.isBefore(current.expiresAt))
-					result = AccessTokenAcquisitionResult.fromAccessToken(current.token);
+				recordBackoff(rejection.retryAfter());
 			}
 		} finally {
 			this.lock.unlock();
 		}
+		AccessToken fallback = fallbackAfterFailure(old, deadline, true);
+		AccessTokenAcquisitionResult result = fallback == null ? rejected : AccessTokenAcquisitionResult.fromAccessToken(fallback);
 		leader.complete(result);
 		return result;
 	}
 
+	private @Nullable AccessToken fallbackAfterFailure(@Nullable Cached old, @NonNull Deadline deadline, boolean needsClockObservation) {
+		if (old == null || (needsClockObservation && !observeClockIfAvailable(deadline))) return null;
+		this.lock.lock();
+		try {
+			Cached current = usableCached(this.ticker.getAsLong());
+			return current == null ? null : current.token;
+		} finally {
+			this.lock.unlock();
+		}
+	}
+
+	// A failed observation disqualifies cached tokens. Provider outcomes and cooldowns use monotonic time alone.
+	private boolean observeClockIfAvailable(@NonNull Deadline deadline) {
+		try {
+			observeClock(deadline);
+			return true;
+		} catch (OAuthTransportException unavailable) {
+			return false;
+		}
+	}
+
+	// Called under the state lock with a successful clock observation.
+	private @Nullable Cached usableCached(long nowNanos) {
+		Instant now = requireNonNull(this.lastClock);
+		Cached current = currentCached(now, nowNanos);
+		return current != null && now.isBefore(current.expiresAt) ? current : null;
+	}
+
+	// Called under the state lock. A null result leaves the caller free to renew.
+	private @Nullable AccessTokenAcquisitionResult outcomeDuringBackoff(@Nullable Cached fallback, long nowNanos) {
+		long elapsed = nowNanos - this.backoff.startedNanos;
+		if (this.backoff.failures == 0 || elapsed >= this.backoff.delayNanos) return null;
+		if (fallback != null) return AccessTokenAcquisitionResult.fromAccessToken(fallback.token);
+		if (this.lastRejection != null) return this.lastRejection;
+		throw OAuthHttpErrors.copyForCaller(requireNonNull(this.lastFailure), elapsed);
+	}
+
+	// Called under the state lock once a failure no longer governs renewal.
+	private void clearBackoff() {
+		this.lastFailure = null;
+		this.lastRejection = null;
+		this.backoff = Backoff.NONE;
+	}
+
+	// Called under the state lock after a failed renewal.
+	private void recordBackoff(@Nullable Duration retryAfter) {
+		int failures = Math.min(5, this.backoff.failures + 1);
+		long local = Duration.ofSeconds(30).toNanos() << (failures - 1);
+		long requested = retryAfter == null ? 0
+				: (retryAfter.compareTo(MAXIMUM_BACKOFF) >= 0 ? MAXIMUM_BACKOFF.toNanos() : retryAfter.toNanos());
+		long delay = Math.min(MAXIMUM_BACKOFF.toNanos(), Math.max(local, requested));
+		this.backoff = new Backoff(failures, this.ticker.getAsLong(), delay, requested);
+	}
+
+	// Publish clock readings in order. Cache decisions use the latest published reading under the state lock.
+	// Renewal cleanup and invalidation never need to wait for an application clock.
+	private void observeClock(@NonNull Deadline deadline) {
+		requireActive(deadline);
+		try {
+			if (!this.observationLock.tryLock(deadline.remainingNanos(), TimeUnit.NANOSECONDS))
+				throw OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null);
+		} catch (InterruptedException interrupted) {
+			Thread.currentThread().interrupt();
+			throw OAuthTransportException.fromReason(OAuthException.Reason.INTERRUPTED, null);
+		}
+		try {
+			requireActive(deadline);
+			Instant now;
+			try {
+				now = requireNonNull(this.clock.instant());
+			} catch (RuntimeException unavailable) {
+				throw OAuthTransportException.fromReason(Thread.currentThread().isInterrupted()
+						? OAuthException.Reason.INTERRUPTED : OAuthException.Reason.NETWORK_FAILURE, null);
+			}
+			this.lock.lock();
+			try {
+				if (this.lastClock != null && now.isBefore(this.lastClock))
+					this.cached = null;
+				this.lastClock = now;
+			} finally {
+				this.lock.unlock();
+			}
+			requireActive(deadline);
+		} finally {
+			this.observationLock.unlock();
+		}
+	}
+
 	// Called only under lock. A backward clock step must not make an earlier token usable again.
-	private @Nullable Cached currentCached(@NonNull Instant now) {
-		boolean rollback = this.lastClock != null && now.isBefore(this.lastClock);
-		this.lastClock = now;
+	private @Nullable Cached currentCached(@NonNull Instant now, long nowNanos) {
 		Cached current = this.cached;
-		if (current != null && (rollback || now.isBefore(current.fetchedAt))) {
+		if (current != null && (now.isBefore(current.fetchedAt) || nowNanos - current.expiresNanos >= 0)) {
 			this.cached = null;
 			return null;
 		}
@@ -305,11 +394,11 @@ public final class ClientCredentialsTokenSource {
 		try {
 			if (this.cached != null && this.cached.token == rejectedToken) {
 				this.cached = null;
-				this.lastFailure = null;
-				this.lastRejection = null;
-				this.failureCount = 0;
+				if (this.backoff.requestedNanos == 0 || this.ticker.getAsLong() - this.backoff.startedNanos >= this.backoff.requestedNanos) {
+					clearBackoff();
+				}
 			}
-	} finally {
+		} finally {
 			this.lock.unlock();
 		}
 	}
@@ -338,8 +427,12 @@ public final class ClientCredentialsTokenSource {
 			throw OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null);
 	}
 
+	private record Backoff(int failures, long startedNanos, long delayNanos, long requestedNanos) {
+		private static final Backoff NONE = new Backoff(0, 0, 0, 0);
+	}
+
 	private record Cached(@NonNull AccessToken token, @NonNull Instant fetchedAt, @NonNull Instant expiresAt,
-			@NonNull Instant renewAt) { }
+			@NonNull Instant renewAt, long expiresNanos, long renewNanos) { }
 
 	/**
 	 * Configures a source without network I/O.
@@ -423,7 +516,8 @@ public final class ClientCredentialsTokenSource {
 		}
 
 		/**
-		 * Sets the renewal lead time, clipped to half the actual lifetime.
+		 * Sets the renewal lead time, clipped to half the actual lifetime. Reaching the renewal time
+		 * on either the client clock or the monotonic clock makes the token eligible for renewal.
 		 *
 		 * @param value lead time, or null which restores the default
 		 * @return this builder
@@ -443,11 +537,15 @@ public final class ClientCredentialsTokenSource {
 		 * @since 1.0.0
 		 */
 		public @NonNull ClientCredentialsTokenSource build() {
-            if (!this.client.supportsClientCredentials())
-                throw new IllegalArgumentException("A client-credentials token source requires confidential authentication.");
+			return build(System::nanoTime);
+		}
+
+		@NonNull ClientCredentialsTokenSource build(@NonNull LongSupplier ticker) {
+			if (!this.client.supportsClientCredentials())
+				throw new IllegalArgumentException("A client-credentials token source requires confidential authentication.");
 			Limits.requireFallbackWithinMaximumCacheDuration(this.fallbackCacheDuration, this.maximumCacheDuration);
 			Limits.requireRenewBeforeBelowMaximumCacheDuration(this.renewBefore, this.maximumCacheDuration);
-			return new ClientCredentialsTokenSource(this);
+			return new ClientCredentialsTokenSource(this, ticker);
 		}
 	}
 }

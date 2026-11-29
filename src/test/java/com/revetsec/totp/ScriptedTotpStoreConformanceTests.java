@@ -26,7 +26,7 @@ final class ScriptedTotpStoreConformanceTests extends TotpControlledStoreConform
  @Override protected @NonNull TotpStore newStore(){
   return new ScriptedTotpStore("conformance-accounts","conformance-epoch-one",NOW);
  }
- @Override protected @NonNull TotpStore newStoreWithEntryLimit(int maximumEntries){
+ @Override protected @NonNull TotpStore newStoreWithEntryLimit(@NonNull Integer maximumEntries){
   return new ScriptedTotpStore("conformance-accounts","conformance-epoch-one",NOW,maximumEntries,268435456L);
  }
  @Override protected void provisionSecondEpoch(@NonNull TotpStore store){

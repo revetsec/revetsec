@@ -14,8 +14,9 @@ Each tool accepts `--help`. Supply a new absolute `--work` directory and explici
 Maven/JDK/source paths. The packaged verifier takes `--core-source`,
 `--adapter-source` plus the Maven Central `--framework-jar` and
 `--framework-pom`, which must carry the coordinates in
-[examples/pins.json](../../examples/pins.json); CI supplies the exact run commit
-using `--core-revision`. The authored-source verifiers
+[examples/pins.json](../../examples/pins.json). The verifier records the selected core checkout’s HEAD,
+requires its version to match the examples POM, and checks library inputs against that commit.
+CI also supplies the exact run commit using `--core-revision`. The authored-source verifiers
 accept `--core-source` (and `--adapter-source`/`--framework-jar` for self-issued).
 Optional `--repository-tail` is read-only; `--offline` needs cached dependencies.
 Retain inventories, commands and redacted results with the tested artifacts.

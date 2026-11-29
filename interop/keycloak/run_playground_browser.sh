@@ -21,8 +21,8 @@ umask 077
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SOKLET_JAR=${SOKLET_JAR:?Set SOKLET_JAR to the Maven Central Soklet 4.0.0 JAR}
 BROWSER_SECCOMP=${BROWSER_SECCOMP:?Set BROWSER_SECCOMP to the derived browser seccomp profile}
-CORE_JAR=${CORE_JAR:-$ROOT/target/revetsec-1.0.0.jar}
-ADAPTER_JAR=${ADAPTER_JAR:-$ROOT/../revetsec-soklet/target/revetsec-soklet-1.0.0.jar}
+CORE_JAR=${CORE_JAR:-$ROOT/examples/playground/target/lib/$(python3 "$ROOT/verification/examples/artifact_names.py" "$ROOT/examples/pom.xml" core)}
+ADAPTER_JAR=${ADAPTER_JAR:-$ROOT/examples/playground/target/lib/$(python3 "$ROOT/verification/examples/artifact_names.py" "$ROOT/examples/pom.xml" adapter)}
 PLAYGROUND_CLASSES=${PLAYGROUND_CLASSES:-$ROOT/examples/playground/target/classes}
 for path in "$SOKLET_JAR" "$BROWSER_SECCOMP" "$CORE_JAR" "$ADAPTER_JAR"; do
   if [ ! -f "$path" ]; then echo 'A required local artifact is missing.' >&2; exit 1; fi
@@ -89,6 +89,7 @@ docker run --pull never --rm -d --name "$NODE" --network "container:$NS" \
 READY=0
 for _ in $(seq 1 80); do
   if docker exec "$NODE" node -e "fetch('https://localhost:8444/realms/revetsec-test/protocol/saml/descriptor').then(r=>{if(!r.ok)process.exit(1);return r.text()}).then(x=>require('fs').writeFileSync('/work/metadata.xml',x)).catch(()=>process.exit(1))" >/dev/null 2>&1; then
+    METADATA_ACQUIRED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     READY=1; break
   fi
   sleep 2
@@ -110,6 +111,7 @@ docker run --pull never --rm -d --name "$APP" --network "container:$NS" \
   -e PLAYGROUND_ISSUER=https://localhost:8444/realms/revetsec-test \
   -e PLAYGROUND_CLIENT_SECRET=test-only-client-secret-not-a-real-secret \
   -e PLAYGROUND_SAML_METADATA_FILE=/work/metadata.xml \
+  -e PLAYGROUND_SAML_METADATA_ACQUIRED_AT="$METADATA_ACQUIRED_AT" \
   -e PLAYGROUND_SAML_IDP_ENTITY_ID=https://localhost:8444/realms/revetsec-test \
   -e PLAYGROUND_SAML_CONNECTION_ID=keycloak-browser-test \
   -e PLAYGROUND_SAML_SIGNING_KEY_FILE=/keys/sp-encryption-rsa-2048-key.pem \
@@ -124,6 +126,7 @@ docker run --pull never --rm -d --name "$APP" --network "container:$NS" \
 READY=0
 for _ in $(seq 1 30); do
   if docker exec "$NODE" node -e "fetch('https://localhost:9443/saml/metadata').then(r=>{if(!r.ok)process.exit(1);return r.text()}).then(x=>{if(!x.includes('https://localhost:9443/saml/metadata'))process.exit(1)}).catch(()=>process.exit(1))" >/dev/null 2>&1; then
+    METADATA_ACQUIRED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     READY=1; break
   fi
   sleep 1

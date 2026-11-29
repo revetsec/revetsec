@@ -8,6 +8,10 @@ Configure exact canonical origins once. HTTPS is required unless the named loopb
 wildcards, paths, user information, fragments, explicit default ports and values derived from `Host` or `Forwarded`
 are refused.
 
+When a trusted configuration supplies a full HTTP(S) endpoint, `BrowserRequestOriginPolicy.originForEndpoint(endpoint)`
+returns its canonical origin for an allowlist or a form-action policy. It lowercases the host and scheme, omits
+default ports and serializes IP literals. Pass the browser's original header values to `checkResult`.
+
 ```java
 BrowserRequestOriginPolicy policy = BrowserRequestOriginPolicy
         .withAllowedOrigins(Set.of(URI.create("https://app.example")))

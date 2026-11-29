@@ -1,4 +1,6 @@
-# RP-Initiated OIDC Logout
+# OIDC logout
+
+## RP-initiated logout
 
 `OidcClient` prepares an explicitly requested browser logout and correlates its return. The application owns the local session, POST/CSRF authorization, credential storage, browser response and any token revocation. A successful return proves correlation only. It does not authenticate a user, create a session or prove that every provider session ended.
 
@@ -6,7 +8,7 @@ Configure one fixed registered `postLogoutRedirectUri` on the client. It must be
 
 ## Retain the hint explicitly
 
-After genuine authentication, call `client.logoutHintFrom(authentication)` only if the application wants provider logout. Only authentication produced by that exact client instance is accepted. The returned `OidcLogoutHint` contains the original comparison-only session reference and validated compact ID token. It is a credential for trusted storage, not identity proof. The `OidcSessionReference` version-2 storage format retains the original flow's ACR acceptance policy and contains no compact token. Version-1 references lack that policy and are rejected, including when embedded in old retained hints; clear them and authenticate again. See the [flow assurance and reference migration policy](oidc-flow-assurance.md).
+After genuine authentication, call `client.logoutHintFrom(authentication)` only if the application wants provider logout. Only authentication produced by that exact client instance is accepted. The returned `OidcLogoutHint` contains the original comparison-only session reference and validated compact ID token. It is a credential for trusted storage, not identity proof. Session references retain the original flow’s ACR acceptance policy. Version 2 stores the nonce digest. Version 3 covers a device login whose ID token omitted the nonce. Version-1 references lack that policy and are rejected, including when embedded in old retained hints; clear them and authenticate again. See the [flow assurance and reference migration policy](oidc-flow-assurance.md).
 
 The refresh overload accepts only a genuine result from that exact client. It returns an optional replacement hint when the refresh contains a newly validated ID token. Keep the original reference for continuity; replacing a hint must not replace it. Expiry of the original ID token does not by itself prevent its later use as a logout hint.
 
@@ -30,4 +32,20 @@ A store source consumes exactly once. Expiry equality is expired; rollback befor
 
 A typed sealed-cookie source is also available. Clear that cookie on every callback, including rejection and exception paths. Cookie clearing cannot supply atomic concurrent single use. Clear only the logout correlation cookie: an older callback must not delete a newer authenticated application session. Use an appropriately qualified atomic shared store when cross-node single use is required.
 
-Token revocation is a separate, explicit application action with its own admission, time budget and outcome handling. This feature adds no front-channel or back-channel logout notifications, OpenID Provider or general session-management service. Local component checks, actual provider/browser interoperability, durable deployment qualification and final release acceptance remain distinct gates.
+Token revocation is a separate, explicit application action with its own admission, time budget and outcome handling. The application can also receive a provider-initiated logout request at its registered back-channel endpoint.
+
+## Receive a provider-initiated logout
+
+At login, index the local session using the issuer, subject and optional provider session ID from the validated `OidcSessionReference`. Register a dedicated HTTPS POST endpoint with that same provider. Route the request to the client selected by trusted application configuration. The provider calls this endpoint directly, so it requires neither a browser session cookie nor browser-origin admission.
+
+Pass the raw form body and every Content-Type occurrence to `OidcClient.verifyBackChannelLogoutResult`. Limit the request body to 65,536 bytes at the server before buffering. Core accepts one UTF-8 `application/x-www-form-urlencoded` body with exactly one `logout_token`. It ignores additional form fields. The receiver verifies signatures through this exact issuer's configured asymmetric algorithm allowlist and JWKS. It checks audience, expiry, issue time, token ID, the logout event object, and the absence of a nonce. The maximum token age is five minutes plus the client's clock-skew allowance. The JOSE type can be absent, `JWT` or `logout+jwt`. Multi-tenant Entra policies and HMAC-only clients require a different registration for this operation.
+
+If the client registration sets `backchannel_logout_session_required` to true, configure `requireBackChannelLogoutSessionId(true)` on its `OidcClient` builder. Browser and device sign-in then require a signed, nonempty, printable ASCII `sid` in the initial ID token. Sign-in returns `RejectedIdToken(MISSING_CLAIM)` for an absent `sid` and `RejectedIdToken(ID_TOKEN_MALFORMED)` for an unusable value. Use the validated session reference to index the login. A refreshed ID token may omit `sid`, and the original session reference retains the logout selector. Subject-only Logout Tokens return `Rejected(INVALID_TOKEN)`.
+
+For a `Verified` result, terminate all sessions matching the issuer and every supplied selector. A subject-only event ends all of that subject's sessions for the issuer. A session ID narrows the selection to that provider session. If storing refresh tokens, apply the provider's logout policy for tokens without `offline_access`. Perform durable termination before responding with HTTP 200. Receiving the same event again or finding zero matching sessions also succeeds. Applications that deduplicate should commit the registration, issuer and token ID together with session termination. A repeated subject-only event can then be acknowledged without closing sessions created after the first delivery.
+
+Coordinate logout with **session admission** as well as deletion. A login can begin before a logout and finish after the server has closed matching sessions. The [PostgreSQL example](../examples/postgresql-backchannel-logout/README.md) captures a generation before the authorization redirect and stores it with that specific pending login. Admission and logout take the same database lock for the configured registration and issuer. The callback rejects an older login if a matching logout committed since it began. A fresh login that starts after the commit can establish a session. Preserve the generation across restarts and retain logout receipts until both token replay and older login callbacks have expired.
+
+The Keycloak 26.8.1 integration fixture received a signed `logout+jwt` with both `sid` and `sub` and terminated the matching application session.
+
+If the validation clock, provider metadata or verification keys are unavailable, verification returns `Unavailable` and the application keeps its sessions. Return HTTP 400 for `Rejected`, `Unavailable`, or unsuccessful local termination. Return `Cache-Control: no-store` on both success and failure. The discovery flags `isBackChannelLogoutSupported()` and `isBackChannelLogoutSessionSupported()` describe provider capabilities and default to false when omitted. See the [OpenID Connect Back-Channel Logout specification](https://openid.net/specs/openid-connect-backchannel-1_0.html#Validation) and the [runnable Keycloak example](../interop/keycloak/#provider-initiated-oidc-logout).

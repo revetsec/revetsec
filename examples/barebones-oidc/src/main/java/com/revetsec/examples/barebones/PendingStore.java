@@ -33,7 +33,7 @@ import static java.util.Objects.requireNonNull;
 
 /** Single-process application storage; no worker, live eviction or cross-node replay guarantee. */
 @ThreadSafe
-final class PendingStore implements PendingAuthorizationStore {
+class PendingStore implements PendingAuthorizationStore {
     private final @NonNull Clock clock;
     private final int maximumEntries;
     private final long maximumBytes;

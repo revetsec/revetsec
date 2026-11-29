@@ -14,7 +14,7 @@ JARs. The Soklet JAR must carry the `com.soklet:soklet:4.0.0` Maven coordinates:
     python3 verification/scim-directory-soklet/run.py \
       --application-jar examples/playground/target/playground-1.0.0.jar \
       --application-sha256 EXPECTED_APPLICATION_SHA256 \
-      --core-jar examples/playground/target/lib/revetsec-1.0.0.jar \
+      --core-jar "examples/playground/target/lib/$(python3 verification/examples/artifact_names.py examples/pom.xml core)" \
       --core-sha256 EXPECTED_CORE_SHA256 \
       --adapter-jar examples/playground/target/lib/revetsec-soklet-1.0.0.jar \
       --adapter-sha256 EXPECTED_ADAPTER_SHA256 \

@@ -71,6 +71,7 @@ import zipfile
 
 SCRIPT_DIRECTORY = Path(__file__).resolve().parent
 DEFAULT_CORE_DIRECTORY = SCRIPT_DIRECTORY.parent.parent
+sys.path.insert(0, str(SCRIPT_DIRECTORY.parent))
 POM_VERIFIER_PATH = SCRIPT_DIRECTORY.parent / "verify-published-pom.py"
 
 EXPECTED_GROUP_ID = "com.revetsec"

@@ -37,11 +37,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** A real loopback discovery/JWKS/token server, with fresh synthetic signing keys and one-use PKCE codes. */
 final class SyntheticOidcProvider implements AutoCloseable {
+    static final @NonNull URI AUTHORIZATION_ORIGIN = URI.create("https://authorize.example");
+    static final @NonNull URI LOGIN_ORIGIN = URI.create("https://login.example");
     static final @NonNull URI APP_ORIGIN = URI.create("https://localhost:8443");
     static final @NonNull String SUBJECT = "TEST-ONLY-private-subject";
     static final @NonNull String ACCESS = "TEST-ONLY-access-token";
     static final @NonNull String REFRESH = "TEST-ONLY-refresh-token";
-    enum Mode { VALID, WRONG_NONCE, WRONG_ISSUER, WRONG_AUDIENCE, EXPIRED, BAD_SIGNATURE, OMIT_ID_TOKEN, SERVER_ERROR }
+    enum Mode { VALID, WRONG_NONCE, WRONG_ISSUER, WRONG_AUDIENCE, EXPIRED, BAD_SIGNATURE, OMIT_ID_TOKEN, SERVER_ERROR, MOVED_AUTHORIZATION_ENDPOINT }
     final @NonNull AtomicInteger tokenPosts = new AtomicInteger();
     final @NonNull AtomicInteger keyGets = new AtomicInteger();
     private final @NonNull HttpServer server;
@@ -67,18 +69,22 @@ final class SyntheticOidcProvider implements AutoCloseable {
 
     @NonNull OidcApplication application(int sessions, int pendingEntries,
                                          AuthorizationRequestOptions.@NonNull ResponseMode mode) {
+        return application(sessions, new PendingStore(this.clock, pendingEntries, 262_144), mode);
+    }
+
+    @NonNull OidcApplication application(int sessions, @NonNull PendingStore store,
+                                         AuthorizationRequestOptions.@NonNull ResponseMode mode) {
         OidcClient client = OidcClient.withIssuer(issuer().toString()).clientId("example-client")
                 .redirectUri(APP_ORIGIN.resolve("/callback")).clock(this.clock).clockSkew(Duration.ZERO)
                 .pendingAuthorizationLifetime(Duration.ofMinutes(5)).allowInsecureLoopback(true)
                 .requirePkceAdvertised(true).build();
         client.warmUp();
-        return new OidcApplication(client, APP_ORIGIN, issuer(), this.clock, sessions,
-                new PendingStore(this.clock, pendingEntries, 262_144), mode);
+        return new OidcApplication(client, APP_ORIGIN, Set.of(AUTHORIZATION_ORIGIN), LOGIN_ORIGIN, this.clock, sessions, store, mode);
     }
 
     synchronized @NonNull String authorize(@NonNull URI uri) {
         Map<String, String> query = form(uri.getRawQuery());
-        if (!uri.resolve("/authorize").equals(issuer().resolve("/authorize"))
+        if (!uri.resolve("/authorize").equals(AUTHORIZATION_ORIGIN.resolve("/authorize"))
                 || !"example-client".equals(query.get("client_id"))
                 || !APP_ORIGIN.resolve("/callback").toString().equals(query.get("redirect_uri"))
                 || !"code".equals(query.get("response_type")) || !"openid".equals(query.get("scope"))
@@ -111,7 +117,8 @@ final class SyntheticOidcProvider implements AutoCloseable {
 
     private @NonNull String discovery() {
         String base = issuer().toString();
-        return "{\"issuer\":\"" + base + "\",\"authorization_endpoint\":\"" + base + "/authorize\","
+        URI authorization = mode == Mode.MOVED_AUTHORIZATION_ENDPOINT ? URI.create("https://new.example") : AUTHORIZATION_ORIGIN;
+        return "{\"issuer\":\"" + base + "\",\"authorization_endpoint\":\"" + authorization + "/authorize\","
                 + "\"token_endpoint\":\"" + base + "/token\",\"jwks_uri\":\"" + base + "/jwks\","
                 + "\"response_types_supported\":[\"code\"],\"subject_types_supported\":[\"public\"],"
                 + "\"id_token_signing_alg_values_supported\":[\"RS256\"],\"code_challenge_methods_supported\":[\"S256\"],"

@@ -18,6 +18,7 @@ package com.revetsec.oauth.server;
 
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.revetsec.StoreAdmission;
+import com.revetsec.internal.issuer.IssuerStoreTransactionAccess;
 import com.revetsec.StoreTemporalCondition;
 import com.revetsec.internal.StoreTimeRules;
 import org.jspecify.annotations.NonNull;
@@ -39,6 +40,21 @@ import static java.util.Objects.requireNonNull;
 @Immutable
 @CheckReturnValue
 public final class OAuthStoreTransaction {
+ static { IssuerStoreTransactionAccess.install(new ContractOperations()); }
+
+ private static final class ContractOperations implements IssuerStoreTransactionAccess.Operations {
+  @Override public @NonNull Condition condition(@NonNull OAuthStoreKey key, @Nullable String version) {
+   return version == null ? Condition.fromAbsent(key) : Condition.fromVersion(key, version);
+  }
+  @Override public @NonNull Mutation put(@NonNull OAuthStoreEntry entry) { return Mutation.fromPut(entry); }
+  @Override public @NonNull Mutation remove(@NonNull OAuthStoreKey key) { return Mutation.fromRemove(key); }
+  @Override public @NonNull OAuthStoreTransaction transaction(@NonNull Purpose purpose,
+    @NonNull StoreAdmission admission, @Nullable StoreTemporalCondition time,
+    @NonNull List<@NonNull Condition> conditions, @NonNull List<@NonNull Mutation> mutations) {
+   return fromConditions(purpose, admission, time, conditions, mutations);
+  }
+ }
+
  private final OAuthStoreTransaction.@NonNull Purpose purpose;
  private final @NonNull StoreAdmission expectedAdmission;
  private final @Nullable StoreTemporalCondition temporalCondition;

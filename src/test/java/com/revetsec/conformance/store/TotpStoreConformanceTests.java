@@ -14,7 +14,17 @@
  * limitations under the License.
  */
 
-package com.revetsec.totp;
+package com.revetsec.conformance.store;
+
+import com.revetsec.totp.TotpStore;
+import com.revetsec.totp.TotpStoreCommitReceipt;
+import com.revetsec.totp.TotpStoreCommitResult;
+import com.revetsec.totp.TotpStoreEntry;
+import com.revetsec.totp.TotpStoreKey;
+import com.revetsec.totp.TotpStoreReadResult;
+import com.revetsec.totp.TotpStoreRecord;
+import com.revetsec.totp.TotpStoreSnapshot;
+import com.revetsec.totp.TotpStoreWrite;
 
 import com.revetsec.StoreTemporalCondition;
 import com.revetsec.StoreTimeObservation;
@@ -57,12 +67,12 @@ public abstract class TotpStoreConformanceTests {
  protected abstract @NonNull TotpStore newStore();
 
  /** Creates a fresh scope whose permanent record capacity includes its namespace root. */
- protected abstract @NonNull TotpStore newStoreWithEntryLimit(int maximumEntries);
+ protected abstract @NonNull TotpStore newStoreWithEntryLimit(@NonNull Integer maximumEntries);
 
  /** Fences the first epoch and selects the second through the backend's recovery controller. */
  protected abstract void provisionSecondEpoch(@NonNull TotpStore store);
 
- @Test void initializationIsOneTimeAndRootIsPermanent() {
+ @Test protected final void initializationIsOneTimeAndRootIsPermanent() {
   TotpStore store = newStore();
   TotpStoreSnapshot absent = snapshot(store, Set.of(ROOT));
   assertInstanceOf(TotpStoreEntry.Absent.class, absent.getEntry(ROOT));
@@ -70,10 +80,10 @@ public abstract class TotpStoreConformanceTests {
   assertEquals(TotpStoreCommitResult.COMMITTED, commit(store, initialize, BUDGET));
   TotpStoreCommitResult repeated = commit(store, initialize, BUDGET);
   assertTrue(repeated == TotpStoreCommitResult.CONFLICT || repeated == TotpStoreCommitResult.FENCED);
-  assertArrayEquals(new byte[] {1}, present(snapshot(store, Set.of(ROOT)), ROOT).getSealedBytes());
+  assertStoredRecord(initialize.getMutations().get(0).getRecord(), snapshot(store, Set.of(ROOT)));
  }
 
- @Test void comparesEveryAbsenceAndVersionBeforeApplyingAnyMutation() {
+ @Test protected final void comparesEveryAbsenceAndVersionBeforeApplyingAnyMutation() {
   TotpStore store = initializedStore();
   TotpStoreSnapshot observed = snapshot(store, Set.of(ROOT, ACCOUNT, OTHER));
   TotpStoreWrite first = update(observed, List.of(TotpStoreWrite.Mutation.insert(record(ACCOUNT, 2))));
@@ -84,16 +94,20 @@ public abstract class TotpStoreConformanceTests {
   assertInstanceOf(TotpStoreEntry.Absent.class, snapshot(store, Set.of(ROOT, OTHER)).getEntry(OTHER));
 
   TotpStoreSnapshot current = snapshot(store, Set.of(ROOT, ACCOUNT, OTHER));
+  TotpStoreRecord replacement = record(ACCOUNT, 4);
+  TotpStoreRecord insertion = record(OTHER, 5);
   TotpStoreWrite both = update(current, List.of(
-    TotpStoreWrite.Mutation.replace(record(ACCOUNT, 4)), TotpStoreWrite.Mutation.insert(record(OTHER, 5))));
-  assertEquals(TotpStoreCommitResult.COMMITTED, commit(store, both, BUDGET));
+    TotpStoreWrite.Mutation.replace(replacement), TotpStoreWrite.Mutation.insert(insertion)));
+  TotpStoreCommitReceipt committed = store.compareAndCommit(both, BUDGET);
+  assertEquals(TotpStoreCommitResult.COMMITTED, committed.getStatus());
+  StoreTimingAssertions.assertValidated(current.getTimeObservation(), both.getTemporalCondition(), committed.getTiming().orElseThrow());
   TotpStoreSnapshot after = snapshot(store, Set.of(ROOT, ACCOUNT, OTHER));
-  assertArrayEquals(new byte[] {4}, present(after, ACCOUNT).getSealedBytes());
-  assertArrayEquals(new byte[] {5}, present(after, OTHER).getSealedBytes());
+  assertStoredRecord(replacement, after);
+  assertStoredRecord(insertion, after);
   assertEquals(TotpStoreCommitResult.CONFLICT, commit(store, update(current, List.of()), BUDGET));
  }
 
- @Test void simultaneousWritersToOneAbsenceHaveExactlyOneWinner() throws Exception {
+ @Test protected final void simultaneousWritersToOneAbsenceHaveExactlyOneWinner() throws Exception {
   TotpStore store = initializedStore();
   TotpStoreSnapshot observed = snapshot(store, Set.of(ROOT, ACCOUNT));
   TotpStoreWrite firstWrite = update(observed, List.of(TotpStoreWrite.Mutation.insert(record(ACCOUNT, 2))));
@@ -114,18 +128,19 @@ public abstract class TotpStoreConformanceTests {
   } finally { executor.shutdownNow(); }
  }
 
- @Test void conditionOnlyBarrierReturnsTimingWithoutRewritingTheRoot() {
+ @Test protected final void conditionOnlyBarrierReturnsTimingWithoutRewritingTheRoot() {
   TotpStore store = initializedStore();
   TotpStoreSnapshot before = snapshot(store, Set.of(ROOT));
-  TotpStoreCommitReceipt receipt = store.compareAndCommit(update(before, List.of()), BUDGET);
+  TotpStoreWrite barrier = update(before, List.of());
+  TotpStoreCommitReceipt receipt = store.compareAndCommit(barrier, BUDGET);
   assertEquals(TotpStoreCommitResult.COMMITTED, receipt.getStatus());
-  assertTrue(receipt.getTiming().isPresent());
+  StoreTimingAssertions.assertValidated(before.getTimeObservation(), barrier.getTemporalCondition(), receipt.getTiming().orElseThrow());
   TotpStoreSnapshot after = snapshot(store, Set.of(ROOT));
   assertEquals(present(before, ROOT).getVersion(), present(after, ROOT).getVersion());
   assertArrayEquals(present(before, ROOT).getSealedBytes(), present(after, ROOT).getSealedBytes());
  }
 
- @Test void futureFloorAndExhaustedBudgetRefuseWithoutMutation() {
+ @Test protected final void futureFloorAndExhaustedBudgetRefuseWithoutMutation() {
   TotpStore store = initializedStore();
   TotpStoreSnapshot before = snapshot(store, Set.of(ROOT, ACCOUNT));
   StoreTimeObservation.Healthy time = assertInstanceOf(StoreTimeObservation.Healthy.class,
@@ -141,7 +156,7 @@ public abstract class TotpStoreConformanceTests {
   assertInstanceOf(TotpStoreEntry.Absent.class, snapshot(store, Set.of(ROOT, ACCOUNT)).getEntry(ACCOUNT));
  }
 
- @Test void capacityRefusalPreservesThePermanentRootAndConfirmedAbsence() {
+ @Test protected final void capacityRefusalPreservesThePermanentRootAndConfirmedAbsence() {
   TotpStore store = newStoreWithEntryLimit(1);
   TotpStoreSnapshot empty = snapshot(store, Set.of(ROOT));
   assertEquals(TotpStoreCommitResult.COMMITTED,
@@ -155,7 +170,7 @@ public abstract class TotpStoreConformanceTests {
   assertInstanceOf(TotpStoreEntry.Absent.class, after.getEntry(ACCOUNT));
  }
 
- @Test void epochChangeFencesOldReadsAndCommitsIncludingStaleSnapshots() {
+ @Test protected final void epochChangeFencesOldReadsAndCommitsIncludingStaleSnapshots() {
   TotpStore store = initializedStore();
   TotpStoreSnapshot oldSnapshot = snapshot(store, Set.of(ROOT, ACCOUNT));
   TotpStoreWrite oldWrite = update(oldSnapshot, List.of(TotpStoreWrite.Mutation.insert(record(ACCOUNT, 2))));
@@ -186,7 +201,7 @@ public abstract class TotpStoreConformanceTests {
   return available.getSnapshot();
  }
  protected static @NonNull TotpStoreWrite initialize(@NonNull TotpStoreSnapshot snapshot,
-   @NonNull TotpStoreKey key, int value) {
+   @NonNull TotpStoreKey key, @NonNull Integer value) {
   return TotpStoreWrite.fromSnapshotAndMutations(TotpStoreWrite.Purpose.INITIALIZE_NAMESPACE, snapshot,
     List.of(TotpStoreWrite.Mutation.insert(record(key, value))), condition(snapshot));
  }
@@ -198,11 +213,18 @@ public abstract class TotpStoreConformanceTests {
    @NonNull TotpStoreKey key) {
   return assertInstanceOf(TotpStoreEntry.Present.class, snapshot.getEntry(key)).getRecord();
  }
- protected static @NonNull TotpStoreRecord record(@NonNull TotpStoreKey key, int value) {
+ private static void assertStoredRecord(@NonNull TotpStoreRecord expected, @NonNull TotpStoreSnapshot snapshot) {
+  TotpStoreRecord stored = present(snapshot, expected.getKey());
+  assertEquals(expected.getKey(), stored.getKey());
+  assertEquals(expected.getVersion(), stored.getVersion());
+  assertArrayEquals(expected.getSealedBytes(), stored.getSealedBytes());
+ }
+ protected static @NonNull TotpStoreRecord record(@NonNull TotpStoreKey key, @NonNull Integer value) {
   byte[] version = new byte[32];
-  Arrays.fill(version, (byte) value);
+  byte payload = value.byteValue();
+  Arrays.fill(version, payload);
   return TotpStoreRecord.fromStoredForm(key, Base64.getUrlEncoder().withoutPadding().encodeToString(version),
-    new byte[] {(byte) value});
+    new byte[] {payload});
  }
 
  protected static @NonNull TotpStoreCommitResult commit(@NonNull TotpStore store, @NonNull TotpStoreWrite write,

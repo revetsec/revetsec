@@ -146,6 +146,49 @@ class CentralBundleTests(unittest.TestCase):
 		self.assertFalse(result["signaturesVerified"])
 		self.assertIsNone(result["signingFingerprint"])
 
+	def test_store_kit_pom_exposes_only_the_matching_core_and_junit(self):
+		project = SCRIPT.parent.parent / "store-conformance/pom.xml"
+		pom = VERIFIER.POM_VERIFIER
+		source_version = pom.literal_text(pom.load_pom(project), "m:version", "project version")
+		version = source_version.removesuffix("-SNAPSHOT")
+		data = project.read_text(encoding="utf-8").replace(f"<version>{source_version}</version>", f"<version>{version}</version>", 1)
+		data = data.replace("<tag>HEAD</tag>", f"<tag>v{version}</tag>")
+		path = Path(self.temporary.name) / "kit.pom"
+		expected = ("com.revetsec", "revetsec-store-conformance", version)
+		path.write_text(data, encoding="utf-8")
+		VERIFIER.POM_VERIFIER.verify_pom(path, expected)
+		VERIFIER.verify_release_pom_metadata(path, *expected)
+		for replacement in ("<version>1.0.0</version>", "<version>${project.version}</version><optional>true</optional>"):
+			with self.subTest(replacement=replacement):
+				path.write_text(data.replace("<version>${project.version}</version>", replacement), encoding="utf-8")
+				with self.assertRaises(VERIFIER.POM_VERIFIER.PomPolicyError):
+					VERIFIER.POM_VERIFIER.verify_pom(path, expected)
+
+	def test_store_kit_sbom_requires_exact_transitive_edges(self):
+		expected = ("com.revetsec", "revetsec-store-conformance", "1.1.0")
+		graph = VERIFIER.kit_dependency_graph(expected[2])
+		def component(coordinates):
+			group, name, version = coordinates.split(":")
+			ref = f"pkg:maven/{group}/{name}@{version}?type=jar"
+			return {"type": "library", "group": group, "name": name, "version": version, "purl": ref, "bom-ref": ref}
+		items = {gav: component(gav) for gav in graph}
+		root = ":".join(expected)
+		document = json.loads(sbom_bytes())
+		document["metadata"]["component"] = items[root]
+		document["metadata"]["properties"][1]["value"] = "compile,runtime"
+		document["components"] = [item for gav, item in items.items() if gav != root]
+		document["dependencies"] = [
+			{"ref": items[gav]["purl"], "dependsOn": [items[child]["purl"] for child in deps]}
+			for gav, deps in graph.items()
+		]
+		path = Path(self.temporary.name) / "kit-sbom.json"
+		path.write_text(json.dumps(document), encoding="utf-8")
+		VERIFIER.verify_sbom(path, *expected)
+		document["dependencies"][0]["dependsOn"].pop()
+		path.write_text(json.dumps(document), encoding="utf-8")
+		with self.assertRaisesRegex(VERIFIER.BundlePolicyError, "graph differs"):
+			VERIFIER.verify_sbom(path, *expected)
+
 	def test_two_valid_bundles_with_identical_payloads_are_reproducible(self):
 		comparison_bundle = Path(self.temporary.name) / "comparison-bundle.zip"
 		self.write_bundle()

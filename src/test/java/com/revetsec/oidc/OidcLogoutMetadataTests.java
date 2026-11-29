@@ -42,6 +42,16 @@ final class OidcLogoutMetadataTests {
  private static JsonObject.@NonNull Builder document(){return JsonObject.builder().put("issuer",ISSUER).put("authorization_endpoint",ISSUER+"/authorize").put("token_endpoint",ISSUER+"/token").put("jwks_uri",ISSUER+"/keys").put("subject_types_supported",JsonArray.fromElements(List.of(JsonString.fromValue("public")))).put("id_token_signing_alg_values_supported",JsonArray.fromElements(List.of(JsonString.fromValue("RS256")))).put("response_types_supported",JsonArray.fromElements(List.of(JsonString.fromValue("code"))));}
  private static @NonNull OidcProviderMetadata parsed(@NonNull String document){return assertInstanceOf(OidcProviderMetadataParseResult.Succeeded.class,OidcProviderMetadata.fromJsonResult(ISSUER,document)).getMetadata();}
  private static @NonNull Object endpoint(@NonNull OidcProviderMetadata metadata){return assertDoesNotThrow(()->OidcProviderMetadata.class.getMethod("getEndSessionEndpoint").invoke(metadata),"The logout endpoint must have a public optional metadata accessor");}
+ @Test void backChannelCapabilitiesDefaultToFalseAndRequireBooleans() {
+  var absent=parsed(document().build().toJson());
+  assertFalse(absent.isBackChannelLogoutSupported());
+  assertFalse(absent.isBackChannelLogoutSessionSupported());
+  var present=parsed(document().put("backchannel_logout_supported",true).put("backchannel_logout_session_supported",true).build().toJson());
+  assertTrue(present.isBackChannelLogoutSupported());
+  assertTrue(present.isBackChannelLogoutSessionSupported());
+  var bad=document().put("backchannel_logout_supported","true").build();
+  assertInstanceOf(OidcProviderMetadataParseResult.Rejected.class,OidcProviderMetadata.fromJsonResult(ISSUER,bad.toJson()));
+ }
  @Test void logoutHasItsOwnEndpointCategory(){assertEquals("END_SESSION",assertDoesNotThrow(()->OAuthEndpoint.valueOf("END_SESSION"),"Logout needs its selected endpoint category").name());}
  @Test void absentRemoteLogoutEndpointStaysAbsent(){assertEquals(Optional.empty(),endpoint(parsed(document().build().toJson())));}
  @Test void remoteLogoutEndpointRetainsTheExactConfiguredUri(){assertEquals(Optional.of(END),endpoint(parsed(document().put("end_session_endpoint",END.toString()).build().toJson())));}

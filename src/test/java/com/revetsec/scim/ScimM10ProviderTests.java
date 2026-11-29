@@ -611,6 +611,19 @@ class ScimM10ProviderTests {
                         .build();
         ScimQuery first = query(p, "cursor=&count=2");
         assertEquals("", first.getCursor().orElseThrow());
+        assertThrows(IllegalArgumentException.class, () -> ScimListPage.withQuery(first)
+                .resources(List.of(user("1"))).totalResults(0L).build());
+        assertThrows(IllegalArgumentException.class, () -> ScimListPage.withQuery(first)
+                .resources(List.of(user("1"))).totalResults(2L).build());
+        assertThrows(IllegalArgumentException.class, () -> ScimListPage.withQuery(first)
+                .totalResults(0L).nextCursor("next").moreResultsAvailable(true).build());
+        assertThrows(IllegalArgumentException.class, () -> ScimListPage.withQuery(first)
+                .resources(List.of(user("1"))).totalResults(1L).nextCursor("next").moreResultsAvailable(true).build());
+        ScimListPage partial = ScimListPage.withQuery(first).resources(List.of(user("1")))
+                .totalResults(2L).nextCursor("next").moreResultsAvailable(true).build();
+        assertTrue(text(response(p.listResponseResult(partial))).contains("\"nextCursor\":\"next\""));
+        assertEquals(1L, ScimListPage.withQuery(first).resources(List.of(user("1")))
+                .totalResults(1L).build().getTotalResults().orElseThrow());
         assertTrue(first.isFirstCursorPage());
         assertTrue(first.getStartIndex().isEmpty());
         ScimListPage page =
@@ -632,7 +645,8 @@ class ScimM10ProviderTests {
                 IllegalArgumentException.class,
                 () -> ScimListPage.withQuery(first).moreResultsAvailable(true).build());
         ScimQuery later = query(p, "cursor=later&count=2");
-        ScimListPage tail = ScimListPage.withQuery(later).previousCursor("prev").build();
+        ScimListPage tail = ScimListPage.withQuery(later).previousCursor("prev")
+                .resources(List.of(user("2"))).totalResults(2L).build();
         assertTrue(text(response(p.listResponseResult(tail))).contains("previousCursor"));
         assertThrows(
                 IllegalArgumentException.class,
@@ -949,6 +963,31 @@ class ScimM10ProviderTests {
     }
 
     @Test
+    void individualDiscoveryUsesTheAdvertisedIdOrTheNameWhenNoIdWasSet() {
+        String id = "X".repeat(1024);
+        ScimResourceType custom = ScimResourceType.withName("Employee").id(id)
+                .schema(USER.getSchema()).endpoint("/Employees").build();
+        ScimResourceType fallback = ScimResourceType.withName("Team")
+                .schema(ScimSchema.groupInstance()).endpoint("/Teams").build();
+        var builder = ScimServiceProvider.builder().baseUri(URI.create("https://example.invalid/scim"));
+        ScimServiceProvider provider = builder.resourceTypes(List.of(custom, fallback)).build();
+        String listing = text(response(provider.resourceTypesResponseResult("")));
+        assertTrue(listing.contains("\"id\":\"" + id + "\""));
+        String individual = text(response(provider.resourceTypeResponseResult(id, "")));
+        assertTrue(individual.contains("\"name\":\"Employee\""));
+        assertTrue(individual.contains("\"id\":\"" + id + "\""));
+        assertTrue(text(response(provider.resourceTypeResponseResult("Team", ""))).contains("\"name\":\"Team\""));
+        for (String missing : List.of("Employee", "x".repeat(1024), "team"))
+            assertSame(ScimError.notFoundInstance(), assertInstanceOf(ScimResponseResult.Rejected.class,
+                    provider.resourceTypeResponseResult(missing, "")).getError());
+
+        ScimResourceType collision = ScimResourceType.withName("Division").id("Team")
+                .schema(USER.getSchema()).endpoint("/Divisions").build();
+        assertThrows(IllegalArgumentException.class, () -> builder.resourceTypes(List.of(collision, fallback)).build());
+        assertThrows(IllegalArgumentException.class, () -> builder.resourceTypes(List.of(fallback, collision)).build());
+    }
+
+    @Test
     void discoveryRouteIdentifiersAreBoundedBeforeCanonicalLookupAllocation() {
         ScimServiceProvider p = provider();
         assertSame(
@@ -961,7 +1000,7 @@ class ScimM10ProviderTests {
                 ScimError.requestTooLargeInstance(),
                 assertInstanceOf(
                                 ScimResponseResult.Rejected.class,
-                                p.resourceTypeResponseResult("x".repeat(129), ""))
+                                p.resourceTypeResponseResult("x".repeat(1025), ""))
                         .getError());
         assertSame(
                 ScimError.notFoundInstance(),
@@ -973,7 +1012,7 @@ class ScimM10ProviderTests {
                 ScimError.notFoundInstance(),
                 assertInstanceOf(
                                 ScimResponseResult.Rejected.class,
-                                p.resourceTypeResponseResult("x".repeat(128), ""))
+                                p.resourceTypeResponseResult("x".repeat(1024), ""))
                         .getError());
     }
 }

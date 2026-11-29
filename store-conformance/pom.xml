@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+ Copyright 2026 Revetware LLC.
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+ http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.revetsec</groupId>
+  <artifactId>revetsec-store-conformance</artifactId>
+  <version>1.1.0-SNAPSHOT</version>
+  <name>Revetsec store conformance tests</name>
+  <description>JUnit contract tests for application implementations of the Revetsec WebAuthn, TOTP, OAuth issuer and pending authorization stores.</description>
+  <url>https://www.revetsec.com</url>
+  <licenses><license><name>Apache License, Version 2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
+  <developers><developer><name>Mark Allen</name><email>mark@revetware.com</email>
+    <organization>Revetware LLC</organization><organizationUrl>https://www.revetware.com</organizationUrl>
+  </developer></developers>
+  <scm>
+    <connection>scm:git:https://github.com/revetsec/revetsec.git</connection>
+    <developerConnection>scm:git:git@github.com:revetsec/revetsec.git</developerConnection>
+    <url>https://github.com/revetsec/revetsec</url>
+    <tag>HEAD</tag>
+  </scm>
+  <properties>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <project.build.outputTimestamp>2026-09-01T00:00:00Z</project.build.outputTimestamp>
+    <central.skipUpload>true</central.skipUpload>
+    <maven.compiler.release>17</maven.compiler.release>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>com.revetsec</groupId><artifactId>revetsec</artifactId><version>${project.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter-api</artifactId><version>6.1.3</version>
+    </dependency>
+    <dependency>
+      <groupId>com.google.code.findbugs</groupId><artifactId>jsr305</artifactId><version>3.0.2</version><scope>provided</scope>
+    </dependency>
+  </dependencies>
+  <build>
+    <sourceDirectory>${project.build.directory}/generated-sources/store-kit</sourceDirectory>
+    <resources>
+      <resource>
+        <directory>..</directory><targetPath>META-INF</targetPath>
+        <includes><include>LICENSE</include><include>NOTICE</include></includes>
+      </resource>
+    </resources>
+    <plugins>
+      <!-- The same contracts run against the core fixtures and against downstream stores. -->
+      <plugin>
+        <artifactId>maven-resources-plugin</artifactId><version>3.5.0</version>
+        <executions><execution>
+          <id>collect-contract-sources</id><phase>generate-sources</phase><goals><goal>copy-resources</goal></goals>
+          <configuration>
+            <outputDirectory>${project.build.sourceDirectory}</outputDirectory>
+            <resources><resource>
+              <directory>../src/test/java</directory><filtering>false</filtering>
+              <includes><include>com/revetsec/conformance/store/*.java</include></includes>
+            </resource>
+            <resource><directory>src/main/java</directory><includes><include>module-info.java</include></includes></resource>
+            </resources>
+          </configuration>
+        </execution></executions>
+      </plugin>
+      <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.16.0</version></plugin>
+      <plugin>
+        <artifactId>maven-jar-plugin</artifactId><version>3.5.1</version>
+        <configuration><includes>
+          <include>module-info.class</include><include>com/revetsec/conformance/store/**</include><include>META-INF/**</include>
+        </includes></configuration>
+      </plugin>
+      <plugin>
+        <artifactId>maven-source-plugin</artifactId><version>3.4.0</version>
+        <executions><execution><id>sources</id><goals><goal>jar-no-fork</goal></goals></execution></executions>
+      </plugin>
+      <plugin>
+        <artifactId>maven-javadoc-plugin</artifactId><version>3.12.0</version>
+        <configuration>
+          <!-- Keep retired classpath-package pages out of an incremental module build. -->
+          <outputDirectory>${project.build.directory}/store-kit-reports</outputDirectory>
+          <doclint>all,-missing</doclint><detectJavaApiLink>false</detectJavaApiLink><notimestamp>true</notimestamp>
+        </configuration>
+        <executions><execution><id>javadoc</id><goals><goal>jar</goal></goals></execution></executions>
+      </plugin>
+    </plugins>
+  </build>
+  <profiles>
+    <profile>
+      <id>release</id>
+      <build><plugins>
+        <plugin>
+          <artifactId>maven-javadoc-plugin</artifactId>
+          <configuration><javadocExecutable>${env.REVETSEC_JAVADOC_HOME}/bin/javadoc</javadocExecutable></configuration>
+        </plugin>
+        <plugin>
+          <groupId>org.cyclonedx</groupId><artifactId>cyclonedx-maven-plugin</artifactId><version>2.9.3</version>
+          <executions><execution>
+            <id>release-sbom</id><phase>package</phase><goals><goal>makeBom</goal></goals>
+            <configuration>
+              <projectType>library</projectType><schemaVersion>1.6</schemaVersion>
+              <includeBomSerialNumber>false</includeBomSerialNumber>
+              <includeCompileScope>true</includeCompileScope><includeRuntimeScope>true</includeRuntimeScope>
+              <includeProvidedScope>false</includeProvidedScope><includeTestScope>false</includeTestScope>
+              <includeSystemScope>false</includeSystemScope><includeLicenseText>false</includeLicenseText>
+              <outputFormat>json</outputFormat><outputName>${project.build.finalName}-cyclonedx</outputName>
+            </configuration>
+          </execution></executions>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId><artifactId>maven-gpg-plugin</artifactId><version>3.2.8</version>
+          <configuration><bestPractices>true</bestPractices></configuration>
+          <executions><execution>
+            <id>sign-artifacts</id><phase>verify</phase><goals><goal>sign</goal></goals>
+          </execution></executions>
+        </plugin>
+        <plugin>
+          <groupId>org.sonatype.central</groupId><artifactId>central-publishing-maven-plugin</artifactId><version>0.12.0</version>
+          <extensions>true</extensions>
+          <configuration>
+            <publishingServerId>central-portal</publishingServerId>
+            <autoPublish>false</autoPublish><skipUpload>${central.skipUpload}</skipUpload>
+          </configuration>
+        </plugin>
+      </plugins></build>
+    </profile>
+  </profiles>
+</project>

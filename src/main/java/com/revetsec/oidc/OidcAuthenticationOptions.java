@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.*;
 import static java.util.Objects.requireNonNull;
 import com.revetsec.oauth.AuthorizationRequestOptions;
+import com.revetsec.internal.oauth.OidcPrompts;
 
 /**
  * Per-login OIDC options (OpenID Connect Core section 3.1.2.1). Complete scope/resource and ACR acceptance sets replace defaults; explicit ACR preferences preserve order.
@@ -198,13 +199,18 @@ public final class OidcAuthenticationOptions {
 		@SuppressWarnings("JavaDurationGetSecondsGetNano")
 		public @NonNull Builder maxAge(@Nullable Duration value) { if (value != null && (value.isNegative() || value.getNano() != 0)) throw new IllegalArgumentException("Maximum authentication age must be whole non-negative seconds."); this.maxAge = value; return this; }
 		/**
-		 * Sets the Core prompt values; none must be used alone. Null restores the default.
+		 * Sets space-separated OIDC prompt values. Use {@code create} to request provider-hosted signup.
+		 * Signup requires the provider to advertise every prompt in that request. Use {@code none} alone.
 		 *
 		 * @param value the value, or null
 		 * @return this builder
 		 * @since 1.0.0
 		 */
-		public @NonNull Builder prompt(@Nullable String value) { if (value != null) { List<String> prompts = List.of(value.split(" ", -1)); if (prompts.stream().anyMatch(p -> !Set.of("none", "login", "consent", "select_account").contains(p)) || Set.copyOf(prompts).size() != prompts.size() || (prompts.contains("none") && prompts.size() != 1)) throw new IllegalArgumentException("The OIDC prompt is invalid."); } this.oauth = this.oauth.prompt(value); return this; }
+		public @NonNull Builder prompt(@Nullable String value) {
+			OidcPrompts.parse(value);
+			this.oauth = this.oauth.prompt(value);
+			return this;
+		}
 		/**
 		 * Sets the login hint. Null restores the default.
 		 *

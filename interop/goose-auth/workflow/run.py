@@ -3,7 +3,10 @@
 import argparse,hashlib,json,subprocess,tempfile,uuid
 from pathlib import Path
 import xml.etree.ElementTree as ET
-NAMES={'revetsec-soklet-1.0.0.jar', 'self-issued-1.0.0.jar', 'revetsec-1.0.0.jar', 'soklet-4.0.0.jar'}
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "verification/examples"))
+from artifact_names import example_jars
+
 REQUIRED_CHILDREN={'after-expiry', 'edge', 'initial', 'wire', 'browser', 'application'}
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -58,7 +61,8 @@ def main():
     args=parser.parse_args();paths={name:Path(getattr(args,name.replace('-','_'))).resolve() for name in ['source','runtime','client','app','app-manifest','output']};module=Path(__file__).resolve().parent;pins=json.loads((module/'workflow-pins.json').read_text())
     if any(',' in str(p) or ':' in str(p) for p in [*paths.values(),module]) or paths['output'].exists() or not 10000<=args.port<=60000: parser.error('Use new private output, unused issuer port and paths without mount separators')
     rows=json.loads(paths['app-manifest'].read_text());
-    if len(rows)!=4 or {r['name'] for r in rows}!=NAMES or any(sha(paths['app']/r['name'])!=r['sha256'] for r in rows): raise RuntimeError('PACKAGED_APP_DRIFT')
+    app_jars = list(example_jars(paths["source"] / "examples/pom.xml", "self-issued").values())
+    if len(rows)!=4 or {r['name'] for r in rows}!=set(app_jars) or any(sha(paths['app']/r['name'])!=r['sha256'] for r in rows): raise RuntimeError('PACKAGED_APP_DRIFT')
     if sha(paths['client']/'goose')!=pins['client']['binarySha256'] or tree(paths['runtime']/'java')!=pins['javaTreeSha256'] or sha(paths['runtime']/'caddy')!=pins['caddySha256'] or sha(paths['runtime']/'seccomp.json')!=pins['seccompSha256'] or sha(module/'goose-client-metadata.json')!=pins['metadataDocumentSha256'] or sha(paths['runtime']/'system-ca.crt')!=pins['systemCaSha256']: raise RuntimeError('PINNED_RUNTIME_DRIFT')
     support={str(p.relative_to(paths['source'])):sha(p) for p in [paths['source']/'interop/inspector-auth/support'/name for name in ['process.mjs','cdp.mjs','web.mjs']]}
     for image in [pins['browserImage'],pins['namespaceImage']]:
@@ -73,7 +77,7 @@ def main():
         for source,target in [(paths['source'],'/source'),(paths['runtime'],'/runtime'),(paths['client'],'/client'),(paths['app'],'/app'),(module,'/suite')]: command+=['--mount','type=bind,src='+str(source)+',dst='+target+',readonly']
         command+=['--mount','type=bind,src='+str(hosts)+',dst=/etc/hosts,readonly','--mount','type=bind,src='+str(evidence)+',dst=/evidence',pins['browserImage'],'node','/suite/client.mjs']
         with tempfile.TemporaryDirectory(prefix='revetsec-goose-tls-') as temp:
-            private=Path(temp);private.chmod(0o700);payload=tls(private);payload.update(port=args.port,metadataDelayMs=args.metadata_delay_ms)
+            private=Path(temp);private.chmod(0o700);payload=tls(private);payload.update(appJars=app_jars, port=args.port,metadataDelayMs=args.metadata_delay_ms)
             bundle=private/'system-ca.crt';bundle.write_bytes((paths['runtime']/'system-ca.crt').read_bytes()+payload['ca'].encode());bundle.chmod(0o644)
             index=command.index(pins['browserImage']);command[index:index]=['--mount','type=bind,src='+str(bundle)+',dst=/etc/ssl/certs/ca-certificates.crt,readonly']
             result=subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,timeout=460);receipt['exit']=result.returncode

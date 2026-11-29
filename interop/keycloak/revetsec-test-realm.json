@@ -3,7 +3,7 @@
   "displayName": "Revetsec test realm (TEST ONLY)",
   "enabled": true,
   "sslRequired": "external",
-  "registrationAllowed": false,
+  "registrationAllowed": true,
   "resetPasswordAllowed": false,
   "rememberMe": false,
   "verifyEmail": false,
@@ -31,6 +31,22 @@
       ],
       "webOrigins": [],
       "attributes": {
+        "pkce.code.challenge.method": "S256"
+      }
+    },
+    {
+      "clientId": "revetsec-par-client",
+      "name": "Revetsec pushed browser login (TEST ONLY)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "test-only-par-client-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8080/callback"],
+      "attributes": {
+        "require.pushed.authorization.requests": "true",
         "pkce.code.challenge.method": "S256"
       }
     },
@@ -74,6 +90,18 @@
       "webOrigins": [],
       "attributes": {
         "pkce.code.challenge.method": "S256"
+      }
+    },
+    {
+      "clientId": "revetsec-device-client",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "attributes": {
+        "oauth2.device.authorization.grant.enabled": "true",
+        "oauth2.device.polling.interval": "1"
       }
     },
     {

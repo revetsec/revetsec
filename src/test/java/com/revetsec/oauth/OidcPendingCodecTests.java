@@ -19,6 +19,7 @@ package com.revetsec.oauth;
 import org.jspecify.annotations.NonNull;
 
 import com.revetsec.oidc.*;
+import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.oauth.OidcTransactionAccess;
 import com.revetsec.jose.*;
 import com.revetsec.internal.encoding.QueryParameters;
@@ -88,22 +89,27 @@ final class OidcPendingCodecTests {
 		OidcTransactionAccess.Operations installed = OidcTransactionAccess.get();
 		assertThrows(IllegalStateException.class, () -> OidcTransactionAccess.set(installed));
 		OidcTransactionAccess.Operations impostor = new OidcTransactionAccess.Operations() {
+			@Override public @NonNull AuthorizationStartResult captureStart(
+					java.util.function.@NonNull Supplier<@NonNull AuthorizationRedirect> start) { throw new AssertionError(); }
    @Override public @NonNull VerifiedAccessToken validateAccessToken(@NonNull JwtAccessTokenValidator validator,@NonNull BearerToken token,com.revetsec.internal.http.@NonNull Deadline deadline) {throw new AssertionError();}
    @Override public @NonNull String bearerValue(@NonNull BearerToken token) {throw new AssertionError();}
+			@Override public boolean accessTokenExpired(@NonNull TokenResponse tokens, java.time.@NonNull Clock clock) { throw new AssertionError(); }
 			@Override public void checkHmacAuthentication(@NonNull ClientAuthentication a, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> b) { throw new AssertionError(); }
 			@Override public @NonNull OAuthException endpointFailure(OAuthException.@NonNull Reason reason) { throw new AssertionError(); }
-			@Override public @NonNull OAuthException copyEndpointFailure(@NonNull OAuthException failure) { throw new AssertionError(); }
+			@Override public @NonNull OAuthException copyEndpointFailure(@NonNull OAuthException failure, long elapsedNanos) { throw new AssertionError(); }
 			@Override public @NonNull OAuthException endpointExchangeFailure(com.revetsec.internal.http.@NonNull HttpExchangeException failure) { throw new AssertionError(); }
 			@Override public @NonNull OAuthException endpointStatusFailure(int status, @Nullable Duration retryAfter) { throw new AssertionError(); }
 			@Override public @NonNull OAuthException metadataStatusFailure(int status, @Nullable Duration retryAfter) { throw new AssertionError(); }
 			@Override public boolean isEndpointRejection(@NonNull OAuthErrorResponseException failure) { throw new AssertionError(); }
+			@Override public @NonNull DeviceAuthorizationResult beginDevice(@NonNull OAuthClient client, @NonNull TokenRequestOptions options, @NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline) { throw new AssertionError(); }
+			@Override public @NonNull DeviceTokenPollResult pollDevice(@NonNull DeviceAuthorization grant, OidcTransactionAccess.@NonNull DevicePoll poll, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmac) { throw new AssertionError(); }
 			@Override public OidcTransactionAccess.@NonNull RefreshCompletion refresh(@NonNull OAuthClient client, @NonNull RefreshToken token, @NonNull TokenRequestOptions options, @NonNull AuthorizationServerMetadata metadata, com.revetsec.internal.http.@NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmac) { throw new AssertionError(); }
 
-			@Override public @NonNull AuthorizationRedirect begin(@NonNull OAuthClient client, @NonNull AuthorizationRequestOptions options, @NonNull AuthorizationServerMetadata metadata, @Nullable Duration maxAge, @NonNull Set<@NonNull String> acr, java.util.@NonNull List<@NonNull String> preferences) { throw new AssertionError(); }
+			@Override public @NonNull AuthorizationRedirect begin(@NonNull OAuthClient client, @NonNull AuthorizationRequestOptions options, @NonNull AuthorizationServerMetadata metadata, @Nullable Duration maxAge, @NonNull Set<@NonNull String> acr, java.util.@NonNull List<@NonNull String> preferences, @NonNull Deadline deadline) { throw new AssertionError(); }
 			@Override public OidcTransactionAccess.@NonNull Completion complete(@NonNull OAuthClient client, @NonNull AuthorizationResponse response, @NonNull PendingAuthorizationSource source, @NonNull URI callback, java.util.function.@NonNull Function<com.revetsec.internal.http.@NonNull Deadline, @NonNull AuthorizationServerMetadata> metadata, com.revetsec.internal.http.@NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmac) { throw new AssertionError(); }
 		};
 		assertThrows(IllegalArgumentException.class, () -> OidcTransactionAccess.set(impostor));
-		TokenEndpointPayload payload = new TokenEndpointPayload("sentinel-access", "Bearer", null, null, "sentinel-id", true, null, Set.of(), NOW, com.revetsec.json.JsonObject.fromMembers(Map.of()));
+		TokenEndpointPayload payload = new TokenEndpointPayload("sentinel-access", "Bearer", null, null, "sentinel-id", true, null, Set.of(), NOW, System.nanoTime(), com.revetsec.json.JsonObject.fromMembers(Map.of()));
 		OidcTransactionAccess.Completion completion = new OidcTransactionAccess.Completion(payload.idToken(), payload.accessToken(), payload.tokenType(), "sentinel-code", "sentinel-nonce", null, Set.of(), payload::toTokenResponse);
 		assertFalse(completion.toString().contains("sentinel")); assertEquals("sentinel-access", completion.releaseTokens().getAccessToken().getValue());
 		assertThrows(IllegalStateException.class, completion::releaseTokens);

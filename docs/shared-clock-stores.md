@@ -4,6 +4,8 @@ TOTP, WebAuthn and the OAuth issuer share the store contract described here. TOT
 
 This document describes the store contract. Local fixture checks do not establish approved UTC accuracy, witness ownership, platform durability, old-writer exclusion or a production shared-store profile. The bounded volatile stores remain process-local examples.
 
+The store conformance kit provides JUnit suites for these three shared-clock stores and the OAuth pending authorization store. Its PostgreSQL consumers exercise the passkey and pending authorization recipes. [Store conformance kit](../store-conformance/README.md)
+
 ## Store observations and receipts
 
 Stores return data or confirmed absence together with one coherent `StoreTimeObservation`. `Fenced` and `Unavailable` never report absence. `StoreAdmission` binds the authority and recovery generation; healthy observations also identify the admitted clock generation and time profile. Constructing these carriers validates transport syntax and bounds. It does not establish that the source is trusted or that a deployment is ready.

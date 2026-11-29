@@ -23,9 +23,11 @@ import org.jspecify.annotations.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 import java.lang.invoke.MethodHandles;
 import java.net.URI;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Set;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.function.Function;
@@ -44,24 +46,35 @@ public final class OidcTransactionAccess {
 	private static volatile @Nullable Operations operations;
 	private OidcTransactionAccess() { }
 
+	/** OIDC metadata selection and credential validation within the same device poll. */
+	public interface DevicePoll {
+		@NonNull AuthorizationServerMetadata metadata(@NonNull Deadline deadline);
+		@NonNull TokenResponse validate(@NonNull RefreshCompletion payload, @NonNull Deadline deadline);
+	}
+
 	@ThreadSafe
 	public interface Operations {
   /** Existing OAuth proof validation under the caller's original shrinking transaction deadline. */
   @NonNull VerifiedAccessToken validateAccessToken(@NonNull JwtAccessTokenValidator validator,@NonNull BearerToken token,@NonNull Deadline deadline);
   /** Credential extraction stays in the nonexported protocol bridge, never in the public holder API. */
   @NonNull String bearerValue(@NonNull BearerToken token);
+		boolean accessTokenExpired(@NonNull TokenResponse tokens, @NonNull Clock clock);
 		void checkHmacAuthentication(@NonNull ClientAuthentication authentication, @NonNull Set<@NonNull JwsAlgorithm> algorithms);
 		@NonNull OAuthException endpointFailure(OAuthException.@NonNull Reason reason);
 		@NonNull OAuthException endpointExchangeFailure(@NonNull HttpExchangeException failure);
-		@NonNull OAuthException copyEndpointFailure(@NonNull OAuthException failure);
+		@NonNull OAuthException copyEndpointFailure(@NonNull OAuthException failure, long elapsedNanos);
 		@NonNull OAuthException endpointStatusFailure(int status, @Nullable Duration retryAfter);
 		@NonNull OAuthException metadataStatusFailure(int status, @Nullable Duration retryAfter);
 		boolean isEndpointRejection(@NonNull OAuthErrorResponseException failure);
+		@NonNull AuthorizationStartResult captureStart(@NonNull Supplier<@NonNull AuthorizationRedirect> start);
 		@NonNull AuthorizationRedirect begin(@NonNull OAuthClient client, @NonNull AuthorizationRequestOptions options,
-				@NonNull AuthorizationServerMetadata metadata, @Nullable Duration maxAge, @NonNull Set<@NonNull String> acrValues, @NonNull List<@NonNull String> acrPreferences);
+				@NonNull AuthorizationServerMetadata metadata, @Nullable Duration maxAge, @NonNull Set<@NonNull String> acrValues, @NonNull List<@NonNull String> acrPreferences, @NonNull Deadline deadline);
+		@NonNull DeviceAuthorizationResult beginDevice(@NonNull OAuthClient client, @NonNull TokenRequestOptions options,
+				@NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline);
+		@NonNull DeviceTokenPollResult pollDevice(@NonNull DeviceAuthorization grant, @NonNull DevicePoll poll, @NonNull Set<@NonNull JwsAlgorithm> hmac);
 		@NonNull RefreshCompletion refresh(@NonNull OAuthClient client, @NonNull RefreshToken token, @NonNull TokenRequestOptions options,
 				@NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline, @NonNull Set<@NonNull JwsAlgorithm> hmacAlgorithms);
-		@NonNull Completion complete(@NonNull OAuthClient client, @NonNull AuthorizationResponse response, @NonNull PendingAuthorizationSource source,
+		@NonNull CallbackOutcome complete(@NonNull OAuthClient client, @NonNull AuthorizationResponse response, @NonNull PendingAuthorizationSource source,
 				@NonNull URI callback, @NonNull Function<@NonNull Deadline, @NonNull AuthorizationServerMetadata> metadata, @NonNull Deadline deadline, @NonNull Set<@NonNull JwsAlgorithm> hmacAlgorithms);
 	}
 
@@ -84,9 +97,20 @@ public final class OidcTransactionAccess {
 		return installed;
 	}
 
+	public sealed interface CallbackOutcome permits Completion, AuthorizationError { }
+
+	public record AuthorizationError(@NonNull OAuthEndpointError error,
+			@NonNull Map<@NonNull String, @NonNull String> applicationData) implements CallbackOutcome {
+		public AuthorizationError {
+			requireNonNull(error);
+			applicationData = Map.copyOf(applicationData);
+		}
+		@Override public @NonNull String toString() { return "AuthorizationError{data=<redacted>}"; }
+	}
+
 	/** Credential-bearing, per-call internal handle. Only OIDC validation's successful path releases public tokens. */
 	@ThreadSafe
-	public static final class Completion {
+	public static final class Completion implements CallbackOutcome {
 		private final @Nullable String idToken;
 		private final @Nullable String clientSecret;
 		private final String accessToken;

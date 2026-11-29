@@ -83,6 +83,25 @@ public final class BrowserRequestOriginPolicy {
     }
 
     /**
+     * Extracts the HTTP or HTTPS origin of a trusted endpoint. The origin uses a lower-case
+     * scheme and host, dotted-decimal IPv4, compressed IPv6 and an explicit port only
+     * when it differs from the scheme default. It excludes paths, query strings and fragments,
+     * and rejects ambiguous numeric hosts.
+     *
+     * @param endpoint absolute endpoint with a host and without user information
+     * @return the origin URI
+     * @throws IllegalArgumentException if the endpoint has no supported HTTP(S) origin
+     * @throws NullPointerException if the endpoint is {@code null}
+     * @since 1.1.0
+     */
+    public static @NonNull URI originForEndpoint(@NonNull URI endpoint) {
+        String serialized = serializedHttpOrigin(requireNonNull(endpoint));
+        if (serialized == null)
+            throw new IllegalArgumentException("The endpoint must have a supported HTTP(S) origin");
+        return URI.create(serialized);
+    }
+
+    /**
      * Checks a request without retaining its metadata.
      * <p>
      * The two lists must preserve separate field occurrences. A list with more than one element rejects even if the
@@ -225,12 +244,20 @@ public final class BrowserRequestOriginPolicy {
     }
 
     private static @Nullable String canonicalOrigin(@NonNull URI origin) {
-        @Nullable String scheme = origin.getScheme();
-        @Nullable String host = origin.getHost();
-        if (scheme == null || host == null || !(scheme.equals("https") || scheme.equals("http"))
-                || origin.getRawUserInfo() != null || origin.getRawQuery() != null || origin.getRawFragment() != null
-                || !origin.getRawPath().isEmpty() || origin.getPort() == 0 || origin.getPort() > 65_535)
+        if (origin.getRawQuery() != null || origin.getRawFragment() != null
+                || origin.getRawPath() == null || !origin.getRawPath().isEmpty())
             return null;
+        return serializedHttpOrigin(origin);
+    }
+
+    private static @Nullable String serializedHttpOrigin(@NonNull URI origin) {
+        String scheme = origin.getScheme();
+        String host = origin.getHost();
+        if (scheme == null || host == null || origin.getRawUserInfo() != null
+                || origin.getPort() == 0 || origin.getPort() > 65_535)
+            return null;
+        scheme = scheme.toLowerCase(Locale.ROOT);
+        if (!(scheme.equals("https") || scheme.equals("http"))) return null;
         final String renderedHost;
         if (host.startsWith("[")) {
             // URI.getHost() keeps IPv6 brackets. Browsers send the WHATWG serialization, so render that form.
@@ -239,7 +266,14 @@ public final class BrowserRequestOriginPolicy {
                 return null;
             renderedHost = "[" + serializeIpv6(address) + "]";
         } else {
-            renderedHost = host.toLowerCase(Locale.ROOT);
+            byte @Nullable [] address = HostClassifier.parseLiteral(host);
+            if (address != null) {
+                renderedHost = (address[0] & 255) + "." + (address[1] & 255) + "."
+                        + (address[2] & 255) + "." + (address[3] & 255);
+            } else {
+                if (HostClassifier.classify(host) == HostClassifier.HostClass.INVALID) return null;
+                renderedHost = host.toLowerCase(Locale.ROOT);
+            }
         }
         int port = origin.getPort();
         if ((port == 443 && scheme.equals("https")) || (port == 80 && scheme.equals("http")))

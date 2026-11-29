@@ -63,6 +63,21 @@ final class SamlConfigurationBoundaryTests {
                 .singleLogoutServiceUrl(URI.create("https://sp.example.test/logout")).build());
     }
 
+    @Test void serviceProviderChecksPortRangeOnEachReceiver() throws Exception {
+        var key = rsa(2048).getPrivate();
+        for (int port : List.of(0, 65536)) {
+            URI receiver = URI.create("https://sp.example.test:" + port + "/receive");
+            assertThrows(IllegalStateException.class, () -> validSp().assertionConsumerServiceUrl(receiver).build());
+            assertThrows(IllegalStateException.class, () -> validSp().signingPrivateKey(key)
+                    .singleLogoutServiceUrl(receiver).build());
+            assertThrows(IllegalStateException.class, () -> validSp().signingPrivateKey(key)
+                    .postSingleLogoutServiceUrl(receiver).build());
+        }
+        URI highest = URI.create("https://sp.example.test:65535");
+        assertDoesNotThrow(() -> validSp().signingPrivateKey(key).assertionConsumerServiceUrl(highest.resolve("/acs"))
+                .singleLogoutServiceUrl(highest.resolve("/redirect")).postSingleLogoutServiceUrl(highest.resolve("/post")).build());
+    }
+
     @Test void disabledGlobalSignatureValidationRequiresAnObservedAcknowledgment() {
         String property = "org.jcp.xml.dsig.secureValidation";
         String original = System.getProperty(property);
@@ -156,6 +171,10 @@ final class SamlConfigurationBoundaryTests {
                 .signingKeys(Collections.nCopies(9, strong.getPublic())).build());
         assertThrows(IllegalStateException.class, () -> validIdp(strong)
                 .signingKeys(List.of(weak.getPublic())).build());
+        var modulus = ((java.security.interfaces.RSAPublicKey) strong.getPublic()).getModulus();
+        var unsupported = java.security.KeyFactory.getInstance("RSA").generatePublic(
+                new java.security.spec.RSAPublicKeySpec(modulus, java.math.BigInteger.valueOf(3)));
+        assertThrows(IllegalStateException.class, () -> validIdp(strong).signingKeys(List.of(unsupported)).build());
         assertDoesNotThrow(() -> validIdp(strong).postSingleSignOnService(SSO)
                 .redirectSingleSignOnService(null).build());
     }

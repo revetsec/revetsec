@@ -69,6 +69,10 @@ public abstract sealed class OAuthException extends RevetsecException permits Au
 		AUTHORIZATION_ERROR(ErrorCategory.REMOTE_ERROR, "The authorization server rejected the authorization request."),
 		/** The token or revocation endpoint reported an OAuth error. */
 		ENDPOINT_ERROR(ErrorCategory.REMOTE_ERROR, "The authorization server rejected the endpoint request."),
+		/** Provider metadata does not advertise the prompts needed for the requested OIDC signup.
+		 * @since 1.1.0
+		 */
+		PROMPT_UNSUPPORTED(ErrorCategory.VALIDATION_FAILURE, "The provider does not advertise the requested signup prompt values."),
 		/** The callback state is absent or differs from the pending state. */
 		STATE_MISMATCH(ErrorCategory.VALIDATION_FAILURE, "The authorization response state does not match."),
 		/** The browser binding does not match the saved pending authorization. */
@@ -77,6 +81,10 @@ public abstract sealed class OAuthException extends RevetsecException permits Au
 		PENDING_AUTHORIZATION_INVALID(ErrorCategory.VALIDATION_FAILURE, "The pending authorization is invalid."),
 		/** The authenticated pending record has expired. */
 		PENDING_AUTHORIZATION_EXPIRED(ErrorCategory.VALIDATION_FAILURE, "The pending authorization has expired."),
+		/** The pushed authorization request URI expired before the redirect was ready.
+		 * @since 1.1.0
+		 */
+		PUSHED_AUTHORIZATION_REQUEST_EXPIRED(ErrorCategory.VALIDATION_FAILURE, "The pushed authorization request URI has expired."),
 		/** No pending record was found in the store. */
 		PENDING_AUTHORIZATION_NOT_FOUND(ErrorCategory.VALIDATION_FAILURE, "The pending authorization was not found."),
 		/** The pending record belongs to another client. */
@@ -122,6 +130,10 @@ public abstract sealed class OAuthException extends RevetsecException permits Au
 		ATTEMPT_LIMIT(ErrorCategory.TRANSPORT, "The authorization server request is temporarily held back."),
 		/** The default HTTP client could not be constructed. */
 		HTTP_CLIENT_UNAVAILABLE(ErrorCategory.CONFIGURATION, "The HTTP client is unavailable."),
+		/** The configured clock could not supply the time needed for the operation.
+		 * @since 1.1.0
+		 */
+		CLOCK_UNAVAILABLE(ErrorCategory.CONFIGURATION, "The configured clock is unavailable."),
 		/** The configured assertion key could not be selected. */
 		CLIENT_ASSERTION_KEY_UNAVAILABLE(ErrorCategory.CONFIGURATION, "The client assertion key is unavailable."),
 		/** The configured assertion could not be signed or has invalid timing. */

@@ -4,8 +4,6 @@
 
 A zero-dependency Java library for OAuth 2.0 clients, resource servers and app-integrated token issuance, OpenID Connect relying parties, JOSE, SAML 2.0 service providers (SPs), SCIM 2.0 server primitives, WebAuthn passkeys, TOTP/recovery codes and password hashing.
 
-**Revetsec 1.0.0 is the first compatibility release.** It verifies signed JWTs against JSON Web Key Sets, provides bounded RSA, EC and Ed25519 signing, and includes OAuth 2.0 client and issuer operations, audience-checked JWT/introspection resource validation, an OpenID Connect relying party, SAML SP, SCIM server primitives, WebAuthn relying-party workflows, TOTP enrollment with one-use recovery codes, and password hashing. See [Status](#status) for version and compatibility information.
-
 Revetsec handles the application side of these protocols. It builds outbound requests, parses and validates what comes back, and returns an explicit outcome for expected success or rejection. TOTP storage and recovery-admission failures also have explicit outcomes; other infrastructure and configuration failures retain their documented exception boundaries. Your application keeps its own users, sessions, routes and storage.
 
 Framework adapters for [Soklet](https://www.soklet.com) and the Servlet API are separate artifacts in their own repositories (see [Installation](#installation)).
@@ -17,6 +15,16 @@ Build the example projects with `mvn -f examples/pom.xml verify`, then launch
 the applications with `java -jar`; see the
 [setup instructions](examples/README.md#build-with-maven). Python is only needed
 for optional verification fixtures.
+
+### What's new in 1.1.0
+
+- OAuth and OIDC browser flows can use [pushed authorization requests](docs/oauth-client.md#pushed-authorization-requests). OIDC also supports [provider-hosted signup](docs/oidc-flow-assurance.md#provider-hosted-signup) when the provider advertises it.
+- Terminals and limited-input devices can use [OAuth device authorization](docs/oauth-client.md#device-authorization-for-terminal-applications), with an opt-in profile for Google. Providers that issue device-grant ID tokens can also support [verified OIDC device sign-in](docs/oauth-client.md#sign-in-with-a-verified-openid-connect-identity).
+- OIDC applications can receive [Back-Channel Logout](docs/oidc-logout.md#receive-a-provider-initiated-logout). The [PostgreSQL session example](examples/postgresql-backchannel-logout/README.md) shows how to handle retries and overlapping sign-ins.
+- SAML service providers can [rotate approved IdP metadata](examples/saml-metadata-rollover/README.md) in a running process.
+- Application store implementations can run the [JUnit conformance kit](store-conformance/README.md) on the classpath or module path.
+
+See the [changelog](CHANGELOG.md) for fixes and migration notes.
 
 ### Why?
 
@@ -109,7 +117,7 @@ Attributions are kept in [`NOTICE`](NOTICE).
 
 Revetsec is a single JAR. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3.
 
-The release coordinate is `com.revetsec:revetsec:1.0.0`, distributed through Maven Central.
+The examples below use `com.revetsec:revetsec:1.1.0`. See the [available versions on Maven Central](https://central.sonatype.com/artifact/com.revetsec/revetsec/versions).
 
 #### Maven
 
@@ -117,7 +125,7 @@ The release coordinate is `com.revetsec:revetsec:1.0.0`, distributed through Mav
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
 </dependency>
 ```
 
@@ -129,7 +137,7 @@ repositories {
 }
 
 dependencies {
-  implementation 'com.revetsec:revetsec:1.0.0'
+  implementation 'com.revetsec:revetsec:1.1.0'
 }
 ```
 
@@ -143,7 +151,7 @@ Each adapter lives in its own repository, and its README lists its coordinates. 
 
 ### Scope
 
-The 1.0.0 release includes:
+Revetsec includes:
 
 - OAuth 2.0 client
 - App-integrated OAuth token issuance, with application-owned users, auth decisions and durable storage
@@ -317,7 +325,7 @@ The [`TokenIntrospectionClient`](https://javadoc.revetsec.com/com/revetsec/oauth
 
 Both implement [`AccessTokenValidator`](https://javadoc.revetsec.com/com/revetsec/oauth/AccessTokenValidator.html) with one `validateResult` operation for sealed outcomes. Only `Succeeded.getAccessToken()` releases checked proof. [`VerifiedAccessToken`](https://javadoc.revetsec.com/com/revetsec/oauth/VerifiedAccessToken.html) contains checked claims, optional subject/client ID/expiry, audiences and scopes; it has no incoming-credential getter. Claims are sensitive explicit access. Empty scopes grant no permission, and application code still decides operation, tenant and object authorization.
 
-Role-specific discovery needs only issuer/JWKS for JWT or issuer/introspection endpoint for introspection. The existing OAuth metadata parser still requires authorization and token endpoints. `warmUp()` performs discovery/key loading without validating a credential. Builds perform no I/O and start no threads.
+Role-specific discovery needs only issuer/JWKS for JWT or issuer/introspection endpoint for introspection. OAuth clients require a token endpoint. Each authorization flow also requires its own browser or device endpoint when started. `warmUp()` performs discovery/key loading without validating a credential. Builds perform no I/O and start no threads.
 
 Generated OAuth `private_key_jwt` authentication uses [`ClientAssertionSigningKey`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientAssertionSigningKey.html) and a caller-thread [`ClientAssertionKeyProvider`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientAssertionKeyProvider.html). See [the OAuth client guide](docs/oauth-client.md#private-key-client-assertions) for role metadata, audience compatibility and deadline rules.
 

@@ -15,7 +15,7 @@
 # limitations under the License.
 #
 
-"""Verify the canonical public release-signing key and create an identity receipt."""
+"""Verify a local public release-signing key and create an identity receipt."""
 
 import argparse
 from datetime import datetime, timezone
@@ -26,43 +26,18 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.request
+
+from release_receipts import publish_receipt
 
 
-SCHEMA = "revetsec.release-signing-key-verification.v1"
-CANONICAL_KEY_URL = "https://revetsec.com/security/release-key.asc"
+SCHEMA = "revetsec.release-signing-key-verification.v2"
+DEFAULT_PUBLIC_KEY = Path(__file__).resolve().parents[1] / "release" / "release-key.asc"
 FINGERPRINT = re.compile(r"(?:[0-9A-F]{40}|[0-9A-F]{64})")
 MAX_KEY_BYTES = 1024 * 1024
 
 
 class SigningKeyPolicyError(ValueError):
-	"""The published release key is missing, unsafe or has the wrong identity."""
-
-
-class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-	"""Refuse redirects so the canonical key origin cannot change under the client."""
-
-	def redirect_request(self, request, file_pointer, code, message, headers, new_url):
-		return None
-
-
-def fetch_key(url, timeout_seconds):
-	opener = urllib.request.build_opener(NoRedirectHandler())
-	request = urllib.request.Request(url, headers={"User-Agent": "revetsec-release-verifier/1"})
-	try:
-		with opener.open(request, timeout=timeout_seconds) as response:
-			if response.status != 200:
-				raise SigningKeyPolicyError(f"key origin returned HTTP {response.status}")
-			length = response.headers.get("Content-Length")
-			if length is not None and int(length) > MAX_KEY_BYTES:
-				raise SigningKeyPolicyError("published key exceeds the size limit")
-			data = response.read(MAX_KEY_BYTES + 1)
-	except (urllib.error.URLError, OSError, ValueError) as exception:
-		raise SigningKeyPolicyError(f"cannot download the published release key: {exception}") from exception
-	if len(data) > MAX_KEY_BYTES:
-		raise SigningKeyPolicyError("published key exceeds the size limit")
-	return data
+	"""The release key is missing, unsafe or has the wrong identity."""
 
 
 def invoke_gpg(arguments, timeout_seconds, command_runner=None):
@@ -77,10 +52,10 @@ def invoke_gpg(arguments, timeout_seconds, command_runner=None):
 			check=False, timeout=timeout_seconds,
 		)
 	except (OSError, subprocess.TimeoutExpired) as exception:
-		raise SigningKeyPolicyError(f"cannot inspect the published release key: {exception}") from exception
+		raise SigningKeyPolicyError(f"cannot inspect the release key: {exception}") from exception
 	if result.returncode != 0:
 		detail = result.stderr.strip() or result.stdout.strip() or "GPG returned no diagnostic"
-		raise SigningKeyPolicyError(f"GPG rejected the published release key: {detail}")
+		raise SigningKeyPolicyError(f"GPG rejected the release key: {detail}")
 	return result.stdout
 
 
@@ -88,9 +63,9 @@ def parse_timestamp(value, label):
 	try:
 		seconds = int(value)
 	except (TypeError, ValueError) as exception:
-		raise SigningKeyPolicyError(f"published key has an invalid {label} timestamp") from exception
+		raise SigningKeyPolicyError(f"key has an invalid {label} timestamp") from exception
 	if seconds < 1:
-		raise SigningKeyPolicyError(f"published key has an invalid {label} timestamp")
+		raise SigningKeyPolicyError(f"key has an invalid {label} timestamp")
 	return seconds
 
 
@@ -101,7 +76,7 @@ def parse_key_listing(listing, expected_fingerprint, verified_at):
 		fields = line.split(":")
 		record_type = fields[0] if fields else ""
 		if record_type in {"sec", "ssb"}:
-			raise SigningKeyPolicyError("published key material contains a secret key")
+			raise SigningKeyPolicyError("key material contains a secret key")
 		if record_type in {"pub", "sub"}:
 			if len(fields) < 12:
 				raise SigningKeyPolicyError("GPG returned a malformed public-key record")
@@ -123,52 +98,52 @@ def parse_key_listing(listing, expected_fingerprint, verified_at):
 
 	primary_keys = [key for key in keys if key["type"] == "primary"]
 	if len(primary_keys) != 1:
-		raise SigningKeyPolicyError("published key file must contain exactly one primary public key")
+		raise SigningKeyPolicyError("key file must contain exactly one primary public key")
 	if any(key["fingerprint"] is None for key in keys):
-		raise SigningKeyPolicyError("published key listing omitted a key fingerprint")
+		raise SigningKeyPolicyError("key listing omitted a key fingerprint")
 	primary = primary_keys[0]
 	if primary["fingerprint"] != expected_fingerprint:
 		raise SigningKeyPolicyError(
-			f"published primary fingerprint is {primary['fingerprint']}, expected {expected_fingerprint}"
+			f"primary fingerprint is {primary['fingerprint']}, expected {expected_fingerprint}"
 		)
 	verified_seconds = int(verified_at.timestamp())
 	for key in keys:
 		if key["created"] > verified_seconds:
-			raise SigningKeyPolicyError(f"published {key['type']} was created in the future")
+			raise SigningKeyPolicyError(f"{key['type']} was created in the future")
 	if (
 		primary["validity"] in {"d", "e", "r"}
 		or primary["expires"] is not None and primary["expires"] <= verified_seconds
 	):
-		raise SigningKeyPolicyError("published primary key is disabled, expired or revoked")
+		raise SigningKeyPolicyError("primary key is disabled, expired or revoked")
 	signing_keys = [
 		key for key in keys
-		if "s" in key["capabilities"].lower()
+		if "s" in key["capabilities"]
 		and key["validity"] not in {"d", "e", "r"}
 		and (key["expires"] is None or key["expires"] > verified_seconds)
 	]
 	if not signing_keys:
-		raise SigningKeyPolicyError("published key has no usable signing key")
+		raise SigningKeyPolicyError("key has no usable signing key")
 	return primary, signing_keys
 
 
 def verify_signing_key(
-	url, expected_fingerprint, gpg="gpg", timeout_seconds=30, fetcher=None,
+	public_key, expected_fingerprint, gpg="gpg", timeout_seconds=30,
 	command_runner=None, now=None,
 ):
-	if url != CANONICAL_KEY_URL:
-		raise SigningKeyPolicyError(f"public key URL must be {CANONICAL_KEY_URL}")
 	if not isinstance(expected_fingerprint, str) or not FINGERPRINT.fullmatch(expected_fingerprint):
 		raise SigningKeyPolicyError("expected fingerprint must be 40 or 64 uppercase hexadecimal characters")
 	verified_at = now or datetime.now(timezone.utc)
 	if verified_at.tzinfo is None:
 		raise SigningKeyPolicyError("verification time must include a timezone")
-	key_data = fetch_key(url, timeout_seconds) if fetcher is None else fetcher(
-		url, MAX_KEY_BYTES, timeout_seconds
-	)
-	if not isinstance(key_data, bytes) or not key_data:
-		raise SigningKeyPolicyError("published release key is empty or not bytes")
+	key_file = Path(public_key)
+	if not key_file.is_file():
+		raise SigningKeyPolicyError(f"public key must be a regular file: {key_file}")
+	with key_file.open("rb") as stream:
+		key_data = stream.read(MAX_KEY_BYTES + 1)
+	if not key_data:
+		raise SigningKeyPolicyError("public key is empty")
 	if len(key_data) > MAX_KEY_BYTES:
-		raise SigningKeyPolicyError("published key exceeds the size limit")
+		raise SigningKeyPolicyError("public key exceeds the size limit")
 	with tempfile.TemporaryDirectory(prefix="revetsec-release-key-") as temporary:
 		home = Path(temporary) / "gnupg"
 		home.mkdir(mode=0o700)
@@ -196,7 +171,6 @@ def verify_signing_key(
 	return {
 		"schema": SCHEMA,
 		"verifiedAt": verified_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
-		"url": url,
 		"publicKey": {
 			"sha256": hashlib.sha256(key_data).hexdigest(),
 			"sizeBytes": len(key_data),
@@ -209,26 +183,22 @@ def verify_signing_key(
 
 
 def write_receipt(path, result):
-	if path.exists() or path.is_symlink():
-		raise SigningKeyPolicyError(f"receipt path already exists: {path}")
-	if not path.parent.is_dir():
-		raise SigningKeyPolicyError(f"receipt parent directory does not exist: {path.parent}")
-	path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+	publish_receipt(path, result, SigningKeyPolicyError)
 
 
 def main(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__)
-	parser.add_argument("--url", default=CANONICAL_KEY_URL, help="canonical public release-key URL")
+	parser.add_argument("--public-key", type=Path, default=DEFAULT_PUBLIC_KEY, help="armored public key (default: release/release-key.asc)")
 	parser.add_argument("--expect-fingerprint", required=True, help="full uppercase primary fingerprint")
 	parser.add_argument("--gpg", default="gpg", help="GPG executable")
-	parser.add_argument("--timeout", type=int, default=30, help="network and GPG timeout in seconds")
+	parser.add_argument("--timeout", type=int, default=30, help="GPG timeout in seconds")
 	parser.add_argument("--output", type=Path, required=True, help="create-new JSON receipt path")
 	arguments = parser.parse_args(argv)
 	if arguments.timeout < 1 or arguments.timeout > 300:
 		parser.error("--timeout must be between 1 and 300 seconds")
 	try:
 		result = verify_signing_key(
-			arguments.url, arguments.expect_fingerprint, gpg=arguments.gpg,
+			arguments.public_key, arguments.expect_fingerprint, gpg=arguments.gpg,
 			timeout_seconds=arguments.timeout,
 		)
 		write_receipt(arguments.output, result)

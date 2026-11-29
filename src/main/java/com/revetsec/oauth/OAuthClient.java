@@ -19,8 +19,11 @@ package com.revetsec.oauth;
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.revetsec.OutboundUriPolicy;
 import com.revetsec.internal.HostClassifier;
+import com.revetsec.internal.encoding.EncodingException;
+import com.revetsec.internal.encoding.QueryParameters;
 import com.revetsec.internal.Limits;
 import com.revetsec.internal.ObserverDispatch;
+import com.revetsec.internal.oauth.OAuthClock;
 import com.revetsec.internal.oauth.OidcTransactionAccess;
 import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.http.HttpExchange;
@@ -41,6 +44,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -51,7 +55,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static java.util.Objects.requireNonNull;
 
@@ -74,13 +80,16 @@ public final class OAuthClient {
    return validator.validate(token,deadline);
   }
   @Override public @NonNull String bearerValue(@NonNull BearerToken token) {return requireNonNull(token).value();}
+		@Override public boolean accessTokenExpired(@NonNull TokenResponse tokens, @NonNull Clock clock) {
+			return tokens.remainingAccessTokenLifetime(clock).map(remaining -> remaining.compareTo(Duration.ZERO) <= 0).orElse(false);
+		}
 		@Override public void checkHmacAuthentication(@NonNull ClientAuthentication authentication, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> algorithms) { authentication.checkHmac(algorithms); }
 		@Override public @NonNull OAuthException endpointFailure(OAuthException.@NonNull Reason reason) {
 			return switch (reason) {
-				case METADATA_INVALID -> OAuthValidationException.fromReason(reason);
+				case METADATA_INVALID, PROMPT_UNSUPPORTED -> OAuthValidationException.fromReason(reason);
 				case ISSUER_MISMATCH -> OAuthConfigurationException.fromReason(reason);
 				case DOCUMENT_MALFORMED -> OAuthResponseException.fromReason(reason);
-				case ISSUER_POLICY_UNAVAILABLE -> OAuthConfigurationException.fromReason(reason);
+				case ISSUER_POLICY_UNAVAILABLE, CLOCK_UNAVAILABLE -> OAuthConfigurationException.fromReason(reason);
 				case NETWORK_FAILURE, INTERRUPTED, ATTEMPT_LIMIT -> OAuthTransportException.fromReason(reason, null);
 				default -> throw new IllegalArgumentException("Unsupported endpoint failure reason.");
 			};
@@ -88,8 +97,8 @@ public final class OAuthClient {
 		@Override public @NonNull OAuthException endpointExchangeFailure(com.revetsec.internal.http.@NonNull HttpExchangeException failure) {
 			return OAuthHttpErrors.fromExchange(failure);
 		}
-		@Override public @NonNull OAuthException copyEndpointFailure(@NonNull OAuthException failure) {
-			return OAuthHttpErrors.copyForCaller(failure);
+		@Override public @NonNull OAuthException copyEndpointFailure(@NonNull OAuthException failure, long elapsedNanos) {
+			return OAuthHttpErrors.copyForCaller(failure, elapsedNanos);
 		}
 		@Override public @NonNull OAuthException endpointStatusFailure(int status, @Nullable Duration retryAfter) {
 			return OAuthErrorResponseException.fromResponse(status, "", Optional.ofNullable(retryAfter));
@@ -100,20 +109,34 @@ public final class OAuthClient {
 		@Override public boolean isEndpointRejection(@NonNull OAuthErrorResponseException failure) {
 			return failure.isEndpointRejection();
 		}
+		@Override public @NonNull DeviceAuthorizationResult beginDevice(@NonNull OAuthClient client, @NonNull TokenRequestOptions options,
+				@NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline) {
+			return client.beginDevice(options, metadata, deadline);
+		}
+		@Override public @NonNull DeviceTokenPollResult pollDevice(@NonNull DeviceAuthorization grant, OidcTransactionAccess.@NonNull DevicePoll poll,
+				@NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmac) {
+			return grant.pollWithProfile(poll, hmac);
+		}
 		@Override public OidcTransactionAccess.@NonNull RefreshCompletion refresh(@NonNull OAuthClient client, @NonNull RefreshToken token,
 				@NonNull TokenRequestOptions options, @NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms) {
 			TokenEndpointPayload payload = client.refreshPayload(token, options, metadata, deadline, hmacAlgorithms);
-			return new OidcTransactionAccess.RefreshCompletion(payload.idToken(), payload.idTokenPresent(), payload.accessToken(), payload.tokenType(), payload::toTokenResponse, payload.clientSecret());
+			return payload.oidcCompletion();
 		}
 
-		@Override public @NonNull AuthorizationRedirect begin(@NonNull OAuthClient client, @NonNull AuthorizationRequestOptions options,
-				@NonNull AuthorizationServerMetadata metadata, @Nullable Duration maxAge, @NonNull Set<@NonNull String> acrValues, @NonNull List<@NonNull String> acrPreferences) {
-			return client.begin(options, "oidc", metadata, maxAge, acrValues, acrPreferences);
+		@Override public @NonNull AuthorizationStartResult captureStart(@NonNull Supplier<@NonNull AuthorizationRedirect> start) {
+			return AuthorizationStartResult.capture(start);
 		}
-		@Override public OidcTransactionAccess.@NonNull Completion complete(@NonNull OAuthClient client, @NonNull AuthorizationResponse response,
+		@Override public @NonNull AuthorizationRedirect begin(@NonNull OAuthClient client, @NonNull AuthorizationRequestOptions options,
+				@NonNull AuthorizationServerMetadata metadata, @Nullable Duration maxAge, @NonNull Set<@NonNull String> acrValues, @NonNull List<@NonNull String> acrPreferences, @NonNull Deadline deadline) {
+			return client.begin(options, "oidc", metadata, maxAge, acrValues, acrPreferences, deadline);
+		}
+		@Override public OidcTransactionAccess.@NonNull CallbackOutcome complete(@NonNull OAuthClient client, @NonNull AuthorizationResponse response,
 				@NonNull PendingAuthorizationSource source, @NonNull URI callback, @NonNull Function<@NonNull Deadline, @NonNull AuthorizationServerMetadata> metadata, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms) {
-			CodeCompletion completion = client.complete(response, source, callback, "oidc", metadata, deadline, hmacAlgorithms);
-			PendingAuthorization pending = completion.pending();
+			PendingAuthorization pending = client.checkedPending(response, source, callback, "oidc", deadline);
+			if (response.getError().isPresent())
+				return new OidcTransactionAccess.AuthorizationError(OAuthEndpointError.fromWireValue(response.getError().orElseThrow()),
+						pending.getApplicationData());
+			CodeCompletion completion = client.exchangeCode(response, pending, metadata, deadline, hmacAlgorithms);
 			TokenEndpointPayload payload = completion.payload();
 			return new OidcTransactionAccess.Completion(payload.idToken(), payload.accessToken(), payload.tokenType(),
 					completion.code(), requireNonNull(pending.nonce()), pending.maxAge(), pending.acrValues(),
@@ -121,7 +144,7 @@ public final class OAuthClient {
 		}
 	}
 
-	private record CodeCompletion(@NonNull PendingAuthorization pending, @NonNull TokenEndpointPayload payload, @NonNull String code) {
+	private record CodeCompletion(@NonNull TokenEndpointPayload payload, @NonNull String code) {
 		@Override public @NonNull String toString() { return "CodeCompletion{credentials=<redacted>}"; }
 	}
 
@@ -135,13 +158,16 @@ public final class OAuthClient {
 	private final @NonNull List<@NonNull URI> resources;
 	private final @NonNull IssuerParameterPolicy issuerParameterPolicy;
 	private final boolean requirePkceAdvertised;
+	private final boolean requirePushedAuthorizationRequests;
+	private final boolean googleDeviceAuthorizationCompatibility;
 	private final @NonNull Duration pendingAuthorizationLifetime;
 	private final @NonNull HttpExchange exchange;
 	private final @NonNull Duration requestTimeout;
 	private final @NonNull Duration totalDeadline;
 	private final @NonNull Clock clock;
 	private final @NonNull OAuthObserver observer;
-	private final @NonNull SecureRandom random;
+	private final @NonNull ReentrantLock randomLock = new ReentrantLock();
+	private @Nullable SecureRandom random;
 	private final ResourceSettings resourceSettings;
 
 	private OAuthClient(@NonNull Builder builder, @NonNull HttpExchange exchange) {
@@ -154,13 +180,14 @@ public final class OAuthClient {
 		this.resources = builder.resources;
 		this.issuerParameterPolicy = builder.issuerParameterPolicy;
 		this.requirePkceAdvertised = builder.requirePkceAdvertised;
+		this.requirePushedAuthorizationRequests = builder.requirePushedAuthorizationRequests;
+		this.googleDeviceAuthorizationCompatibility = builder.googleDeviceAuthorizationCompatibility;
 		this.pendingAuthorizationLifetime = builder.pendingAuthorizationLifetime;
 		this.exchange = exchange;
 		this.requestTimeout = builder.requestTimeout;
 		this.totalDeadline = builder.totalDeadline;
 		this.clock = builder.clock;
 		this.observer = builder.observer;
-		this.random = new SecureRandom();
         this.resourceSettings = new ResourceSettings(this.issuer, this.staticMetadata, exchange, builder.outboundUriPolicy,
                 builder.allowInsecureLoopback, builder.requestTimeout, builder.totalDeadline, builder.clock,
                 builder.minimumTimeToLive, builder.defaultTimeToLive, builder.maximumTimeToLive, builder.discoveryCooldown);
@@ -211,7 +238,7 @@ public final class OAuthClient {
 	}
 
 	/**
-	 * Starts a browser code flow with per-request options. It may perform lazy discovery.
+	 * Starts a browser code flow with per-request options. It may perform discovery and submit a PAR request.
 	 *
 	 * @param options the options
 	 * @return the redirect and pending authorization
@@ -219,19 +246,56 @@ public final class OAuthClient {
 	 */
 	public @NonNull AuthorizationRedirect beginAuthorization(@NonNull AuthorizationRequestOptions options) {
 		requireNonNull(options);
-		if (this.redirectUri == null) throw new IllegalStateException("A redirect URI is required for authorization code flow.");
-		return begin(options, "oauth", metadata(Deadline.fromNow(this.totalDeadline)), null, Set.of());
+		Deadline deadline = browserAuthorizationDeadline();
+		return beginOAuth(options, metadata(deadline), deadline);
 	}
 
-	private @NonNull AuthorizationRedirect begin(@NonNull AuthorizationRequestOptions options, @NonNull String kind,
-			@NonNull AuthorizationServerMetadata metadata, @Nullable Duration maxAge, @NonNull Set<@NonNull String> acrValues) {
-		return begin(options, kind, metadata, maxAge, acrValues, acrValues.stream().sorted().toList());
+	/**
+	 * Prepares a browser authorization with the client's defaults, reporting protocol and availability outcomes.
+	 * @return the start outcome
+	 * @since 1.1.0
+	 */
+	@CheckReturnValue
+	public @NonNull AuthorizationStartResult beginAuthorizationResult() {
+		return beginAuthorizationResult(AuthorizationRequestOptions.builder().build());
+	}
+
+	/**
+	 * Prepares a browser authorization once, including any discovery and required PAR exchange.
+	 * Only a prepared result carries state to store and a redirect to send.
+	 * @param options per-request options
+	 * @return the start outcome
+	 * @throws IllegalStateException if this client has no configured redirect URI
+	 * @since 1.1.0
+	 */
+	@CheckReturnValue
+	public @NonNull AuthorizationStartResult beginAuthorizationResult(@NonNull AuthorizationRequestOptions options) {
+		requireNonNull(options);
+		Deadline deadline = browserAuthorizationDeadline();
+		return AuthorizationStartResult.capture(() -> {
+			AuthorizationServerMetadata server = metadata(deadline);
+			if (server.getBrowserAuthorizationEndpoint().isEmpty())
+				throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID);
+			return beginOAuth(options, server, deadline);
+		});
+	}
+
+	private @NonNull Deadline browserAuthorizationDeadline() {
+		if (this.redirectUri == null) throw new IllegalStateException("A redirect URI is required for authorization code flow.");
+		return Deadline.fromNow(this.totalDeadline);
+	}
+
+	private @NonNull AuthorizationRedirect beginOAuth(@NonNull AuthorizationRequestOptions options,
+			@NonNull AuthorizationServerMetadata server, @NonNull Deadline deadline) {
+		return begin(options, "oauth", server, null, Set.of(), List.of(), deadline);
 	}
 	private @NonNull AuthorizationRedirect begin(@NonNull AuthorizationRequestOptions options, @NonNull String kind,
 			@NonNull AuthorizationServerMetadata metadata, @Nullable Duration maxAge, @NonNull Set<@NonNull String> acrValues,
-			@NonNull List<@NonNull String> acrPreferences) {
+			@NonNull List<@NonNull String> acrPreferences, @NonNull Deadline deadline) {
 		if (this.redirectUri == null)
 			throw new IllegalStateException("A redirect URI is required for authorization code flow.");
+		ClientAssertionPreparation.checkActive(deadline);
+		URI authorizationEndpoint = metadata.getAuthorizationEndpoint();
 		if (metadata.getCodeChallengeMethodsSupported().isPresent()) {
 			if (!metadata.getCodeChallengeMethodsSupported().orElseThrow().contains("S256"))
 				throw OAuthValidationException.fromReason(OAuthException.Reason.PKCE_UNSUPPORTED);
@@ -259,38 +323,56 @@ public final class OAuthClient {
 		options.getPrompt().ifPresent(prompt -> query.add("prompt", prompt));
 		options.getLoginHint().ifPresent(hint -> query.add("login_hint", hint));
 		query.addAll(options.getAdditionalParameters());
-		URI uri = query.appendTo(metadata.getAuthorizationEndpoint());
-		Instant createdAt = this.clock.instant();
+		URI uri;
+		PushedAuthorizationResponse pushed = null;
+		boolean usePar = this.requirePushedAuthorizationRequests || metadata.isPushedAuthorizationRequestsRequired();
+		String fixedQuery = authorizationEndpoint.getRawQuery();
+		if (fixedQuery != null && !fixedQuery.isEmpty()) {
+			try {
+				for (var fixed : QueryParameters.parse(fixedQuery).getValuesByName().entrySet()) {
+					String name = fixed.getKey();
+					if (!usePar && name.equals("response_mode") && options.getResponseMode() == AuthorizationRequestOptions.ResponseMode.QUERY
+							&& fixed.getValue().equals(List.of("query"))) continue;
+					if (AuthorizationRequestOptions.isReservedParameter(name) || options.getAdditionalParameters().containsKey(name))
+						throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID);
+				}
+			} catch (EncodingException invalid) {
+				throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID);
+			}
+		}
+		if (usePar) {
+			URI endpoint = metadata.getPushedAuthorizationRequestEndpoint().orElseThrow(() ->
+					OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID));
+			pushed = pushAuthorizationRequest(metadata, endpoint, query, deadline);
+			uri = new OAuthRequestWriter().add("client_id", this.clientId).add("request_uri", pushed.requestUri()).appendTo(authorizationEndpoint);
+		} else {
+			uri = query.appendTo(authorizationEndpoint);
+		}
+		Instant createdAt = OAuthClock.read(this.clock);
+		Instant expiresAt;
+		try {
+			expiresAt = createdAt.plus(this.pendingAuthorizationLifetime);
+		} catch (DateTimeException overflow) {
+			throw OAuthConfigurationException.fromReason(OAuthException.Reason.CLOCK_UNAVAILABLE);
+		}
 		PendingAuthorization pending = new PendingAuthorization(kind, this.issuer, this.clientId, this.redirectUri,
 				state, verifier, nonce, requestedScopes, requestedResources, options.getResponseMode(), createdAt,
-				createdAt.plus(this.pendingAuthorizationLifetime), options.getApplicationData(),
+				expiresAt, options.getApplicationData(),
 				this.issuerParameterPolicy == IssuerParameterPolicy.REQUIRED
-						|| metadata.isAuthorizationResponseIssuerSupported(), metadata.getAuthorizationEndpoint(),
+						|| metadata.isAuthorizationResponseIssuerSupported(), authorizationEndpoint,
 				metadata.getTokenEndpoint(), maxAge, acrValues, options.getPrompt().orElse(null));
-		URI safe = AuthorizationServerCache.reduced(metadata.getAuthorizationEndpoint());
+		URI safe = AuthorizationServerCache.reduced(authorizationEndpoint);
 		ObserverDispatch.dispatch(this.observer, observer -> observer.didBeginAuthorization(safe));
-		return new AuthorizationRedirect(uri, pending);
+		ClientAssertionPreparation.checkActive(deadline);
+		Instant readyAt = OAuthClock.read(this.clock);
+		if (readyAt.isBefore(createdAt))
+			throw OAuthConfigurationException.fromReason(OAuthException.Reason.CLOCK_UNAVAILABLE);
+		if (!readyAt.isBefore(expiresAt))
+			throw OAuthValidationException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_EXPIRED);
+		if (pushed != null) pushed.requireFresh();
+		ClientAssertionPreparation.checkActive(deadline);
+		return new AuthorizationRedirect(uri, pending, pushed);
 	}
-
-	/**
-	 * Completes a browser code flow. The caller supplies the URI of the fixed route that received the callback from
-	 * trusted routing configuration. The application clears its pending cookie on every callback. Sealed-cookie
-	 * completion may send two code POSTs for concurrent replays; an atomic store is required for client-side single
-	 * use. All local checks precede discovery and token I/O.
-	 *
-	 * @param response parsed callback
-	 * @param source sealed cookie or browser-bound store
-	 * @param actualCallbackUri fixed registered URI of the receiving route
-	 * @return raw token response
-	 * @since 1.0.0
-	 */
-	private @NonNull TokenResponse completeAuthorizationTokens(@NonNull AuthorizationResponse response,
-			@NonNull PendingAuthorizationSource source, @NonNull URI actualCallbackUri) {
-		CodeCompletion completion = complete(response, source, actualCallbackUri, "oauth",
-				this::metadata, Deadline.fromNow(this.totalDeadline));
-		return completion.payload().toTokenResponse().withApplicationData(completion.pending().getApplicationData());
-	}
-
 
 	/**
 	 * Completes the flow once, returning endpoint tokens, a checked authorization error, a local callback
@@ -307,11 +389,13 @@ public final class OAuthClient {
 	public @NonNull AuthorizationCompletionResult completeAuthorizationResult(@NonNull AuthorizationResponse response,
 			@NonNull PendingAuthorizationSource source, @NonNull URI actualCallbackUri) {
 		try {
-			return AuthorizationCompletionResult.fromTokens(completeAuthorizationTokens(response, source, actualCallbackUri));
-		} catch (AuthorizationErrorException failure) {
-			OAuthEndpointError error = OAuthEndpointError.fromWireValue(failure.getErrorCode().orElse(""));
-			return error == OAuthEndpointError.ACCESS_DENIED ? AuthorizationCompletionResult.fromDenial()
-					: AuthorizationCompletionResult.fromAuthorizationError(error);
+			Deadline deadline = Deadline.fromNow(this.totalDeadline);
+			PendingAuthorization pending = checkedPending(response, source, actualCallbackUri, "oauth", deadline);
+			if (response.getError().isPresent())
+				return AuthorizationCompletionResult.fromAuthorizationError(OAuthEndpointError.fromWireValue(response.getError().orElseThrow()),
+						pending.getApplicationData());
+			CodeCompletion completion = exchangeCode(response, pending, this::metadata, deadline, Set.of());
+			return AuthorizationCompletionResult.fromTokens(completion.payload().toTokenResponse().withApplicationData(pending.getApplicationData()));
 		} catch (OAuthErrorResponseException failure) {
 			if (!isEndpointRejection(failure)) throw failure;
 			return AuthorizationCompletionResult.fromEndpoint(failure);
@@ -332,13 +416,8 @@ public final class OAuthClient {
 		};
 	}
 
-	private @NonNull CodeCompletion complete(@NonNull AuthorizationResponse response, @NonNull PendingAuthorizationSource source,
-			@NonNull URI actualCallbackUri, @NonNull String kind, @NonNull Function<@NonNull Deadline, @NonNull AuthorizationServerMetadata> metadataSupplier, @NonNull Deadline deadline) {
-		return complete(response, source, actualCallbackUri, kind, metadataSupplier, deadline, Set.of());
-	}
-	private @NonNull CodeCompletion complete(@NonNull AuthorizationResponse response, @NonNull PendingAuthorizationSource source,
-			@NonNull URI actualCallbackUri, @NonNull String kind, @NonNull Function<@NonNull Deadline, @NonNull AuthorizationServerMetadata> metadataSupplier,
-			@NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms) {
+	private @NonNull PendingAuthorization checkedPending(@NonNull AuthorizationResponse response, @NonNull PendingAuthorizationSource source,
+			@NonNull URI actualCallbackUri, @NonNull String kind, @NonNull Deadline deadline) {
 		requireNonNull(response);
 		requireNonNull(source);
 		requireNonNull(actualCallbackUri);
@@ -364,21 +443,105 @@ public final class OAuthClient {
 			ObserverDispatch.dispatch(this.observer, observer -> observer.didRejectCallback(rejection));
 			throw rejection;
 		}
-		if (response.getError().isPresent())
-			throw AuthorizationErrorException.fromErrorCode(response.getError().orElseThrow());
+		return pending;
+	}
+
+	private @NonNull CodeCompletion exchangeCode(@NonNull AuthorizationResponse response, @NonNull PendingAuthorization pending,
+			@NonNull Function<@NonNull Deadline, @NonNull AuthorizationServerMetadata> metadataSupplier,
+			@NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms) {
 		String code = response.getCode().orElseThrow(() ->
 				OAuthResponseException.fromReason(OAuthException.Reason.CALLBACK_MALFORMED));
 		AuthorizationServerMetadata metadata;
 		try { metadata = metadataSupplier.apply(deadline); }
 		catch (OAuthException failure) { assertionMetadataFailure(OAuthEndpoint.TOKEN, failure, this.observer); throw failure; }
-		if (!metadata.getAuthorizationEndpoint().toString().equals(pending.authorizationEndpoint().toString())
+		if (!metadata.getBrowserAuthorizationEndpoint().map(URI::toString).equals(Optional.of(pending.authorizationEndpoint().toString()))
 				|| !metadata.getTokenEndpoint().toString().equals(pending.tokenEndpoint().toString()))
 			throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_ENDPOINT_DRIFT);
 		OAuthRequestWriter form = new OAuthRequestWriter().add("grant_type", "authorization_code")
 				.add("code", code).add("redirect_uri", pending.getRedirectUri().toString())
 				.add("code_verifier", pending.verifier()).resources(pending.resources());
-		return new CodeCompletion(pending,
-				tokenPayloadRequest(metadata, form, pending.getRequestedScopes(), deadline, hmacAlgorithms), code);
+		return new CodeCompletion(tokenPayloadRequest(metadata, form, pending.getRequestedScopes(), deadline, hmacAlgorithms, null), code);
+	}
+
+	/**
+	 * Starts an RFC 8628 device grant. Display the returned instructions to the user and poll the
+	 * returned authorization on the application's schedule. No browser callback is required.
+	 * @param options optional scopes, resource indicators, and provider parameters
+	 * @return device instructions, local expiration or a fixed endpoint rejection
+	 * @throws IllegalArgumentException if the Google device profile is enabled and the effective scope set is empty
+	 * @throws IllegalStateException if the server has no device authorization endpoint
+	 * @since 1.1.0
+	 */
+	@CheckReturnValue
+	public @NonNull DeviceAuthorizationResult beginDeviceAuthorizationResult(@NonNull TokenRequestOptions options) {
+		requireNonNull(options);
+		if (options.getAdditionalParameters().containsKey("device_code"))
+			throw new IllegalArgumentException("device_code is reserved for device token polling.");
+		Set<String> requestedScopes = options.getScopes().orElse(this.scopes);
+		if (this.googleDeviceAuthorizationCompatibility && requestedScopes.isEmpty())
+			throw new IllegalArgumentException("Google device authorization requires at least one scope.");
+		Deadline deadline = Deadline.fromNow(this.totalDeadline);
+		AuthorizationServerMetadata metadata = assertionMetadata(deadline, OAuthEndpoint.DEVICE_AUTHORIZATION);
+		return beginDevice(options, metadata, deadline);
+	}
+
+	private @NonNull DeviceAuthorizationResult beginDevice(@NonNull TokenRequestOptions options, @NonNull AuthorizationServerMetadata metadata,
+			@NonNull Deadline deadline) {
+		Set<String> requestedScopes = options.getScopes().orElse(this.scopes);
+		URI endpoint = metadata.getDeviceAuthorizationEndpoint().orElseThrow(() ->
+				new IllegalStateException("The authorization server has no device authorization endpoint."));
+		Map<String, String> headers = new HashMap<>();
+		Map<String, String> authentication = new HashMap<>();
+		ClientAssertionPreparation.Prepared assertion = null;
+		if (this.googleDeviceAuthorizationCompatibility) {
+			authentication.put("client_id", this.clientId);
+		} else {
+			assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer,
+					endpoint, metadata.getTokenEndpointAuthMethodsSupported().orElse(null),
+					metadata.getTokenEndpointAuthSigningAlgValuesSupported().orElse(null), metadata.getTokenEndpoint()),
+					OAuthEndpoint.DEVICE_AUTHORIZATION, deadline, this.observer);
+			if (assertion == null) this.clientAuthentication.apply(this.clientId, headers, authentication);
+			else addAssertion(authentication, assertion);
+			if (this.clientAuthentication.isUnencodedBasic())
+				ObserverDispatch.dispatch(this.observer, OAuthObserver::didUseUnencodedBasic);
+		}
+		OAuthRequestWriter form = new OAuthRequestWriter().addAll(authentication);
+		if (!requestedScopes.isEmpty()) form.add("scope", String.join(" ", new TreeSet<>(requestedScopes)));
+		form.resources(options.resourcesOverridden() ? options.getResources() : this.resources)
+				.addAll(options.getAdditionalParameters());
+		RequestStart start = new RequestStart();
+		RawResponse response = send(endpoint, OAuthEndpoint.DEVICE_AUTHORIZATION, ResponseProfile.TOKEN,
+				form.body(), headers, deadline, assertion, null, start);
+		try {
+			if (response.status() != 200) throw TokenResponseParser.error(response, () -> OAuthClock.read(this.clock), this.googleDeviceAuthorizationCompatibility);
+			DeviceAuthorization authorization = DeviceAuthorization.parse(this, metadata, requestedScopes, response, start.nanos);
+			ClientAssertionPreparation.checkActive(deadline);
+			return authorization.canStartPolling() ? new DeviceAuthorizationResult.Started(authorization)
+					: DeviceAuthorizationResult.Expired.INSTANCE;
+		} catch (OAuthException failure) {
+			ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(OAuthEndpoint.DEVICE_AUTHORIZATION,
+					AuthorizationServerCache.reduced(endpoint), failure, response.elapsed()));
+			if (failure instanceof OAuthErrorResponseException endpointError && isEndpointRejection(endpointError))
+				return new DeviceAuthorizationResult.Rejected(endpointError);
+			throw failure;
+		}
+	}
+
+	@NonNull Deadline devicePollDeadline(@NonNull Duration remaining) {
+		return Deadline.fromNow(this.totalDeadline).boundedBy(remaining);
+	}
+
+	@NonNull TokenEndpointPayload pollDevicePayload(@NonNull AuthorizationServerMetadata metadata, @NonNull String deviceCode,
+			@NonNull Set<@NonNull String> scopes, @NonNull Deadline deadline, HttpExchange.@NonNull Submission submission,
+			OidcTransactionAccess.@Nullable DevicePoll oidc, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmac) {
+		AuthorizationServerMetadata current = oidc == null ? assertionMetadata(deadline, OAuthEndpoint.TOKEN) : oidc.metadata(deadline);
+		if (!current.getTokenEndpoint().toString().equals(metadata.getTokenEndpoint().toString())
+				|| !current.getDeviceAuthorizationEndpoint().map(URI::toString)
+						.equals(metadata.getDeviceAuthorizationEndpoint().map(URI::toString)))
+			throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_ENDPOINT_DRIFT);
+		OAuthRequestWriter form = new OAuthRequestWriter().add("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+				.add("device_code", deviceCode);
+		return tokenPayloadRequest(current, form, scopes, deadline, hmac, submission);
 	}
 
 	/**
@@ -391,8 +554,12 @@ public final class OAuthClient {
 	 */
 	@CheckReturnValue
 	public @NonNull OAuthTokenRequestResult requestClientCredentialsResult(@NonNull TokenRequestOptions options) {
+		return requestClientCredentialsResult(options, Deadline.fromNow(this.totalDeadline));
+	}
+
+	@NonNull OAuthTokenRequestResult requestClientCredentialsResult(@NonNull TokenRequestOptions options, @NonNull Deadline deadline) {
 		try {
-			return OAuthTokenRequestResult.fromTokens(requestClientCredentialsTokens(options));
+			return OAuthTokenRequestResult.fromTokens(requestClientCredentialsTokens(options, deadline));
 		} catch (OAuthErrorResponseException failure) {
 			if (!isEndpointRejection(failure)) throw failure;
 			return OAuthTokenRequestResult.fromEndpoint(failure);
@@ -450,11 +617,10 @@ public final class OAuthClient {
 	 * @return raw token response
 	 * @since 1.0.0
 	 */
-	private @NonNull TokenResponse requestClientCredentialsTokens(@NonNull TokenRequestOptions options) {
+	private @NonNull TokenResponse requestClientCredentialsTokens(@NonNull TokenRequestOptions options, @NonNull Deadline deadline) {
 		requireNonNull(options);
 		if (!supportsClientCredentials())
 			throw new IllegalStateException("A public client cannot request client credentials.");
-		Deadline deadline = Deadline.fromNow(this.totalDeadline);
 		AuthorizationServerMetadata metadata = assertionMetadata(deadline, OAuthEndpoint.TOKEN);
 		Set<String> requestedScopes = options.getScopes().orElse(this.scopes);
 		OAuthRequestWriter form = new OAuthRequestWriter().add("grant_type", "client_credentials");
@@ -493,7 +659,7 @@ public final class OAuthClient {
 			if (!scopes.isEmpty()) form.add("scope", String.join(" ", new TreeSet<>(scopes)));
 		});
 		form.resources(options.getResources()).addAll(options.getAdditionalParameters());
-		return tokenPayloadRequest(metadata, form, options.getScopes().orElse(null), deadline, hmacAlgorithms);
+		return tokenPayloadRequest(metadata, form, options.getScopes().orElse(null), deadline, hmacAlgorithms, null);
 	}
 
 	/**
@@ -521,24 +687,49 @@ public final class OAuthClient {
 			ObserverDispatch.dispatch(this.observer, OAuthObserver::didUseUnencodedBasic);
 		OAuthRequestWriter form = new OAuthRequestWriter().add("token", token)
 				.add("token_type_hint", hint.wireValue()).addAll(authentication);
-		Instant requestStart = this.clock.instant();
 		RawResponse response = send(endpoint, OAuthEndpoint.REVOCATION, ResponseProfile.REVOCATION,
-				form.body(), headers, deadline, assertion);
+				form.body(), headers, deadline, assertion, null, null);
 		if (response.status() != 200)
-			throw TokenResponseParser.error(response, requestStart);
+			throw TokenResponseParser.error(response, () -> OAuthClock.read(this.clock));
+	}
+
+	private @NonNull PushedAuthorizationResponse pushAuthorizationRequest(@NonNull AuthorizationServerMetadata metadata, @NonNull URI endpoint,
+			@NonNull OAuthRequestWriter form, @NonNull Deadline deadline) {
+		Map<String, String> headers = new HashMap<>();
+		Map<String, String> authentication = new HashMap<>();
+		ClientAssertionPreparation.Prepared assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
+				metadata.getTokenEndpointAuthMethodsSupported().orElse(null), metadata.getTokenEndpointAuthSigningAlgValuesSupported().orElse(null),
+				metadata.getTokenEndpoint()), OAuthEndpoint.PUSHED_AUTHORIZATION, deadline, this.observer);
+		if (assertion == null) this.clientAuthentication.apply(this.clientId, headers, authentication);
+		else addAssertion(authentication, assertion);
+		// The authorization request already identifies the client, including when authenticating with Basic.
+		authentication.remove("client_id");
+		form.addAll(authentication);
+		if (this.clientAuthentication.isUnencodedBasic())
+			ObserverDispatch.dispatch(this.observer, OAuthObserver::didUseUnencodedBasic);
+		RequestStart start = new RequestStart();
+		RawResponse response = send(endpoint, OAuthEndpoint.PUSHED_AUTHORIZATION, ResponseProfile.TOKEN,
+				form.body(), headers, deadline, assertion, null, start);
+		try {
+			if (!response.isSuccessful()) throw TokenResponseParser.error(response, () -> OAuthClock.read(this.clock));
+			PushedAuthorizationResponse pushed = PushedAuthorizationResponse.parse(response, start.nanos);
+			pushed.requireFresh();
+			return pushed;
+		} catch (OAuthException failure) {
+			ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(OAuthEndpoint.PUSHED_AUTHORIZATION,
+					AuthorizationServerCache.reduced(endpoint), failure, response.elapsed()));
+			throw failure;
+		}
 	}
 
 	private @NonNull TokenResponse tokenRequest(@NonNull AuthorizationServerMetadata metadata, @NonNull OAuthRequestWriter form,
 			@Nullable Set<@NonNull String> requestedScopes, @NonNull Deadline deadline) {
-		return tokenPayloadRequest(metadata, form, requestedScopes, deadline).toTokenResponse();
+		return tokenPayloadRequest(metadata, form, requestedScopes, deadline, Set.of(), null).toTokenResponse();
 	}
 
 	private @NonNull TokenEndpointPayload tokenPayloadRequest(@NonNull AuthorizationServerMetadata metadata, @NonNull OAuthRequestWriter form,
-			@Nullable Set<@NonNull String> requestedScopes, @NonNull Deadline deadline) {
-		return tokenPayloadRequest(metadata, form, requestedScopes, deadline, Set.of());
-	}
-	private @NonNull TokenEndpointPayload tokenPayloadRequest(@NonNull AuthorizationServerMetadata metadata, @NonNull OAuthRequestWriter form,
-			@Nullable Set<@NonNull String> requestedScopes, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms) {
+			@Nullable Set<@NonNull String> requestedScopes, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms,
+			HttpExchange.@Nullable Submission submission) {
 		URI endpoint = metadata.getTokenEndpoint();
 		Map<String, String> headers = new HashMap<>();
 		Map<String, String> authentication = new HashMap<>();
@@ -551,11 +742,12 @@ public final class OAuthClient {
 		if (this.clientAuthentication.isUnencodedBasic())
 			ObserverDispatch.dispatch(this.observer, OAuthObserver::didUseUnencodedBasic);
 		form.addAll(authentication);
-		Instant requestStart = this.clock.instant();
+		RequestStart start = new RequestStart();
 		RawResponse response = send(endpoint, OAuthEndpoint.TOKEN, ResponseProfile.TOKEN,
-				form.body(), headers, deadline, assertion);
+				form.body(), headers, deadline, assertion, submission, start);
 		try {
-			return TokenResponseParser.parsePayload(response, requestStart, requestedScopes).withClientSecret(hmacAlgorithms.isEmpty() ? null : secret);
+			return TokenResponseParser.parsePayload(response, requireNonNull(start.instant), start.nanos, requestedScopes, () -> OAuthClock.read(this.clock))
+					.withClientSecret(hmacAlgorithms.isEmpty() ? null : secret);
 		} catch (OAuthException failure) {
 			URI safe = AuthorizationServerCache.reduced(endpoint);
 			ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(
@@ -564,17 +756,35 @@ public final class OAuthClient {
 		}
 	}
 
+	/** Set immediately before transport admission on the requesting thread. */
+	@NotThreadSafe
+	private static final class RequestStart {
+		private long nanos;
+		private @Nullable Instant instant;
+	}
+
 	private @NonNull RawResponse send(@NonNull URI endpoint, @NonNull OAuthEndpoint kind, @NonNull ResponseProfile profile,
 			@NonNull String formBody, @NonNull Map<@NonNull String, @NonNull String> headers, @NonNull Deadline deadline,
-			ClientAssertionPreparation.@Nullable Prepared assertion) {
+			ClientAssertionPreparation.@Nullable Prepared assertion, HttpExchange.@Nullable Submission submission, @Nullable RequestStart start) {
 		URI safe = AuthorizationServerCache.reduced(endpoint);
 		ObserverDispatch.dispatch(this.observer, observer -> observer.willRequestEndpoint(kind, safe));
 		long started = System.nanoTime();
 		try {
-			ClientAssertionPreparation.checkReady(assertion, this.clock, deadline);
-			RawResponse response = this.exchange.execute(new HttpExchangeRequest(endpoint, profile, formBody, headers,
+			RawResponse response = this.exchange.executeIfAdmitted(new HttpExchangeRequest(endpoint, profile, formBody, headers,
 					Limits.HTTP_RESPONSE_BODY_SIZE.getDefaultIntValue(),
-					Limits.HTTP_ERROR_BODY_SIZE.getDefaultIntValue(), this.requestTimeout), deadline);
+					Limits.HTTP_ERROR_BODY_SIZE.getDefaultIntValue(), this.requestTimeout), deadline, submission, () -> {
+						Instant now = kind == OAuthEndpoint.TOKEN || assertion != null ? OAuthClock.read(this.clock) : null;
+						if (assertion != null) assertion.requireFresh(requireNonNull(now));
+						if (start != null) {
+							start.instant = now;
+							start.nanos = System.nanoTime();
+						}
+					});
+			if (response == null) {
+				if (Thread.currentThread().isInterrupted())
+					throw OAuthTransportException.fromReason(OAuthException.Reason.INTERRUPTED, null);
+				throw new java.util.concurrent.CancellationException("Device poll closed before submission.");
+			}
 			ObserverDispatch.dispatch(this.observer, observer -> observer.didRequestEndpoint(
 					kind, safe, response.status(), response.elapsed()));
 			return response;
@@ -607,7 +817,7 @@ public final class OAuthClient {
 			@NonNull OAuthEndpoint role, @NonNull Deadline deadline, @NonNull OAuthObserver targetObserver) {
 		if (!this.clientAuthentication.isPrivateKeyJwt()) return null;
 		useAssertionAudience(targetObserver);
-		try { return ClientAssertionPreparation.prepare(this.clientAuthentication, this.clientId, target, role, this.resourceSettings, this.random, deadline); }
+		try { return ClientAssertionPreparation.prepare(this.clientAuthentication, this.clientId, target, role, this.resourceSettings, secureRandom(), deadline); }
 		catch (OAuthException failure) {
 			ObserverDispatch.dispatch(targetObserver, observer -> observer.didFailClientAssertionPreparation(role, failure));
 			throw failure;
@@ -628,6 +838,8 @@ public final class OAuthClient {
             @NonNull Duration minimumTtl, @NonNull Duration defaultTtl, @NonNull Duration maximumTtl, @NonNull Duration cooldown) {
         @Override public @NonNull String toString() { return "ResourceSettings{data=<redacted>}"; }
     }
+	boolean usesGoogleDeviceAuthorizationCompatibility() { return this.googleDeviceAuthorizationCompatibility; }
+
     @NonNull ResourceSettings resourceSettings() { return this.resourceSettings; }
     void requireIntrospectionAuthentication(@Nullable Set<@NonNull String> methods) {
         if (this.clientAuthentication.isPublicClient()) throw new IllegalArgumentException("Introspection requires confidential client authentication.");
@@ -684,10 +896,21 @@ public final class OAuthClient {
 	@NonNull Clock clock() { return this.clock; }
 	@NonNull Duration totalDeadline() { return this.totalDeadline; }
 
+	// Some JCA providers start cleaner threads at SecureRandom construction. Defer that work until use.
+	private @NonNull SecureRandom secureRandom() {
+		this.randomLock.lock();
+		try {
+			if (this.random == null) this.random = new SecureRandom();
+			return this.random;
+		} finally {
+			this.randomLock.unlock();
+		}
+	}
+
 	private @NonNull String randomBase64Url() {
 		byte[] bytes = new byte[32];
-		this.random.nextBytes(bytes);
 		try {
+			secureRandom().nextBytes(bytes);
 			return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
 		} finally {
 			Arrays.fill(bytes, (byte) 0);
@@ -735,6 +958,8 @@ public final class OAuthClient {
 		private @NonNull List<@NonNull URI> resources = List.of();
 		private @NonNull IssuerParameterPolicy issuerParameterPolicy = IssuerParameterPolicy.METADATA_DRIVEN;
 		private boolean requirePkceAdvertised;
+		private boolean requirePushedAuthorizationRequests;
+		private boolean googleDeviceAuthorizationCompatibility;
 		private @NonNull Duration pendingAuthorizationLifetime = Limits.PENDING_STATE_LIFETIME.getDefaultDuration();
 		private @Nullable HttpClient httpClient;
 		private @NonNull OutboundUriPolicy outboundUriPolicy = OutboundUriPolicy.defaultInstance();
@@ -827,6 +1052,31 @@ public final class OAuthClient {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder requirePkceAdvertised(@Nullable Boolean value) { this.requirePkceAdvertised = Boolean.TRUE.equals(value); return this; }
+
+		/**
+		 * Requires RFC 9126 pushed authorization requests for every browser authorization. A server that
+		 * requires PAR always uses it, regardless of this setting. A failed push ends the operation.
+		 * @param value true to require PAR, or null to use the server's requirement (the default)
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder requirePushedAuthorizationRequests(@Nullable Boolean value) {
+			this.requirePushedAuthorizationRequests = Boolean.TRUE.equals(value);
+			return this;
+		}
+
+		/**
+		 * Enables Google's device authorization request and response conventions for this client's device grants.
+		 * Configure client-secret POST for the token endpoint and select at least one scope for the grant.
+		 * The initial device request sends the client identifier and scopes. The default uses RFC 8628.
+		 * @param value whether to enable Google compatibility, or null to restore the default
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder googleDeviceAuthorizationCompatibility(@Nullable Boolean value) {
+			this.googleDeviceAuthorizationCompatibility = Boolean.TRUE.equals(value);
+			return this;
+		}
 
 		/**
 		 * Sets the lifetime of browser-bound pending authorization.
@@ -983,6 +1233,8 @@ public final class OAuthClient {
 			RuntimeFloor.require(requireNonNull(runtimeVersion), this.acknowledgeUnpatchedRuntime);
 			if (this.clientId == null || this.clientAuthentication == null)
 				throw new IllegalStateException("A client ID and client authentication strategy are required.");
+			if (this.googleDeviceAuthorizationCompatibility && !this.clientAuthentication.isClientSecretPost())
+				throw new IllegalStateException("Google device authorization requires client-secret POST authentication.");
 			Limits.requireRequestTimeoutWithinTotalDeadline(this.requestTimeout, this.totalDeadline);
 			Limits.requireDiscoveryTimeToLiveOrder(this.minimumTimeToLive, this.defaultTimeToLive,
 					this.maximumTimeToLive, this.discoveryCooldown);
@@ -999,6 +1251,8 @@ public final class OAuthClient {
 			HttpExchange exchange = HttpExchange.fromHttpClient(this.httpClient, this.outboundUriPolicy,
 					this.allowInsecureLoopback);
 			OAuthClient client = new OAuthClient(this, exchange);
+			if (this.googleDeviceAuthorizationCompatibility)
+				ObserverDispatch.dispatch(this.observer, OAuthObserver::didEnableGoogleDeviceAuthorizationCompatibility);
 			if (this.clientAuthentication.isPrivateKeyJwt() && this.clientAuthentication.assertionAudience() == ClientAssertionAudience.TOKEN_ENDPOINT)
 				ObserverDispatch.dispatch(this.observer, observer -> observer.didEnableClientAssertionAudience(ClientAssertionAudience.TOKEN_ENDPOINT));
 			if (this.clientAuthentication.isUnencodedBasic())

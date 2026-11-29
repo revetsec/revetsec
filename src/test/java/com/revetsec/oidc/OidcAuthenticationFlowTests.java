@@ -36,6 +36,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -374,6 +375,217 @@ final class OidcAuthenticationFlowTests {
 			assertEquals(1, server.getHitCount("/token")); assertEquals(0, server.getHitCount("/jwks"));
 			assertRedacted(failure.toString(), List.of(ACCESS, REFRESH, CODE, nonce(redirect)));
 		}
+	}
+
+	@Test
+	void initialBrowserLoginRequiresUsableSessionSelectorOnlyWhenConfigured() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var strict = builder(server).requireBackChannelLogoutSessionId(true).build();
+			for (String sid : Arrays.asList(null, "", "session\nID", "séance", "session 42")) {
+				var redirect = strict.beginAuthentication();
+				var claims = claims(server, nonce(redirect));
+				if (sid != null) claims.put("sid", JsonText.string(sid));
+				respond(server, "/token", 200, "application/json", response(sign(claims, false), "Bearer"));
+				var result = strict.completeAuthenticationResult(callback(redirect), sealed(redirect), CALLBACK);
+				if ("session 42".equals(sid)) {
+					var authentication = assertInstanceOf(OidcAuthenticationResult.Succeeded.class, result).getAuthentication();
+					assertEquals(Optional.of(sid), authentication.getSessionReference().getSessionId());
+				} else {
+					assertEquals(sid == null ? OidcValidationException.Reason.MISSING_CLAIM : OidcValidationException.Reason.ID_TOKEN_MALFORMED,
+							assertInstanceOf(OidcAuthenticationResult.RejectedIdToken.class, result).getReason());
+				}
+			}
+			var optional = builder(server).build();
+			var redirect = optional.beginAuthentication();
+			respond(server, "/token", 200, "application/json", response(sign(claims(server, nonce(redirect)), false), "Bearer"));
+			var authentication = assertInstanceOf(OidcAuthenticationResult.Succeeded.class,
+					optional.completeAuthenticationResult(callback(redirect), sealed(redirect), CALLBACK)).getAuthentication();
+			assertTrue(authentication.getSessionReference().getSessionId().isEmpty());
+		}
+	}
+
+	@Test
+	void initialDeviceLoginRequiresUsableSessionSelectorWhenConfigured() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var client = deviceBuilder(server).requireBackChannelLogoutSessionId(true).build();
+			for (boolean withSessionId : List.of(false, true)) {
+				var grant = beginDevice(server, client);
+				var claims = claims(server, "unused");
+				claims.remove("nonce");
+				if (withSessionId) claims.put("sid", JsonText.string("device session"));
+				respond(server, "/token", 200, "application/json", response(sign(claims, false), "Bearer"));
+				var result = pollWhenDue(grant);
+				if (withSessionId) {
+					var authentication = assertInstanceOf(OidcDevicePollResult.Succeeded.class, result).getAuthentication();
+					assertEquals(Optional.of("device session"), authentication.getSessionReference().getSessionId());
+				} else {
+					assertEquals(OidcValidationException.Reason.MISSING_CLAIM,
+							assertInstanceOf(OidcDevicePollResult.RejectedIdToken.class, result).getReason());
+				}
+				assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(OidcDevicePollResult.Closed.class, grant.pollResult()).getReason());
+			}
+		}
+	}
+
+	@Test
+	void opensDeviceAuthenticationOnlyForAnEnabledRegistrationAndVerifiesBeforeRelease() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var deviceOnly = OidcClient.withIssuer(server.getBaseUri().toString()).clientId("client").enableDeviceAuthentication(true)
+					.httpClient(TestTls.httpClient()).build();
+			assertThrows(IllegalStateException.class, deviceOnly::beginAuthentication);
+			assertThrows(IllegalStateException.class, deviceOnly::beginAuthenticationResult);
+			assertThrows(IllegalStateException.class, builder(server).build()::beginDeviceAuthenticationResult);
+			assertThrows(IllegalStateException.class, builder(server).enableDeviceAuthentication(true).build()::beginDeviceAuthenticationResult);
+			assertEquals(0, server.getRequests().size());
+			var client = deviceBuilder(server).scopes(Set.of("email", "openid")).requiredAcrValues(Set.of("urn:mfa")).build();
+			var grant = beginDevice(server, client);
+			assertEquals("TEST-USER", grant.getUserCode());
+			assertEquals(server.uri("/verify"), grant.getVerificationUri());
+			assertTrue(grant.getVerificationUriComplete().isEmpty());
+			assertRedacted(grant.toString(), List.of("TEST-USER", "TEST-DEVICE"));
+			var form = QueryParameters.parse(server.getRequests("/device").get(0).getBodyAsString());
+			assertEquals(List.of("email openid"), form.getValues("scope"));
+			assertTrue(form.getValues("nonce").isEmpty());
+			var claims = claims(server, "unused");
+			claims.remove("nonce");
+			claims.put("acr", JsonText.string("urn:mfa"));
+			respond(server, "/token", 200, "application/json", response(sign(claims, false), "Bearer"));
+			var auth = assertInstanceOf(OidcDevicePollResult.Succeeded.class, pollWhenDue(grant)).getAuthentication();
+			assertEquals("subject", auth.getSubject());
+			assertEquals(ACCESS, auth.getTokens().getAccessToken().getValue());
+			var reference = auth.getSessionReference();
+			assertEquals(Set.of("urn:mfa"), reference.getRequiredAcrValues());
+			assertFalse(reference.matchesNonce("unused"));
+			var restored = assertInstanceOf(OidcSessionReferenceParseResult.Succeeded.class, OidcSessionReference.fromSerializedFormResult(reference.toSerializedForm())).getReference();
+			assertTrue(restored.matchesOriginalReference(reference));
+			assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(OidcDevicePollResult.Closed.class, grant.pollResult()).getReason());
+			assertEquals(1, server.getHitCount("/token"));
+		}
+	}
+
+	@TestFactory
+	@NonNull Stream<@NonNull DynamicTest> deviceIdentityRejectsInvalidProofOnce() {
+		record Example(@NonNull String name, OidcValidationException.@NonNull Reason reason) { }
+		return Stream.of(new Example("missing", OidcValidationException.Reason.ID_TOKEN_MISSING),
+				new Example("signature", OidcValidationException.Reason.ID_TOKEN_SIGNATURE_INVALID),
+				new Example("audience", OidcValidationException.Reason.AUDIENCE_MISMATCH),
+				new Example("issuer", OidcValidationException.Reason.ISSUER_MISMATCH),
+				new Example("token type", OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED),
+				new Example("hash", OidcValidationException.Reason.ACCESS_TOKEN_HASH_MISMATCH),
+				new Example("code hash", OidcValidationException.Reason.CODE_HASH_MISMATCH),
+				new Example("acr", OidcValidationException.Reason.INSUFFICIENT_ACR))
+				.map(example -> DynamicTest.dynamicTest(example.name(), () -> {
+			try (var server = TestHttpsServer.start()) {
+				var builder = deviceBuilder(server);
+				if (example.name().equals("acr")) builder = builder.requiredAcrValues(Set.of("urn:mfa"));
+				var grant = beginDevice(server, builder.build());
+				var claims = claims(server, "unused");
+				claims.remove("nonce");
+				if (example.name().equals("audience")) claims.put("aud", JsonText.string("another-client"));
+				if (example.name().equals("issuer")) claims.put("iss", JsonText.string("https://other.example"));
+				if (example.name().equals("hash")) claims.put("at_hash", JsonText.string("wrong"));
+				if (example.name().equals("code hash")) claims.put("c_hash", JsonText.string("unbound"));
+				String compact = example.name().equals("missing") ? null : sign(claims, example.name().equals("signature"));
+				respond(server, "/token", 200, "application/json", response(compact, example.name().equals("token type") ? "MAC" : "Bearer"));
+				assertEquals(example.reason(), assertInstanceOf(OidcDevicePollResult.RejectedIdToken.class, pollWhenDue(grant)).getReason());
+				assertInstanceOf(OidcDevicePollResult.Closed.class, grant.pollResult());
+				assertEquals(1, server.getHitCount("/token"));
+			}
+		}));
+	}
+
+	@Test
+	void cancellationDuringDeviceIdentityValidationSuppressesIdentityAndCredentials() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var active = new AtomicReference<OidcDeviceAuthentication>();
+			var client = deviceBuilder(server).observer(new OidcObserver() {
+				@Override public void didValidateJwt(@NonNull JwsAlgorithm algorithm, @NonNull Duration elapsed) { Objects.requireNonNull(active.get()).cancel(); }
+			}).build();
+			var grant = beginDevice(server, client);
+			active.set(grant);
+			respond(server, "/token", 200, "application/json", response(sign(claims(server, "signed-extra-nonce"), false), "Bearer"));
+			assertEquals(DeviceTokenPollResult.Reason.CANCELLED, assertInstanceOf(OidcDevicePollResult.Closed.class, pollWhenDue(grant)).getReason());
+			assertInstanceOf(OidcDevicePollResult.Closed.class, grant.pollResult());
+		}
+	}
+
+	@Test
+	void deviceIdentityReportsVerificationClockFailuresAndConsumesTheSuccessfulExchange() throws Exception {
+		record Case(@NonNull RuntimeException outage, boolean remoteKeys) {}
+		for (Case scenario : List.of(new Case(new IllegalStateException("private clock diagnostic"), false),
+				new Case(new IllegalArgumentException("private clock diagnostic"), false),
+				new Case(new IllegalArgumentException("private clock diagnostic"), true))) {
+			try (var server = TestHttpsServer.start()) {
+				var unavailable = new AtomicBoolean();
+				InstantSource time = () -> {
+					if (unavailable.get()) throw scenario.outage();
+					return NOW;
+				};
+				var builder = deviceBuilder(server);
+				if (scenario.remoteKeys()) builder = builder.jwksSource(null);
+				var client = builder.clock(time.withZone(ZoneOffset.UTC)).observer(new OidcObserver() {
+					@Override public void didRequestEndpoint(@NonNull OAuthEndpoint endpoint, @NonNull URI uri,
+							@NonNull Integer status, @NonNull Duration elapsed) {
+						if (endpoint == OAuthEndpoint.TOKEN) unavailable.set(true);
+					}
+				}).build();
+				var grant = beginDevice(server, client);
+				var claims = claims(server, "unused");
+				claims.remove("nonce");
+				respond(server, "/token", 200, "application/json", response(sign(claims, false), "Bearer"));
+				var failure = assertThrows(OAuthConfigurationException.class, () -> pollWhenDue(grant));
+				assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, failure.getReason());
+				assertNull(failure.getCause());
+				assertFalse(failure.toString().contains("private clock diagnostic"));
+				unavailable.set(false);
+				assertEquals(DeviceTokenPollResult.Reason.FINISHED,
+						assertInstanceOf(OidcDevicePollResult.Closed.class, grant.pollResult()).getReason());
+				assertEquals(1, server.getHitCount("/token"));
+				assertEquals(0, server.getHitCount("/jwks"));
+			}
+		}
+	}
+
+	@Test
+	void deviceIdentityPreservesTheTokenExchangeDeadlineThroughVerification() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var client = deviceBuilder(server).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(1))
+					.observer(new OidcObserver() {
+						@Override public void didValidateJwt(@NonNull JwsAlgorithm algorithm, @NonNull Duration elapsed) {
+							try { java.util.concurrent.TimeUnit.MILLISECONDS.sleep(1100); }
+							catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+						}
+					}).build();
+			var grant = beginDevice(server, client);
+			var claims = claims(server, "unused");
+			claims.remove("nonce");
+			respond(server, "/token", 200, "application/json", response(sign(claims, false), "Bearer"));
+			assertEquals(OAuthException.Reason.NETWORK_FAILURE, assertThrows(OAuthTransportException.class, () -> pollWhenDue(grant)).getReason());
+			assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(OidcDevicePollResult.Closed.class, grant.pollResult()).getReason());
+			assertEquals(1, server.getHitCount("/token"));
+		}
+	}
+
+	private static OidcClient.@NonNull Builder deviceBuilder(@NonNull TestHttpsServer server) {
+		var md = OidcProviderMetadata.withIssuer(server.getBaseUri().toString()).authorizationEndpoint(server.uri("/authorize"))
+				.tokenEndpoint(server.uri("/token")).deviceAuthorizationEndpoint(server.uri("/device")).jwksUri(server.uri("/jwks")).build();
+		return OidcClient.withProviderMetadata(md).clientId("client").enableDeviceAuthentication(true)
+				.clientAuthentication(ClientAuthentication.noneInstance()).clock(CLOCK).httpClient(TestTls.httpClient()).jwksSource(keys());
+	}
+
+	private static @NonNull OidcDeviceAuthentication beginDevice(@NonNull TestHttpsServer server, @NonNull OidcClient client) {
+		respond(server, "/device", 200, "application/json", "{\"user_code\":\"TEST-USER\",\"device_code\":\"TEST-DEVICE\",\"expires_in\":60,\"interval\":1,\"verification_uri\":" + JsonText.string(server.uri("/verify").toString()) + "}");
+		return assertInstanceOf(OidcDeviceAuthenticationStartResult.Started.class, client.beginDeviceAuthenticationResult()).getDeviceAuthentication();
+	}
+
+	private static @NonNull OidcDevicePollResult pollWhenDue(@NonNull OidcDeviceAuthentication grant) throws InterruptedException {
+		var result = grant.pollResult();
+		if (result instanceof OidcDevicePollResult.Retryable retry) {
+			assertEquals(DeviceTokenPollResult.RetryReason.INTERVAL_NOT_ELAPSED, retry.getReason());
+			java.util.concurrent.TimeUnit.NANOSECONDS.sleep(retry.getRetryAfter().toNanos());
+			return grant.pollResult();
+		}
+		return result;
 	}
 
 	private static void respond(@NonNull TestHttpsServer server, @NonNull String path, int status, @NonNull String mediaType, @NonNull String body) { server.script(path, TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.withStatus(status).header("Content-Type", mediaType).body(body.getBytes(StandardCharsets.UTF_8)).build())); }

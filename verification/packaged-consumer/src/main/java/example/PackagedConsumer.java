@@ -73,6 +73,9 @@ import com.revetsec.oauth.AccessTokenCompatibilityMode;
 import com.revetsec.oauth.AccessTokenObserver;
 import com.revetsec.oauth.AccessTokenValidationResult;
 import com.revetsec.oidc.OidcAuthenticationResult;
+import com.revetsec.oidc.OidcDeviceAuthentication;
+import com.revetsec.oidc.OidcDeviceAuthenticationStartResult;
+import com.revetsec.oidc.OidcDevicePollResult;
 import com.revetsec.oauth.AuthorizationCompletionResult;
 import com.revetsec.oauth.BearerTokenResult;
 import com.revetsec.jose.JwtValidationResult;
@@ -87,6 +90,10 @@ import com.revetsec.StoreAdmission;
 import com.revetsec.StoreCommitTiming;
 import com.revetsec.StoreTemporalCondition;
 import com.revetsec.StoreTimeObservation;
+import com.revetsec.oauth.DeviceAuthorization;
+import com.revetsec.oauth.DeviceAuthorizationResult;
+import com.revetsec.oauth.AuthorizationStartResult;
+import com.revetsec.oauth.DeviceTokenPollResult;
 import com.revetsec.oauth.AccessToken;
 import com.revetsec.oauth.BearerToken;
 import com.revetsec.oauth.BearerError;
@@ -136,6 +143,7 @@ import com.revetsec.oidc.OidcLogoutHint;
 import com.revetsec.oidc.OidcLogoutHintParseResult;
 import com.revetsec.oidc.OidcLogoutRequest;
 import com.revetsec.oidc.OidcLogoutResult;
+import com.revetsec.oidc.OidcBackChannelLogoutResult;
 import com.revetsec.oidc.OidcProviderMetadata;
 import com.revetsec.oidc.OidcSessionReference;
 import com.revetsec.oidc.OidcUserInfo;
@@ -189,6 +197,8 @@ import com.revetsec.saml.SamlCredential;
 import com.revetsec.saml.SamlIdentityProvider;
 import com.revetsec.saml.SamlIdentityProviderMetadata;
 import com.revetsec.saml.SamlIdentityProviderMetadataResult;
+import com.revetsec.saml.SamlIdentityProviderRollover;
+import com.revetsec.saml.SamlRolloverPolicy;
 import com.revetsec.saml.SamlLogoutRedirectResult;
 import com.revetsec.saml.SamlLogoutPostResult;
 import com.revetsec.saml.SamlLogoutRequest;
@@ -583,6 +593,7 @@ public final class PackagedConsumer {
 				PendingSamlAuthenticationStore.class, PendingSamlLogout.class, PendingSamlLogoutSource.class, SamlAttribute.class,
 				SamlAttributeValue.class, SamlAuthentication.class, SamlAuthenticationRequestOptions.class, SamlAuthenticationRequestResult.class,
 				SamlAuthenticationResult.class, SamlCompatibilityMode.class, SamlCredential.class, SamlIdentityProvider.class,
+				SamlIdentityProviderRollover.class, SamlIdentityProviderRollover.Update.class, SamlRolloverPolicy.class, SamlRolloverPolicy.Builder.class,
 				SamlIdentityProviderMetadata.class, SamlIdentityProviderMetadataResult.class, SamlLogoutRedirectResult.class, SamlLogoutPostResult.class, SamlLogoutRequest.class,
 				SamlLogoutRequestResult.class, SamlLogoutResponseRedirectResult.class, SamlLogoutResponsePostResult.class, SamlLogoutResult.class, SamlLogoutStatus.class,
 				SamlNameId.class, SamlPendingConsumeResult.class, SamlPendingSaveResult.class, SamlPostBindingMessage.class,
@@ -796,20 +807,32 @@ public final class PackagedConsumer {
 			AccessTokenAcquisitionResult.class, AccessTokenAcquisitionResult.Succeeded.class,
 			AccessTokenAcquisitionResult.Rejected.class, AccessTokenValidationResult.RejectedEndpoint.class,
 			AuthorizationCompletionResult.RejectedAuthorizationError.class,
-			AuthorizationCompletionResult.RejectedEndpoint.class, AuthorizationResponseParseResult.class,
+			AuthorizationCompletionResult.RejectedEndpoint.class, AuthorizationStartResult.class, AuthorizationStartResult.Prepared.class,
+			AuthorizationStartResult.RejectedEndpoint.class, AuthorizationStartResult.Rejected.class, AuthorizationStartResult.Unavailable.class,
+			AuthorizationResponseParseResult.class,
 			AuthorizationResponseParseResult.Succeeded.class, AuthorizationResponseParseResult.Rejected.class,
 			AuthorizationServerMetadataParseResult.class, OAuthEndpointError.class,
 			com.revetsec.oauth.OAuthRevocationResult.class, com.revetsec.oauth.OAuthRevocationResult.Succeeded.class,
 			com.revetsec.oauth.OAuthRevocationResult.Rejected.class, OAuthTokenRequestResult.class,
 			OAuthTokenRequestResult.Succeeded.class, OAuthTokenRequestResult.Rejected.class,
-			PendingAuthorizationSaveResult.class
+			DeviceAuthorization.class, DeviceAuthorizationResult.class, DeviceAuthorizationResult.Started.class,
+			DeviceAuthorizationResult.Expired.class, DeviceAuthorizationResult.Rejected.class, DeviceTokenPollResult.class, DeviceTokenPollResult.Retryable.class,
+			DeviceTokenPollResult.Succeeded.class, DeviceTokenPollResult.Rejected.class, DeviceTokenPollResult.Closed.class,
+			DeviceTokenPollResult.Reason.class, DeviceTokenPollResult.RetryReason.class, PendingAuthorizationSaveResult.class
 		});
 		exerciseExportedTypes("com.revetsec.oidc", new Class<?>[] {
 			OidcAuthenticationResult.RejectedAuthorizationError.class, OidcAuthenticationResult.RejectedEndpoint.class,
+			OidcDeviceAuthentication.class, OidcDeviceAuthenticationStartResult.class, OidcDeviceAuthenticationStartResult.Started.class,
+			OidcDeviceAuthenticationStartResult.Expired.class, OidcDeviceAuthenticationStartResult.Rejected.class,
+			OidcDevicePollResult.class, OidcDevicePollResult.Closed.class, OidcDevicePollResult.Retryable.class,
+			OidcDevicePollResult.Rejected.class, OidcDevicePollResult.RejectedIdToken.class, OidcDevicePollResult.Succeeded.class,
 			OidcLogoutException.class, OidcLogoutException.Reason.class, OidcLogoutHint.class,
 			OidcLogoutHintParseResult.class, OidcLogoutHintParseResult.Parsed.class,
 			OidcLogoutHintParseResult.Rejected.class, OidcLogoutRequest.class, OidcLogoutResult.class,
 			OidcLogoutResult.Returned.class, OidcLogoutResult.Rejected.class, OidcLogoutResult.Reason.class,
+            OidcBackChannelLogoutResult.class, OidcBackChannelLogoutResult.Verified.class,
+            OidcBackChannelLogoutResult.Rejected.class, OidcBackChannelLogoutResult.Unavailable.class,
+            OidcBackChannelLogoutResult.Reason.class,
 			PendingOidcLogout.class, PendingOidcLogoutSource.class,
 			OidcProviderMetadataParseResult.class, OidcRefreshResult.class, OidcRefreshResult.Succeeded.class,
 			OidcRefreshResult.Rejected.class, OidcRefreshResult.RejectedEndpoint.class,
@@ -1360,22 +1383,29 @@ public final class PackagedConsumer {
 	private static void exerciseOAuth(@NonNull List<@NonNull String> calledApi) {
 		exerciseResourceServerProtocols();
 		AuthorizationServerMetadata.Builder metadataBuilder = AuthorizationServerMetadata.withIssuer(ISSUER);
-		AuthorizationServerMetadata metadata = metadataBuilder
+		URI parEndpoint = URI.create(ISSUER + "/par");
+		AuthorizationServerMetadata metadata = metadataBuilder.pushedAuthorizationRequestEndpoint(parEndpoint)
+				.requirePushedAuthorizationRequests(false)
 				.authorizationEndpoint(URI.create(ISSUER + "/authorize"))
 				.tokenEndpoint(URI.create(ISSUER + "/token")).build();
 		ClientAuthentication authentication = ClientAuthentication.fromClientSecretBasic("consumer-secret",
 				ClientSecretBasicEncoding.FORM_URLENCODED);
 		OAuthClient.Builder clientBuilder = OAuthClient.withAuthorizationServerMetadata(metadata);
-		OAuthClient client = clientBuilder.clientId("packaged-consumer").clientAuthentication(authentication)
+		require(metadata.getPushedAuthorizationRequestEndpoint().equals(Optional.of(parEndpoint))
+				&& !metadata.isPushedAuthorizationRequestsRequired(), "OAuth metadata exposes optional PAR");
+		OAuthClient client = clientBuilder.requirePushedAuthorizationRequests(false).clientId("packaged-consumer").clientAuthentication(authentication)
 				.redirectUri(URI.create("https://consumer.example/callback"))
 				.issuerParameterPolicy(IssuerParameterPolicy.METADATA_DRIVEN).observer(OAuthObserver.disabledInstance())
 				.build();
 		AuthorizationRequestOptions.Builder requestBuilder = AuthorizationRequestOptions.builder();
 		AuthorizationRequestOptions options = requestBuilder.scopes(Set.of("read"))
 				.responseMode(AuthorizationRequestOptions.ResponseMode.QUERY).build();
-		AuthorizationRedirect redirect = client.beginAuthorization(options);
+		AuthorizationStartResult started = client.beginAuthorizationResult(options);
+		require(started instanceof AuthorizationStartResult.Prepared, "OAuth start prepared");
+		AuthorizationRedirect redirect = ((AuthorizationStartResult.Prepared) started).getRedirect();
 		PendingAuthorization pending = redirect.getPendingAuthorization();
 		require(redirect.getAuthorizationUri().getRawQuery().contains("code_challenge_method=S256")
+				&& redirect.getRemainingPushedRequestUriLifetime().isEmpty()
 				&& pending.getIssuer().equals(ISSUER) && pending.getRequestedScopes().equals(Set.of("read"))
 				&& !redirect.toString().contains("code_challenge"), "OAuth begin uses PKCE and redacts pending state");
 		AuthorizationResponse response = parsedCallback(AuthorizationResponse.fromQueryStringResult("code=example&state=opaque"));
@@ -1466,12 +1496,17 @@ public final class PackagedConsumer {
 	/** Exercises OIDC configuration, pending requests and reference storage without contacting a provider. */
 	private static void exerciseOidc(@NonNull List<@NonNull String> calledApi) throws Exception {
 		OidcProviderMetadata.Builder metadataBuilder = OidcProviderMetadata.withIssuer(ISSUER);
-		OidcProviderMetadata metadata = metadataBuilder.authorizationEndpoint(URI.create(ISSUER + "/authorize"))
+		URI parEndpoint = URI.create(ISSUER + "/par");
+		OidcProviderMetadata metadata = metadataBuilder.promptValuesSupported(Set.of("create", "login"))
+				.pushedAuthorizationRequestEndpoint(parEndpoint)
+				.requirePushedAuthorizationRequests(false).authorizationEndpoint(URI.create(ISSUER + "/authorize"))
 				.tokenEndpoint(URI.create(ISSUER + "/token")).jwksUri(URI.create(ISSUER + "/keys"))
 				.userInfoEndpoint(URI.create(ISSUER + "/userinfo")).userInfoSigningAlgValuesSupported(Set.of("RS256")).build();
 		OidcObserver observer = OidcObserver.disabledInstance();
 		OidcClient.Builder clientBuilder = OidcClient.withProviderMetadata(metadata);
-		OidcClient client = clientBuilder.clientId(AUDIENCE).redirectUri(URI.create("https://consumer.example/callback"))
+		require(metadata.getPushedAuthorizationRequestEndpoint().equals(Optional.of(parEndpoint))
+				&& !metadata.isPushedAuthorizationRequestsRequired(), "OIDC metadata exposes optional PAR");
+		OidcClient client = clientBuilder.requireBackChannelLogoutSessionId(true).requirePushedAuthorizationRequests(false).clientId(AUDIENCE).redirectUri(URI.create("https://consumer.example/callback"))
 				.clock(Clock.fixed(NOW, ZoneOffset.UTC)).issuerPolicy(OidcIssuerPolicy.exactInstance()).issuerPolicy(null)
 				.compatibility(Set.of()).observer(observer).userInfoSignedResponseAlgorithm(JwsAlgorithm.RS256).build();
 		require(metadata.getAdvertisedIssuer().equals(ISSUER), "explicit OIDC advertised issuer");
@@ -1490,9 +1525,13 @@ public final class PackagedConsumer {
 		require(selectedClient.toString().contains("<redacted>") && entra.toString().contains("<redacted>"), "Entra configuration builds locally and redacts predicate");
 		observer.didEnableMicrosoftEntraMultiTenant(); observer.didUseMicrosoftEntraMultiTenant();
 		OidcAuthenticationOptions.Builder optionsBuilder = OidcAuthenticationOptions.builder();
-		OidcAuthenticationOptions options = optionsBuilder.scopes(Set.of("email")).maxAge(Duration.ZERO)
+		require(metadata.getPromptValuesSupported().orElseThrow().contains("create"), "signup prompt advertised");
+		OidcAuthenticationOptions options = optionsBuilder.prompt("create").scopes(Set.of("email")).maxAge(Duration.ZERO)
 				.responseMode(AuthorizationRequestOptions.ResponseMode.FORM_POST).build();
-		AuthorizationRedirect redirect = client.beginAuthentication(options);
+		AuthorizationStartResult started = client.beginAuthenticationResult(options);
+		require(started instanceof AuthorizationStartResult.Prepared, "OIDC signup prepared");
+		AuthorizationRedirect redirect = ((AuthorizationStartResult.Prepared) started).getRedirect();
+		require(redirect.getAuthorizationUri().getRawQuery().contains("prompt=create"), "signup prompt reaches provider");
 		require(redirect.getPendingAuthorization().getRequestedScopes().equals(Set.of("openid", "email"))
 				&& redirect.getAuthorizationUri().getRawQuery().contains("response_mode=form_post")
 				&& redirect.getAuthorizationUri().getRawQuery().contains("max_age=0"), "OIDC begin binds options and adds openid");
@@ -1507,6 +1546,10 @@ public final class PackagedConsumer {
 				instanceof com.revetsec.oidc.OidcSessionReferenceParseResult.Rejected, "version-1 references are not silently upgraded");
 		String storage = JsonObject.builder().put("v", 2L).put("client_id", AUDIENCE).put("claims", original)
 				.put("nonce_digest", nonceDigest).put("required_acr_values", JsonArray.emptyInstance()).build().toJson();
+		String deviceStorage = JsonObject.builder().put("v", 3L).put("client_id", AUDIENCE).put("claims", original)
+				.put("required_acr_values", JsonArray.emptyInstance()).build().toJson();
+		require(parsedOidcReference(OidcSessionReference.fromSerializedFormResult(deviceStorage)).toSerializedForm().equals(deviceStorage),
+				"nonce-free device session reference storage round trip");
 		OidcSessionReference reference = parsedOidcReference(OidcSessionReference.fromSerializedFormResult(storage));
 		byte[] keyBytes = new byte[32]; new SecureRandom().nextBytes(keyBytes);
 		StateSealer sealer = StateSealer.withActiveKey(SealingKey.fromBase64("oidc-consumer", Base64.getEncoder().encodeToString(keyBytes)))

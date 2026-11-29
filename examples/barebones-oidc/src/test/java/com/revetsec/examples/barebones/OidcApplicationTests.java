@@ -16,6 +16,8 @@
 package com.revetsec.examples.barebones;
 
 import com.revetsec.oauth.AuthorizationRequestOptions;
+import com.revetsec.oauth.ClientAuthentication;
+import com.revetsec.oidc.OidcClient;
 import com.soklet.*;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -35,6 +37,127 @@ import static org.junit.jupiter.api.Assertions.*;
 final class OidcApplicationTests {
     static final @NonNull Instant NOW = Instant.parse("2026-10-01T12:00:00Z");
 
+    @Test void outboundAndCallbackOriginsDefaultIndependentlyToTheIssuer() {
+        URI issuer = URI.create("https://accounts.example:443/tenants/demo");
+        assertEquals(URI.create("https://accounts.example"), BarebonesOidc.formPostOrigin(issuer, Map.of()));
+        Map<String, String> config = Map.of("OIDC_FORM_POST_ORIGIN", SyntheticOidcProvider.LOGIN_ORIGIN.toString());
+        assertEquals(SyntheticOidcProvider.LOGIN_ORIGIN, BarebonesOidc.formPostOrigin(issuer, config));
+        assertEquals(Set.of(URI.create("https://accounts.example")), BarebonesOidc.authorizationOrigins(issuer, config));
+        config = Map.of("OIDC_AUTHORIZATION_ORIGINS", "https://authorize.example https://broker.example");
+        assertEquals(Set.of(SyntheticOidcProvider.AUTHORIZATION_ORIGIN, URI.create("https://broker.example")),
+                BarebonesOidc.authorizationOrigins(issuer, config));
+        assertEquals(URI.create("https://accounts.example"), BarebonesOidc.formPostOrigin(issuer, config));
+    }
+
+    @Test void providerUiConfigurationRequiresAnExactHttpsOrigin() {
+        URI issuer = URI.create("https://accounts.example/tenants/demo");
+        var client = OidcClient.withIssuer(issuer.toString()).clientId("synthetic-client")
+                .clientAuthentication(ClientAuthentication.noneInstance())
+                .redirectUri(SyntheticOidcProvider.APP_ORIGIN.resolve("/callback")).build();
+        Clock clock = Clock.systemUTC();
+        var store = new PendingStore(clock, 8, 262_144);
+        for (String value : List.of("http://login.example", "https://login.example/", "https://login.example:443",
+                "https://name@login.example", "https://login.example/path", "https://login.example?origin",
+                "https://login.example#fragment", "null")) {
+            URI configured = BarebonesOidc.formPostOrigin(issuer, Map.of("OIDC_FORM_POST_ORIGIN", value));
+            assertThrows(IllegalArgumentException.class, () -> new OidcApplication(client,
+                    SyntheticOidcProvider.APP_ORIGIN, Set.of(SyntheticOidcProvider.AUTHORIZATION_ORIGIN), configured,
+                    clock, 8, store, AuthorizationRequestOptions.ResponseMode.FORM_POST));
+            assertThrows(IllegalArgumentException.class, () -> new OidcApplication(client,
+                    SyntheticOidcProvider.APP_ORIGIN, Set.of(configured), SyntheticOidcProvider.LOGIN_ORIGIN,
+                    clock, 8, store, AuthorizationRequestOptions.ResponseMode.FORM_POST));
+        }
+    }
+
+    @Test void unconfiguredAuthorizationOriginDoesNotStartOrStrandALogin() throws Exception {
+        MutableClock clock = new MutableClock();
+        try (SyntheticOidcProvider provider = new SyntheticOidcProvider(clock)) {
+            provider.mode(SyntheticOidcProvider.Mode.MOVED_AUTHORIZATION_ENDPOINT);
+            with(provider, clock, browser -> {
+                var home = browser.start();
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    var result = browser.post("/login", "csrf=" + csrf(home), SyntheticOidcProvider.APP_ORIGIN.toString());
+                    assertEquals(503, status(result));
+                    assertTrue(result.getMarshaledResponse().getHeaders().getOrDefault("Location", List.of()).isEmpty());
+                    assertEquals(Set.of(OidcApplication.SESSION_COOKIE), browser.cookies.keySet());
+                }
+            });
+        }
+    }
+
+    @Test void pendingStoreFailureClearsTheCookieAndPreservesTheAnonymousSession() throws Exception {
+        MutableClock clock = new MutableClock();
+        try (SyntheticOidcProvider provider = new SyntheticOidcProvider(clock)) {
+            PendingStore store = new PendingStore(clock, 8, 262_144) {
+                @Override public @NonNull Optional<@NonNull String> consume(@NonNull String binding, @NonNull String state,
+                        @NonNull Duration remaining) {
+                    throw new IllegalStateException("Store unavailable");
+                }
+            };
+            var mode = AuthorizationRequestOptions.ResponseMode.QUERY;
+            var app = provider.application(8, store, mode);
+            SokletSimulator.run(app.configuration(18080), simulator -> {
+                Browser browser = new Browser(simulator);
+                Flow flow = begin(provider, browser);
+                String anonymous = browser.cookies.get(OidcApplication.SESSION_COOKIE);
+                HttpRequestResult completed = browser.callback(flow.query, mode, null);
+                assertEquals(503, status(completed));
+                assertFalse(browser.cookies.containsKey(flow.cookieName));
+                assertEquals(anonymous, browser.cookies.get(OidcApplication.SESSION_COOKIE));
+                assertTrue(body(browser.get("/")).contains("Signed out"));
+                assertEquals(0, provider.tokenPosts.get());
+                assertEquals(302, status(browser.post("/login", "csrf=" + csrf(browser.get("/")),
+                        SyntheticOidcProvider.APP_ORIGIN.toString())));
+            });
+        }
+    }
+
+    @Test void secondTabCannotBeginAnotherLoginWhileTheFirstCallbackIsCompleting() throws Exception {
+        MutableClock clock = new MutableClock();
+        try (SyntheticOidcProvider provider = new SyntheticOidcProvider(clock)) {
+            CountDownLatch consuming = new CountDownLatch(1);
+            CountDownLatch resume = new CountDownLatch(1);
+            PendingStore store = new PendingStore(clock, 8, 262_144) {
+                @Override public @NonNull Optional<@NonNull String> consume(@NonNull String binding,
+                        @NonNull String state, @NonNull Duration remaining) {
+                    consuming.countDown();
+                    try {
+                        assertTrue(resume.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(interrupted);
+                    }
+                    return super.consume(binding, state, remaining);
+                }
+            };
+            var mode = AuthorizationRequestOptions.ResponseMode.QUERY;
+            SokletSimulator.run(provider.application(8, store, mode).configuration(18080), simulator -> {
+                Browser first = new Browser(simulator);
+                Flow flow = begin(provider, first);
+                Browser second = new Browser(simulator);
+                second.cookies.putAll(first.cookies);
+                String csrfValue = csrf(second.get("/"));
+                ExecutorService worker = Executors.newSingleThreadExecutor();
+                try {
+                    Future<HttpRequestResult> callback = worker.submit(() -> first.callback(flow.query, mode, null));
+                    assertTrue(consuming.await(5, TimeUnit.SECONDS));
+                    HttpRequestResult secondLogin = second.post("/login", "csrf=" + csrfValue,
+                            SyntheticOidcProvider.APP_ORIGIN.toString());
+                    assertEquals(409, status(secondLogin));
+                    assertTrue(secondLogin.getMarshaledResponse().getCookies().isEmpty());
+                    resume.countDown();
+                    assertEquals(302, status(callback.get(5, TimeUnit.SECONDS)));
+                    assertEquals(1, provider.tokenPosts.get());
+                } catch (Exception failure) {
+                    throw new AssertionError(failure);
+                } finally {
+                    resume.countDown();
+                    worker.shutdownNow();
+                }
+            });
+        }
+    }
+
     @TestFactory
     @NonNull Stream<@NonNull DynamicTest> realSignedOidcCompletesBothDeliveryModesAndRotatesSession() {
         return Stream.of(AuthorizationRequestOptions.ResponseMode.QUERY, AuthorizationRequestOptions.ResponseMode.FORM_POST)
@@ -48,12 +171,18 @@ final class OidcApplicationTests {
                             assertEquals(405, status(browser.send(HttpMethod.HEAD, "/callback?" + flow.query, null, Map.of())));
                             assertEquals(0, provider.tokenPosts.get());
                             String oldSession = browser.cookies.get(OidcApplication.SESSION_COOKIE);
-                            HttpRequestResult completed = browser.callback(flow.query, mode, null);
+                            Map<String, List<String>> origin = mode == AuthorizationRequestOptions.ResponseMode.FORM_POST
+                                    ? Map.of("Origin", List.of(SyntheticOidcProvider.LOGIN_ORIGIN.toString())) : Map.of();
+                            String csp = browser.get("/").getMarshaledResponse().getHeaders().get("Content-Security-Policy")
+                                    .iterator().next();
+                            assertTrue(csp.contains("form-action 'self' " + SyntheticOidcProvider.AUTHORIZATION_ORIGIN + ";"));
+                            assertFalse(csp.contains(SyntheticOidcProvider.LOGIN_ORIGIN.toString()));
+                            HttpRequestResult completed = browser.callback(flow.query, mode, origin);
                             assertEquals(302, status(completed));
                             assertEquals(List.of("no-referrer"), completed.getMarshaledResponse().getHeaders().get("Referrer-Policy"));
                             assertEquals("https://localhost:8443/", location(completed).toString());
                             assertNotEquals(oldSession, browser.cookies.get(OidcApplication.SESSION_COOKIE));
-                            assertFalse(browser.cookies.containsKey(OidcApplication.PENDING_COOKIE));
+                            assertFalse(browser.cookies.containsKey(flow.cookieName));
                             assertEquals(1, provider.tokenPosts.get()); assertEquals(1, provider.keyGets.get());
                             String html = body(browser.get("/"));
                             assertTrue(html.contains("Signed in as user-"));
@@ -89,7 +218,7 @@ final class OidcApplicationTests {
                             HttpRequestResult rejected = browser.callback(flow.query, AuthorizationRequestOptions.ResponseMode.QUERY, null);
                             assertEquals(400, status(rejected)); assertEquals("Sign in failed", body(rejected));
                             assertEquals(original, browser.cookies.get(OidcApplication.SESSION_COOKIE));
-                            assertFalse(browser.cookies.containsKey(OidcApplication.PENDING_COOKIE));
+                            assertFalse(browser.cookies.containsKey(flow.cookieName));
                             assertTrue(body(browser.get("/")).contains("Signed out"));
                             assertEquals(1, provider.tokenPosts.get());
                             assertEquals(400, status(browser.callback(flow.query, AuthorizationRequestOptions.ResponseMode.QUERY, null)));
@@ -115,8 +244,8 @@ final class OidcApplicationTests {
                                 case "state" -> query = "state=wrong&code=TEST-ONLY-code-1";
                                 case "duplicate" -> query += "&state=duplicate";
                                 case "malformed" -> { query += "&x=%GG"; mode = AuthorizationRequestOptions.ResponseMode.FORM_POST; }
-                                case "missing-binding" -> browser.cookies.remove(OidcApplication.PENDING_COOKIE);
-                                case "wrong-binding" -> browser.cookies.put(OidcApplication.PENDING_COOKIE, "A".repeat(43));
+                                case "missing-binding" -> browser.cookies.remove(flow.cookieName);
+                                case "wrong-binding" -> browser.cookies.put(flow.cookieName, "A".repeat(43));
                                 case "wrong-session" -> browser.cookies.put(OidcApplication.SESSION_COOKIE, "B".repeat(43));
                                 case "wrong-origin" -> extra.put("Origin", List.of("https://attacker.example"));
                                 case "wrong-host" -> extra.put("Host", List.of("attacker.example"));
@@ -157,6 +286,7 @@ final class OidcApplicationTests {
                 assertEquals(302, status(valid));
                 assertEquals(409, status(browser.post("/login", "csrf=" + csrf, "https://localhost:8443")));
                 assertEquals(302, status(browser.post("/logout", "csrf=" + csrf, "https://localhost:8443")));
+                assertTrue(browser.cookies.isEmpty());
                 assertEquals(0, provider.tokenPosts.get());
             });
         }
@@ -176,6 +306,50 @@ final class OidcApplicationTests {
                 assertEquals(400, status(browser.callback(second.query, AuthorizationRequestOptions.ResponseMode.QUERY, null)));
                 assertEquals(0, provider.tokenPosts.get());
                 assertTrue(body(browser.get("/")).contains("Signed out"));
+            });
+        }
+    }
+
+    @Test void delayedReturnFromExpiredLoginPreservesTheCurrentLoginAndItsCookie() throws Exception {
+        MutableClock clock = new MutableClock();
+        try (SyntheticOidcProvider provider = new SyntheticOidcProvider(clock)) {
+            with(provider, clock, browser -> {
+                Flow first = begin(provider, browser);
+                String session = browser.cookies.get(OidcApplication.SESSION_COOKIE);
+                clock.advance(Duration.ofMinutes(5));
+                Flow second = begin(provider, browser);
+                String binding = browser.cookies.get(second.cookieName);
+                var mode = AuthorizationRequestOptions.ResponseMode.QUERY;
+                HttpRequestResult stale = browser.callback(first.query, mode, null);
+                assertEquals(400, status(stale));
+                assertTrue(stale.getMarshaledResponse().getCookies().isEmpty());
+                assertEquals(session, browser.cookies.get(OidcApplication.SESSION_COOKIE));
+                assertEquals(binding, browser.cookies.get(second.cookieName));
+                assertEquals(0, provider.tokenPosts.get());
+                assertEquals(302, status(browser.callback(second.query, mode, null)));
+                assertEquals(1, provider.tokenPosts.get());
+            });
+        }
+    }
+
+    @Test void lateCancellationResponsePreservesTheNextLogin() throws Exception {
+        MutableClock clock = new MutableClock();
+        try (SyntheticOidcProvider provider = new SyntheticOidcProvider(clock)) {
+            with(provider, clock, browser -> {
+                var mode = AuthorizationRequestOptions.ResponseMode.QUERY;
+                Flow first = begin(provider, browser);
+                Browser firstTab = new Browser(browser.simulator);
+                firstTab.cookies.putAll(browser.cookies);
+                String cancellation = first.query.replaceFirst("&code=[^&]+", "&error=access_denied");
+                HttpRequestResult delayed = firstTab.callback(cancellation, mode, null);
+                assertEquals(400, status(delayed));
+                assertEquals(0, provider.tokenPosts.get());
+
+                Flow second = begin(provider, browser);
+                browser.receiveCookies(delayed);
+                assertFalse(browser.cookies.containsKey(first.cookieName));
+                assertEquals(302, status(browser.callback(second.query, mode, null)));
+                assertEquals(1, provider.tokenPosts.get());
             });
         }
     }
@@ -229,7 +403,7 @@ final class OidcApplicationTests {
                 assertEquals(503, status(response)); assertEquals("Please try again later", body(response));
                 assertEquals(List.of("no-referrer"), response.getMarshaledResponse().getHeaders().get("Referrer-Policy"));
                 assertEquals(1, provider.tokenPosts.get()); assertEquals(1, provider.keyGets.get()); // warmUp only
-                assertFalse(browser.cookies.containsKey(OidcApplication.PENDING_COOKIE));
+                assertFalse(browser.cookies.containsKey(flow.cookieName));
             });
         }
     }
@@ -267,19 +441,17 @@ final class OidcApplicationTests {
             SokletSimulator.run(app.configuration(18080), simulator -> {
                 Browser first = new Browser(simulator); Flow flow = begin(provider, first);
                 Browser second = new Browser(simulator); Flow other = begin(provider, second);
-                String firstBinding = first.cookies.get(OidcApplication.PENDING_COOKIE);
-                String secondBinding = second.cookies.put(OidcApplication.PENDING_COOKIE, firstBinding);
+                String firstBinding = first.cookies.get(flow.cookieName);
+                second.cookies.put(flow.cookieName, firstBinding);
                 assertEquals(400, status(second.callback(flow.query, AuthorizationRequestOptions.ResponseMode.QUERY, null)));
                 assertEquals(0, provider.tokenPosts.get());
                 String duplicateCookie = OidcApplication.SESSION_COOKIE + "=" + first.cookies.get(OidcApplication.SESSION_COOKIE)
                         + "; " + OidcApplication.SESSION_COOKIE + "=" + first.cookies.get(OidcApplication.SESSION_COOKIE)
-                        + "; " + OidcApplication.PENDING_COOKIE + "=" + firstBinding;
+                        + "; " + flow.cookieName + "=" + firstBinding;
                 assertEquals(400, status(first.callback(flow.query, AuthorizationRequestOptions.ResponseMode.QUERY,
                         Map.of("Cookie", List.of(duplicateCookie)))));
                 assertEquals(0, provider.tokenPosts.get());
-                first.cookies.put(OidcApplication.PENDING_COOKIE, firstBinding);
                 assertEquals(302, status(first.callback(flow.query, AuthorizationRequestOptions.ResponseMode.QUERY, null)));
-                second.cookies.put(OidcApplication.PENDING_COOKIE, secondBinding);
                 assertEquals(302, status(second.callback(other.query, AuthorizationRequestOptions.ResponseMode.QUERY, null)));
                 assertEquals(2, provider.tokenPosts.get());
             });
@@ -322,7 +494,9 @@ final class OidcApplicationTests {
         HttpRequestResult redirect = browser.post("/login", "csrf=" + csrf(home), "https://localhost:8443");
         assertEquals(302, status(redirect));
         assertEquals(List.of("no-referrer"), redirect.getMarshaledResponse().getHeaders().get("Referrer-Policy"));
-        return new Flow(provider.authorize(location(redirect)));
+        var cookies = redirect.getMarshaledResponse().getCookies();
+        assertEquals(1, cookies.size());
+        return new Flow(provider.authorize(location(redirect)), cookies.iterator().next().getName());
     }
     private static int status(@NonNull HttpRequestResult response) { return response.getMarshaledResponse().getStatusCode(); }
     private static @NonNull String body(@NonNull HttpRequestResult response) {
@@ -336,10 +510,7 @@ final class OidcApplicationTests {
     private static @NonNull URI location(@NonNull HttpRequestResult result) {
         return URI.create(result.getMarshaledResponse().getHeaders().get("Location").iterator().next());
     }
-    private static final class Flow {
-        final @NonNull String query;
-        Flow(@NonNull String query) { this.query = query; }
-    }
+    private record Flow(@NonNull String query, @NonNull String cookieName) {}
     static final class MutableClock extends Clock {
         private @NonNull Instant now = NOW;
         synchronized void advance(@NonNull Duration duration) { this.now = this.now.plus(duration); }
@@ -380,11 +551,14 @@ final class OidcApplicationTests {
             Request.RawBuilder builder = Request.withRawUrl(method, path).headers(headers);
             if (body != null) builder.body(body.getBytes(StandardCharsets.UTF_8));
             HttpRequestResult response = this.simulator.performHttpRequest(builder.build());
+            receiveCookies(response);
+            return response;
+        }
+        void receiveCookies(@NonNull HttpRequestResult response) {
             for (ResponseCookie cookie : response.getMarshaledResponse().getCookies()) {
                 if (cookie.getMaxAge().map(Duration::isZero).orElse(false)) this.cookies.remove(cookie.getName());
                 else this.cookies.put(cookie.getName(), cookie.getValue().orElseThrow());
             }
-            return response;
         }
     }
 }

@@ -52,7 +52,7 @@ final class UserInfoAttemptGate {
 			requireActive(deadline);
 			long now = this.nanoTime.getAsLong();
 			if (this.failure != null && now - this.failedAtNanos < this.backoffNanos)
-				throw OidcTransactionAccess.get().copyEndpointFailure(this.failure);
+				throw OidcTransactionAccess.get().copyEndpointFailure(this.failure, now - this.failedAtNanos);
 			if (this.probe != null && now - this.probe.startedNanos > this.probe.overdueAfterNanos) {
 				this.probe = null; this.generation++;
 			}
@@ -61,6 +61,12 @@ final class UserInfoAttemptGate {
 			Attempt attempt = new Attempt(this.generation, now, budget, deadline);
 			if (this.failure != null) this.probe = attempt;
 			return attempt;
+		} finally { this.lock.unlock(); }
+	}
+	void abandon(@NonNull Attempt attempt) {
+		this.lock.lock();
+		try {
+			if (this.probe == attempt) this.probe = null;
 		} finally { this.lock.unlock(); }
 	}
 	void healthy(@NonNull Attempt attempt) {
@@ -89,7 +95,7 @@ final class UserInfoAttemptGate {
 				boolean record = !serverFailure || ++this.consecutiveServerFailures >= 3;
 				if (record) {
 					this.consecutiveServerFailures = 0;
-					this.failure = OidcTransactionAccess.get().copyEndpointFailure(failure);
+					this.failure = OidcTransactionAccess.get().copyEndpointFailure(failure, 0L);
 					this.failedAtNanos = this.nanoTime.getAsLong(); this.generation++;
 					this.failures = Math.min(5, this.failures + 1);
 					this.backoffNanos = Math.min(this.cooldown.toNanos() << (this.failures - 1),
@@ -115,7 +121,7 @@ final class UserInfoAttemptGate {
 			this.deadline = deadline;
 		}
 	}
-	private static void requireActive(@NonNull Deadline deadline) {
+	static void requireActive(@NonNull Deadline deadline) {
 		if (Thread.currentThread().isInterrupted())
 			throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.INTERRUPTED);
 		if (deadline.isExpired())

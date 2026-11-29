@@ -20,7 +20,17 @@ defaults:
 
 jobs:
   attest:
-    name: Build and attest release payloads
+    name: Build and attest ${{ matrix.artifact }}
+    strategy:
+      matrix:
+        include:
+          - artifact: revetsec
+            project: .
+          - artifact: revetsec-store-conformance
+            project: store-conformance
+    env:
+      PROJECT_DIR: ${{ matrix.project }}
+      EXPECTED_ARTIFACT: ${{ matrix.artifact }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -40,13 +50,13 @@ jobs:
         env:
           RELEASE_REF: ${{ github.ref_name }}
         run: |
-          python3 - "$RELEASE_REF" "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$RELEASE_REF" "$GITHUB_OUTPUT" "$PROJECT_DIR" "$EXPECTED_ARTIFACT" <<'PY'
           import pathlib
           import sys
           import xml.etree.ElementTree as ET
 
-          ref, output_path = sys.argv[1:]
-          root = ET.parse("pom.xml").getroot()
+          ref, output_path, project, expected_artifact = sys.argv[1:]
+          root = ET.parse(pathlib.Path(project) / "pom.xml").getroot()
           namespace = {"m": "http://maven.apache.org/POM/4.0.0"}
           group_id = root.findtext("m:groupId", namespaces=namespace)
           artifact_id = root.findtext("m:artifactId", namespaces=namespace)
@@ -54,7 +64,7 @@ jobs:
           scm_tag = root.findtext("m:scm/m:tag", namespaces=namespace)
           if group_id != "com.revetsec":
               raise SystemExit(f"unexpected release groupId: {group_id!r}")
-          if not artifact_id or not version or version.endswith("-SNAPSHOT"):
+          if artifact_id != expected_artifact or not version or version.endswith("-SNAPSHOT"):
               raise SystemExit("release tags require a complete non-SNAPSHOT project version")
           if ref != f"v{version}" or scm_tag != ref:
               raise SystemExit(
@@ -103,9 +113,20 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - name: Build the unsigned release payloads
+      - name: Install the matching core for the store kit
+        if: matrix.project == 'store-conformance'
+        run: mvn -B -ntp -Dmaven.javadoc.skip=true -Dmaven.test.skip=true clean install
+
+      - name: Build the unsigned core release payloads
+        if: matrix.project == '.'
         run: >-
-          mvn -B -ntp -Prelease -Dgpg.skip=true -Dcentral.skipUpload=true
+          mvn -B -ntp -Prelease,api-diff -Dgpg.skip=true -Dcentral.skipUpload=true
+          -Dmaven.javadoc.failOnWarnings=true clean verify
+
+      - name: Build the unsigned store kit release payloads
+        if: matrix.project == 'store-conformance'
+        run: >-
+          mvn -B -ntp -f store-conformance/pom.xml -Prelease -Dgpg.skip=true -Dcentral.skipUpload=true
           -Dmaven.javadoc.failOnWarnings=true clean verify
 
       - name: Collect payloads and checksums
@@ -121,11 +142,11 @@ jobs:
             "release-evidence/${ARTIFACT_ID}-${VERSION}-javadoc.jar"
             "release-evidence/${ARTIFACT_ID}-${VERSION}-cyclonedx.json"
           )
-          cp pom.xml "${payloads[0]}"
-          cp "target/${ARTIFACT_ID}-${VERSION}.jar" "${payloads[1]}"
-          cp "target/${ARTIFACT_ID}-${VERSION}-sources.jar" "${payloads[2]}"
-          cp "target/${ARTIFACT_ID}-${VERSION}-javadoc.jar" "${payloads[3]}"
-          cp "target/${ARTIFACT_ID}-${VERSION}-cyclonedx.json" "${payloads[4]}"
+          cp "${PROJECT_DIR}/pom.xml" "${payloads[0]}"
+          cp "${PROJECT_DIR}/target/${ARTIFACT_ID}-${VERSION}.jar" "${payloads[1]}"
+          cp "${PROJECT_DIR}/target/${ARTIFACT_ID}-${VERSION}-sources.jar" "${payloads[2]}"
+          cp "${PROJECT_DIR}/target/${ARTIFACT_ID}-${VERSION}-javadoc.jar" "${payloads[3]}"
+          cp "${PROJECT_DIR}/target/${ARTIFACT_ID}-${VERSION}-cyclonedx.json" "${payloads[4]}"
           sha256sum "${payloads[@]}" > release-evidence/SHA256SUMS
 
       - name: Attest the release payload provenance
@@ -143,12 +164,17 @@ jobs:
 
       - name: Record the exact attestation identities
         env:
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
           PROVENANCE_ID: ${{ steps.provenance.outputs.attestation-id }}
           PROVENANCE_URL: ${{ steps.provenance.outputs.attestation-url }}
+          SBOM_BUNDLE: ${{ steps.sbom.outputs.bundle-path }}
           SBOM_ID: ${{ steps.sbom.outputs.attestation-id }}
           SBOM_URL: ${{ steps.sbom.outputs.attestation-url }}
         run: |
+          cp "$PROVENANCE_BUNDLE" release-evidence/provenance.sigstore.json
+          cp "$SBOM_BUNDLE" release-evidence/sbom.sigstore.json
           python3 - <<'PY'
+          import hashlib
           import json
           import os
           from pathlib import Path
@@ -157,7 +183,7 @@ jobs:
           run_id = int(os.environ["GITHUB_RUN_ID"])
           run_attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
           document = {
-              "schema": "revetsec.release-attestations.v1",
+              "schema": "revetsec.release-attestations.v2",
               "repository": repository,
               "run": {
                   "id": run_id,
@@ -171,10 +197,12 @@ jobs:
               "attestations": {
                   "provenance": {
                       "id": int(os.environ["PROVENANCE_ID"]),
+                      "bundleSha256": hashlib.sha256(Path("release-evidence/provenance.sigstore.json").read_bytes()).hexdigest(),
                       "url": os.environ["PROVENANCE_URL"],
                   },
                   "sbom": {
                       "id": int(os.environ["SBOM_ID"]),
+                      "bundleSha256": hashlib.sha256(Path("release-evidence/sbom.sigstore.json").read_bytes()).hexdigest(),
                       "url": os.environ["SBOM_URL"],
                   },
               },
@@ -185,7 +213,7 @@ jobs:
           )
           PY
 
-      - name: Upload the unsigned evidence set
+      - name: Upload the release evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-evidence-${{ steps.release.outputs.artifact_id }}-${{ steps.release.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}

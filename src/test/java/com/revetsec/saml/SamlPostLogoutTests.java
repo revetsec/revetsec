@@ -16,6 +16,7 @@
 package com.revetsec.saml;
 
 import com.revetsec.StateSealer;
+import com.revetsec.internal.pem.Pem;
 import com.revetsec.internal.xml.SamlXmlWriter;
 import com.revetsec.internal.xml.SecureXmlParser;
 import com.revetsec.testing.TestSealers;
@@ -276,6 +277,33 @@ final class SamlPostLogoutTests {
         assertInstanceOf(SamlLogoutResult.Succeeded.class,
                 sp.completeLogoutResult(post("SAMLResponse", signed, pending.getRelayStateHandle()), source, idp));
         assertEquals(1, writes.get());
+    }
+
+    @Test void expiryAfterAtomicLogoutConsumptionRequiresReconciliation() throws Exception {
+        var clock = new MutableClock(CLOCK.instant());
+        var metadata = SamlIdentityProviderMetadataTests.postLogoutDescriptor(IDP, IDP_LOGOUT);
+        var key = new KeyPair(metadata.getSigningCertificates().get(0).getPublicKey(),
+                Pem.parsePrivateKey(SamlMetadataFreshnessTests.resource("idp-signing-rsa-2048-key.pem")));
+        var manager = SamlIdentityProviderRollover.fromConnection("tenant-one", IDP, Duration.ofSeconds(1), clock);
+        assertEquals(SamlIdentityProviderRollover.Update.INSTALLED, manager.replaceApprovedMetadata(metadata, clock.instant()));
+        var current = manager.getCurrent().orElseThrow();
+        var cache = InMemorySamlReplayCache.fromLimit(CLOCK, 8);
+        SamlServiceProvider sp = provider(key, (cacheKey, expiresAt, remaining) -> {
+            var marked = cache.markIfAbsent(cacheKey, expiresAt, remaining);
+            clock.set(CLOCK.instant().plusSeconds(1));
+            return marked;
+        });
+        PendingSamlLogout pending = begin(sp, current).getPendingLogout();
+        var store = new TrackingPendingStore();
+        var sealer = sealer();
+        assertEquals(SamlPendingSaveResult.SAVED, pending.saveToResult(store, sealer,
+                "post-logout", "browser-secret", Duration.ofSeconds(5)));
+        var source = PendingSamlLogoutSource.fromStore(store, "browser-secret", sealer, "post-logout");
+        String xml = response("_retired-after-consume", pending.getRequestId(), SamlLogoutStatus.SUCCESS);
+        assertInstanceOf(SamlLogoutResult.Indeterminate.class, completeLogout(sp, current, pending, source, xml, key, true));
+        assertEquals(1, store.consumes.get());
+        assertInstanceOf(SamlLogoutResult.Unavailable.class, completeLogout(sp, current, pending, source, xml, key, true));
+        assertEquals(1, store.consumes.get());
     }
 
     @Test void responseSignatureFailuresDoNotConsumeAtomicPendingState() throws Exception {

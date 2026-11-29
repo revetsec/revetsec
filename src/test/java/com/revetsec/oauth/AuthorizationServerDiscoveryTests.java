@@ -20,9 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 import org.jspecify.annotations.NonNull;
 
+import com.revetsec.OutboundUriPolicy;
 import com.revetsec.StateSealer;
 import com.revetsec.internal.encoding.FormUrlEncoding;
 import com.revetsec.internal.encoding.QueryParameters;
+import com.revetsec.internal.http.Deadline;
+import com.revetsec.internal.http.HttpExchange;
+import com.revetsec.internal.oauth.DiscoveryBackoff;
 import com.revetsec.testing.RewindableClock;
 import com.revetsec.testing.TestHttpsServer;
 import com.revetsec.testing.TestSealers;
@@ -35,8 +39,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +53,61 @@ final class AuthorizationServerDiscoveryTests {
 	private static final String OIDC_INSERTED = "/.well-known/openid-configuration/tenant";
 	private static final String OIDC_APPENDED = "/tenant/.well-known/openid-configuration";
 	private static final URI CALLBACK = URI.create("https://app.example/callback");
+
+	@Test
+	void tokenOnlyServersSupportClientCredentialsThroughManualAndDiscoveredMetadata() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			String issuer = server.uri("/tenant").toString();
+			var metadata = AuthorizationServerMetadata.withIssuer(issuer).tokenEndpoint(server.uri("/token")).build();
+			assertTrue(metadata.getBrowserAuthorizationEndpoint().isEmpty());
+			assertTrue(metadata.getDeviceAuthorizationEndpoint().isEmpty());
+			String document = "{\"issuer\":\"" + issuer + "\",\"token_endpoint\":\"" + server.uri("/token")
+					+ "\",\"grant_types_supported\":[\"client_credentials\"]}";
+			server.script(RFC_PATH, TestHttpsServer.Script.fromResponse(json(200, document)));
+			server.script("/token", TestHttpsServer.Script.fromResponse(json(200,
+					"{\"access_token\":\"issued\",\"token_type\":\"Bearer\"}")));
+			var options = TokenRequestOptions.builder().build();
+			for (var builder : List.of(OAuthClient.withAuthorizationServerMetadata(metadata), OAuthClient.withIssuer(issuer))) {
+				var client = builder.clientId("service").clientAuthentication(ClientAuthentication.fromClientSecretBasic("fixture"))
+						.httpClient(TestTls.httpClient()).redirectUri(CALLBACK).build();
+				assertInstanceOf(OAuthTokenRequestResult.Succeeded.class, client.requestClientCredentialsResult(options));
+				assertThrows(IllegalStateException.class, client::beginAuthorization);
+				assertThrows(IllegalStateException.class, () -> client.beginDeviceAuthorizationResult(options));
+			}
+			assertEquals(1, server.getHitCount(RFC_PATH));
+			assertEquals(2, server.getHitCount("/token"));
+		}
+	}
+
+	@Test
+	void retryAfterExtendsSharedDiscoveryBackoffBeyondTheLocalCooldown() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			String issuer = server.uri("/tenant").toString();
+			server.script(RFC_PATH, TestHttpsServer.Script.fromSequence(List.of(
+					TestHttpsServer.Response.withStatus(503).header("Content-Type", "application/json").header("Retry-After", "60")
+							.body("{}").build(),
+					json(200, metadata(server, issuer, server.uri("/token"))))));
+			var client = OAuthClient.withIssuer(issuer).clientId("client").clientAuthentication(ClientAuthentication.noneInstance())
+					.httpClient(TestTls.httpClient()).discoveryCooldown(Duration.ofSeconds(1)).build();
+			var failure = assertThrows(OAuthErrorResponseException.class, client::warmUp);
+			assertEquals(Duration.ofSeconds(60), failure.getRetryAfter().orElseThrow());
+			Thread.sleep(1_100);
+			var cached = assertThrows(OAuthErrorResponseException.class, client::warmUp);
+			assertEquals(503, cached.getStatus());
+			Duration remaining = cached.getRetryAfter().orElseThrow();
+			assertTrue(remaining.compareTo(Duration.ofSeconds(59)) <= 0 && !remaining.isNegative());
+			assertEquals(1, server.getHitCount(RFC_PATH));
+		}
+	}
+
+	@Test
+	void discoveryCapsLongRetryHintsAndKeepsLocalBackoffForShorterHints() {
+		Duration cooldown = Duration.ofSeconds(30);
+		var excessive = OAuthErrorResponseException.fromMetadataResponse(429, Optional.of(Duration.ofSeconds(Long.MAX_VALUE)));
+		assertEquals(Duration.ofMinutes(10).toNanos(), DiscoveryBackoff.delayNanos(cooldown, 1, excessive));
+		var shorter = OAuthErrorResponseException.fromMetadataResponse(503, Optional.of(Duration.ofSeconds(3)));
+		assertEquals(Duration.ofSeconds(60).toNanos(), DiscoveryBackoff.delayNanos(cooldown, 2, shorter));
+	}
 
 	@Test
 	void trailingIssuerSlashIsRemovedOnlyForInsertedWellKnownPaths() {
@@ -72,6 +135,30 @@ final class AuthorizationServerDiscoveryTests {
 			assertEquals(1, server.getHitCount(RFC_PATH));
 			assertEquals(1, server.getHitCount(OIDC_INSERTED));
 			assertEquals(1, server.getHitCount(OIDC_APPENDED));
+		}
+	}
+
+	@Test
+	void monotonicDeadlineExpiresMetadataWithAFrozenWallClock() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			URI issuer = server.uri("/tenant");
+			var policy = OutboundUriPolicy.defaultInstance();
+			var clock = RewindableClock.fromInstant(Instant.parse("2026-09-28T12:00:00Z"));
+			var nanos = new AtomicLong(Long.MAX_VALUE - Duration.ofSeconds(30).toNanos());
+			var cache = new AuthorizationServerCache(issuer, HttpExchange.fromHttpClient(TestTls.httpClient(), policy, false),
+					policy, false, Duration.ofSeconds(10), clock, OAuthObserver.disabledInstance(), Duration.ofSeconds(30),
+					Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(30), nanos::get);
+			server.script(RFC_PATH, TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.withStatus(200)
+					.header("Content-Type", "application/json").header("Cache-Control", "max-age=3600")
+					.body(metadata(server, issuer.toString(), server.uri("/token"))).build()));
+			var first = cache.get(Deadline.fromNow(Duration.ofSeconds(10)));
+
+			nanos.addAndGet(Duration.ofSeconds(60).toNanos() - 1);
+			assertSame(first, cache.get(Deadline.fromNow(Duration.ofSeconds(10))));
+			assertEquals(1, server.getHitCount(RFC_PATH));
+			nanos.incrementAndGet();
+			assertNotSame(first, cache.get(Deadline.fromNow(Duration.ofSeconds(10))));
+			assertEquals(2, server.getHitCount(RFC_PATH));
 		}
 	}
 
@@ -174,6 +261,15 @@ final class AuthorizationServerDiscoveryTests {
 
 	@Test
 	void changedTokenEndpointAfterBeginFailsBeforeCodePost() throws Exception {
+		verifyBrowserEndpointDrift(false);
+	}
+
+	@Test
+	void browserEndpointRemovedAfterBeginFailsBeforeCodePost() throws Exception {
+		verifyBrowserEndpointDrift(true);
+	}
+
+	private static void verifyBrowserEndpointDrift(boolean removeBrowser) throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			String issuer = server.uri("/tenant").toString();
 			RewindableClock clock = RewindableClock.fromInstant(Instant.parse("2026-09-28T12:00:00Z"));
@@ -190,8 +286,10 @@ final class AuthorizationServerDiscoveryTests {
 			String sealed = redirect.getPendingAuthorization().toSealedForm(sealer, "provider");
 			String state = QueryParameters.parse(redirect.getAuthorizationUri().getRawQuery()).getValues("state").get(0);
 			clock.advance(Duration.ofSeconds(31));
-			server.script(RFC_PATH, TestHttpsServer.Script.fromResponse(json(200,
-					metadata(server, issuer, server.uri("/token-b")))));
+			String refreshed = removeBrowser
+					? metadata(server, issuer, server.uri("/token-a")).replace("authorization_endpoint", "device_authorization_endpoint")
+					: metadata(server, issuer, server.uri("/token-b"));
+			server.script(RFC_PATH, TestHttpsServer.Script.fromResponse(json(200, refreshed)));
 			assertEquals(OAuthException.Reason.METADATA_ENDPOINT_DRIFT,
 					assertThrows(OAuthValidationException.class, () -> client.completeAuthorizationResult(
 							assertInstanceOf(AuthorizationResponseParseResult.Succeeded.class, AuthorizationResponse.fromQueryStringResult("state=" + state + "&code=secret-code")).getResponse(),

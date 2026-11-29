@@ -53,7 +53,10 @@ public interface SamlObserver {
     default void willHandleOperation(@NonNull Operation operation) {}
 
     /**
-     * Called when an operation returns a sealed result or throws an ordinary runtime exception.
+     * Called after processing completes or throws an ordinary runtime exception. The outcome
+     * describes processing at dispatch. After this hook, the operation rechecks managed
+     * snapshots, prepared request lifetimes and the expiry of an accepted assertion. Use the returned
+     * result for admission and state reconciliation.
      *
      * @param operation fixed operation kind
      * @param outcome fixed result classification

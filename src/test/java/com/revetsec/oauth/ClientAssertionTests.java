@@ -250,7 +250,12 @@ final class ClientAssertionTests {
 				OAuthException failure = assertThrows(OAuthException.class, () -> client.requestClientCredentialsResult(TokenRequestOptions.builder().build()));
 				assertSame(failure,events.failure.get()); assertEquals(1,reads.get()); assertEquals(0,server.getRequests().size());
 				boolean afterWill = mode.startsWith("will"); assertEquals(afterWill ? 1 : 0,events.will.get()); assertEquals(afterWill ? 1 : 0,events.failed.get()); assertEquals(afterWill ? 0 : 1,events.preparedFailed.get());
-				assertEquals(mode.endsWith("budget") ? OAuthException.Reason.NETWORK_FAILURE : OAuthException.Reason.CLIENT_ASSERTION_SIGNING_FAILED,failure.getReason());
+				OAuthException.Reason expected = switch (mode) {
+					case "provider-budget", "will-budget" -> OAuthException.Reason.NETWORK_FAILURE;
+					case "invalid-clock" -> OAuthException.Reason.CLOCK_UNAVAILABLE;
+					default -> OAuthException.Reason.CLIENT_ASSERTION_SIGNING_FAILED;
+				};
+				assertEquals(expected, failure.getReason());
 			}
 		}));
 	}
@@ -398,7 +403,7 @@ final class ClientAssertionTests {
 	}
 	@SuppressWarnings("NullAway") // Deliberately violates required-null contracts to verify public boundary rejection.
 	@Test void configurationReasonsAreCauseFreeAndOnlyIssuerMismatchIsSharedWithValidation() {
-		Set<OAuthException.Reason> selected = Set.of(OAuthException.Reason.CLIENT_ASSERTION_KEY_UNAVAILABLE,OAuthException.Reason.CLIENT_ASSERTION_SIGNING_FAILED,
+		Set<OAuthException.Reason> selected = Set.of(OAuthException.Reason.CLOCK_UNAVAILABLE, OAuthException.Reason.CLIENT_ASSERTION_KEY_UNAVAILABLE,OAuthException.Reason.CLIENT_ASSERTION_SIGNING_FAILED,
 				OAuthException.Reason.CLIENT_ASSERTION_KEY_PAIR_MISMATCH,OAuthException.Reason.CLIENT_ASSERTION_ENDPOINT_MISMATCH,OAuthException.Reason.ISSUER_POLICY_UNAVAILABLE,
 				OAuthException.Reason.ISSUER_MISMATCH);
 		for (OAuthException.Reason reason : OAuthException.Reason.values()) {

@@ -132,18 +132,21 @@ final class OAuthRc1TokenSourceMutationTests {
                     return NOW;
                 }
             };
-            ClientCredentialsTokenSource source=ClientCredentialsTokenSource.withClient(client(server,clock)).build();
+            var ticker = new java.util.concurrent.atomic.AtomicLong();
+            ClientCredentialsTokenSource source=ClientCredentialsTokenSource.withClient(client(server,clock)).build(ticker::get);
             server.script("/token",TestHttpsServer.Script.fromResponse(token("TEST-ONLY-first")));
             OAuthException first=onCaller(()->assertThrows(OAuthException.class,source::getAccessTokenResult));
             assertEquals(OAuthException.Reason.NETWORK_FAILURE,first.getReason());assertNull(first.getCause());
             java.lang.reflect.Field flight=ClientCredentialsTokenSource.class.getDeclaredField("flight");
             flight.setAccessible(true);assertNull(flight.get(source),"An unexpected leader failure must release its installed flight.");
-            java.lang.reflect.Field count=ClientCredentialsTokenSource.class.getDeclaredField("failureCount");
-            count.setAccessible(true);assertEquals(1,count.getInt(source),"The first infrastructure failure starts the bounded backoff sequence.");
+            ticker.set(Duration.ofSeconds(30).toNanos() - 1);
             assertFalse(first.toString().contains("TEST-ONLY-private-clock"));
             OAuthException cached=onCaller(()->assertThrows(OAuthException.class,source::getAccessTokenResult));
             assertNotSame(first,cached);assertEquals(first.getReason(),cached.getReason());
             assertEquals(1,server.getHitCount("/token"));
+            ticker.incrementAndGet();
+            assertInstanceOf(AccessTokenAcquisitionResult.Succeeded.class, source.getAccessTokenResult());
+            assertEquals(2,server.getHitCount("/token"));
         }
     }
 

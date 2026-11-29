@@ -44,11 +44,11 @@ def key_listing(primary=PRIMARY, primary_validity="-", primary_expires="18934560
 
 
 class SigningKeyTests(unittest.TestCase):
-	def fetcher(self, url, maximum_bytes, timeout_seconds):
-		self.assertEqual(url, VERIFIER.CANONICAL_KEY_URL)
-		self.assertEqual(maximum_bytes, VERIFIER.MAX_KEY_BYTES)
-		self.assertEqual(timeout_seconds, 9)
-		return b"-----BEGIN PGP PUBLIC KEY BLOCK-----\ntest\n"
+	def setUp(self):
+		temporary = tempfile.TemporaryDirectory()
+		self.addCleanup(temporary.cleanup)
+		self.public_key = Path(temporary.name) / "public-key.asc"
+		self.public_key.write_bytes(b"-----BEGIN PGP PUBLIC KEY BLOCK-----\ntest\n")
 
 	def runner(self, arguments, timeout_seconds):
 		self.assertEqual(timeout_seconds, 9)
@@ -59,18 +59,17 @@ class SigningKeyTests(unittest.TestCase):
 
 	def verify(self, **changes):
 		arguments = {
-			"url": VERIFIER.CANONICAL_KEY_URL,
+			"public_key": self.public_key,
 			"expected_fingerprint": PRIMARY,
 			"gpg": "/test/gpg",
 			"timeout_seconds": 9,
-			"fetcher": self.fetcher,
 			"command_runner": self.runner,
 			"now": NOW,
 		}
 		arguments.update(changes)
 		return VERIFIER.verify_signing_key(**arguments)
 
-	def test_canonical_published_key_passes(self):
+	def test_local_public_key_passes(self):
 		result = self.verify()
 		self.assertEqual(result["schema"], VERIFIER.SCHEMA)
 		self.assertEqual(result["primaryKey"]["fingerprint"], PRIMARY)
@@ -78,15 +77,19 @@ class SigningKeyTests(unittest.TestCase):
 		self.assertEqual(result["publicKey"]["sizeBytes"], 42)
 		self.assertEqual(result["result"], "PASS")
 
-	def test_noncanonical_key_url_is_rejected_before_fetch(self):
-		with self.assertRaises(VERIFIER.SigningKeyPolicyError) as raised:
-			self.verify(url="https://www.revetsec.com/security/release-key.asc")
-		self.assertIn("must be", str(raised.exception))
+	def test_missing_empty_and_oversized_files_fail(self):
+		self.public_key.unlink()
+		with self.assertRaisesRegex(VERIFIER.SigningKeyPolicyError, "regular file"):
+			self.verify()
+		for key, diagnostic in ((b"", "empty"), (b"x" * (VERIFIER.MAX_KEY_BYTES + 1), "size limit")):
+			self.public_key.write_bytes(key)
+			with self.assertRaisesRegex(VERIFIER.SigningKeyPolicyError, diagnostic):
+				self.verify()
 
 	def test_wrong_primary_fingerprint_is_rejected(self):
 		with self.assertRaises(VERIFIER.SigningKeyPolicyError) as raised:
 			self.verify(expected_fingerprint="C" * 40)
-		self.assertIn("published primary fingerprint", str(raised.exception))
+		self.assertIn("primary fingerprint", str(raised.exception))
 
 	def test_expired_primary_key_is_rejected(self):
 		def expired_runner(arguments, timeout_seconds):
@@ -101,7 +104,7 @@ class SigningKeyTests(unittest.TestCase):
 		def encryption_runner(arguments, timeout_seconds):
 			if arguments[1:] == ["--version"]:
 				return "gpg (GnuPG) 2.5.21\n"
-			return key_listing().replace(":::::s::::::23:", ":::::e::::::23:")
+			return key_listing().replace(":::::c::::", ":::::cS::::").replace(":::::s::::::23:", ":::::e::::::23:")
 		with self.assertRaises(VERIFIER.SigningKeyPolicyError) as raised:
 			self.verify(command_runner=encryption_runner)
 		self.assertIn("no usable signing key", str(raised.exception))

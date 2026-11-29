@@ -51,18 +51,31 @@ public final class OidcProviderMetadata {
 	private final URI jwksUri;
 	private final @Nullable URI userInfoEndpoint;
 	private final @Nullable URI endSessionEndpoint;
+	private final boolean backChannelLogoutSupported;
+	private final boolean backChannelLogoutSessionSupported;
 	private final Set<String> subjectTypes;
 	private final Set<String> algorithms;
 	private final Set<String> responseTypes;
 	private final @Nullable Set<String> userInfoAlgorithms;
+	private final @Nullable Set<String> promptValuesSupported;
 	private OidcProviderMetadata(@NonNull Builder builder) {
-		this.oauth = builder.oauth.build(); this.advertisedIssuer = this.oauth.getIssuer(); this.jwksUri = requireNonNull(builder.jwksUri);
+		this.backChannelLogoutSupported = builder.backChannelLogoutSupported;
+		this.backChannelLogoutSessionSupported = builder.backChannelLogoutSessionSupported;
+		this.promptValuesSupported = builder.promptValuesSupported;
+		this.oauth = builder.oauth.build();
+		if (this.oauth.getBrowserAuthorizationEndpoint().isEmpty())
+			throw new IllegalStateException("An OIDC provider requires a browser authorization endpoint.");
+		this.advertisedIssuer = this.oauth.getIssuer(); this.jwksUri = requireNonNull(builder.jwksUri);
 		this.userInfoEndpoint = builder.userInfoEndpoint; this.endSessionEndpoint = builder.endSessionEndpoint; this.subjectTypes = builder.subjectTypes;
 		this.algorithms = builder.algorithms; this.responseTypes = builder.responseTypes;
 		this.userInfoAlgorithms = builder.userInfoAlgorithms == null ? null : Set.copyOf(builder.userInfoAlgorithms);
 	}
 	private OidcProviderMetadata(@NonNull AuthorizationServerMetadata oauth, @NonNull URI jwksUri, @Nullable URI userInfo, @Nullable URI endSession,
-			@NonNull Set<@NonNull String> subjects, @NonNull Set<@NonNull String> algorithms, @NonNull Set<@NonNull String> responses, @Nullable Set<@NonNull String> userInfoAlgorithms, @NonNull String advertisedIssuer) {
+			@NonNull Set<@NonNull String> subjects, @NonNull Set<@NonNull String> algorithms, @NonNull Set<@NonNull String> responses, @Nullable Set<@NonNull String> userInfoAlgorithms, @NonNull String advertisedIssuer,
+			boolean backChannelLogoutSupported, boolean backChannelLogoutSessionSupported, @Nullable Set<@NonNull String> promptValuesSupported) {
+		this.promptValuesSupported = promptValuesSupported;
+		this.backChannelLogoutSupported = backChannelLogoutSupported;
+		this.backChannelLogoutSessionSupported = backChannelLogoutSessionSupported;
 		this.advertisedIssuer = advertisedIssuer; this.oauth = oauth; this.jwksUri = jwksUri; this.userInfoEndpoint = userInfo; this.endSessionEndpoint = endSession;
 		this.userInfoAlgorithms = userInfoAlgorithms == null ? null : Set.copyOf(userInfoAlgorithms);
 		this.subjectTypes = Set.copyOf(subjects); this.algorithms = Set.copyOf(algorithms); this.responseTypes = Set.copyOf(responses);
@@ -138,6 +151,7 @@ public final class OidcProviderMetadata {
 					if (!member.getKey().equals("issuer")) projection = projection.put(member.getKey(), member.getValue());
 				oauth = oauthMetadata(expectedIssuer, projection.put("issuer", expectedIssuer).build().toJson());
 			} else oauth = requireNonNull(exact);
+			if (oauth.getBrowserAuthorizationEndpoint().isEmpty()) throw new IllegalArgumentException();
 			URI jwks = URI.create(requiredString(members, "jwks_uri"));
 			URI userInfo = members.containsKey("userinfo_endpoint") ? URI.create(requiredString(members, "userinfo_endpoint")) : null;
 			URI endSession = members.containsKey("end_session_endpoint") ? URI.create(requiredString(members, "end_session_endpoint")) : null;
@@ -148,23 +162,47 @@ public final class OidcProviderMetadata {
 				throw new IllegalArgumentException();
 			Set<String> userInfoAlgorithms = members.containsKey("userinfo_signing_alg_values_supported")
 					? requiredSet(members, "userinfo_signing_alg_values_supported") : null;
-			return new OidcProviderMetadata(oauth, jwks, userInfo, endSession, subjects, algorithms, responses, userInfoAlgorithms, advertisedIssuer);
+			return new OidcProviderMetadata(oauth, jwks, userInfo, endSession, subjects, algorithms, responses, userInfoAlgorithms, advertisedIssuer,
+					optionalFlag(members, "backchannel_logout_supported"),
+					optionalFlag(members, "backchannel_logout_session_supported"),
+					members.containsKey("prompt_values_supported") ? promptValues(stringSet(members.get("prompt_values_supported"))) : null);
 		} catch (EncodingException | JsonParseException | IllegalArgumentException invalid) {
 			throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.DOCUMENT_MALFORMED);
 		} finally { if (bytes != null) Arrays.fill(bytes, (byte) 0); }
+	}
+	private static boolean optionalFlag(@NonNull Map<@NonNull String, @NonNull JsonValue> members,
+			@NonNull String name) {
+		JsonValue value = members.get(name);
+		if (value == null) return false;
+		if (value instanceof JsonBoolean flag) return flag.getValue();
+		throw new IllegalArgumentException();
 	}
 	private static @NonNull String requiredString(@NonNull Map<@NonNull String, @NonNull JsonValue> members, @NonNull String name) {
 		if (!(members.get(name) instanceof JsonString text) || text.getValue().isEmpty()) throw new IllegalArgumentException();
 		return text.getValue();
 	}
 	private static @NonNull Set<@NonNull String> requiredSet(@NonNull Map<@NonNull String, @NonNull JsonValue> members, @NonNull String name) {
-		if (!(members.get(name) instanceof JsonArray array) || array.getElements().isEmpty()) throw new IllegalArgumentException();
+		Set<String> values = stringSet(members.get(name));
+		if (values.isEmpty()) throw new IllegalArgumentException();
+		return values;
+	}
+
+	private static @NonNull Set<@NonNull String> stringSet(@Nullable JsonValue value) {
+		if (!(value instanceof JsonArray array)) throw new IllegalArgumentException();
 		Set<String> values = new LinkedHashSet<>();
 		for (JsonValue item : array.getElements()) {
 			if (!(item instanceof JsonString text) || text.getValue().isEmpty() || !values.add(text.getValue()))
 				throw new IllegalArgumentException();
 		}
 		return Set.copyOf(values);
+	}
+	private static @NonNull Set<@NonNull String> promptValues(@NonNull Set<@NonNull String> values) {
+		Set<String> copy = Set.copyOf(values);
+		for (String value : copy) {
+			if (value.isEmpty() || value.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f))
+				throw new IllegalArgumentException("Each advertised prompt must be one visible ASCII value.");
+		}
+		return copy;
 	}
 	/**
 	 * Starts explicit provider configuration for an exact issuer.
@@ -203,6 +241,36 @@ public final class OidcProviderMetadata {
 	 * @since 1.0.0
 	 */
 	public @NonNull Optional<@NonNull Set<@NonNull String>> getIntrospectionEndpointAuthMethodsSupported() { return this.oauth.getIntrospectionEndpointAuthMethodsSupported(); }
+	/** Returns the provider's RFC 8628 device authorization endpoint.
+	 * @return endpoint when advertised
+	 * @since 1.1.0
+	 */
+	public @NonNull Optional<@NonNull URI> getDeviceAuthorizationEndpoint() { return this.oauth.getDeviceAuthorizationEndpoint(); }
+
+	/**
+	 * Returns the RFC 9126 endpoint that accepts pushed authorization requests.
+	 * @return the advertised endpoint, if present
+	 * @since 1.1.0
+	 */
+	public @NonNull Optional<@NonNull URI> getPushedAuthorizationRequestEndpoint() { return this.oauth.getPushedAuthorizationRequestEndpoint(); }
+
+	/**
+	 * Returns whether this server requires pushed authorization requests.
+	 * @return true when the server requires PAR for browser authorization
+	 * @since 1.1.0
+	 */
+	public @NonNull Boolean isPushedAuthorizationRequestsRequired() { return this.oauth.isPushedAuthorizationRequestsRequired(); }
+
+	/**
+	 * Returns the provider's advertised prompt values, including extension names. Provider-hosted
+	 * signup requires an explicit {@code create} value.
+	 * @return the immutable set when advertised, or empty when the provider omitted the field
+	 * @since 1.1.0
+	 */
+	public @NonNull Optional<@NonNull Set<@NonNull String>> getPromptValuesSupported() {
+		return Optional.ofNullable(this.promptValuesSupported);
+	}
+
 	@NonNull AuthorizationServerMetadata oauthMetadata() { return this.oauth; }
 	/**
 	 * Returns the exact issuer.
@@ -252,6 +320,18 @@ public final class OidcProviderMetadata {
 	 * @since 1.0.0
 	 */
 	public @NonNull Optional<@NonNull URI> getEndSessionEndpoint() { return Optional.ofNullable(this.endSessionEndpoint); }
+	/** Returns the provider's advertised back-channel logout support. An absent flag means false.
+	 * @return whether back-channel logout is advertised
+	 * @since 1.1.0
+	 */
+	public @NonNull Boolean isBackChannelLogoutSupported() { return this.backChannelLogoutSupported; }
+
+	/** Returns whether the provider advertises session-specific back-channel logout.
+	 * An absent flag means false.
+	 * @return whether session identifiers are advertised for back-channel logout
+	 * @since 1.1.0
+	 */
+	public @NonNull Boolean isBackChannelLogoutSessionSupported() { return this.backChannelLogoutSessionSupported; }
 
 	/**
 	 * Returns the subject types.
@@ -301,10 +381,13 @@ public final class OidcProviderMetadata {
 		private @Nullable URI jwksUri;
 		private @Nullable URI userInfoEndpoint;
 		private @Nullable URI endSessionEndpoint;
+		private boolean backChannelLogoutSupported;
+		private boolean backChannelLogoutSessionSupported;
 		private Set<String> subjectTypes = Set.of("public");
 		private Set<String> algorithms = Set.of("RS256");
 		private Set<String> responseTypes = Set.of("code");
 		private @Nullable Set<String> userInfoAlgorithms;
+		private @Nullable Set<String> promptValuesSupported;
 		/**
 		 * Replaces the complete token_endpoint_auth_signing_alg_values_supported role policy.
 		 * @param value names, or null to restore absence
@@ -342,6 +425,39 @@ public final class OidcProviderMetadata {
 		public @NonNull Builder introspectionEndpointAuthMethodsSupported(@Nullable Set<@NonNull String> value) { this.oauth = this.oauth.introspectionEndpointAuthMethodsSupported(value); return this; }
 		private Builder(@NonNull String issuer) { this.oauth = AuthorizationServerMetadata.withIssuer(issuer); }
 		/**
+		 * Replaces the provider's complete {@code prompt_values_supported} capability.
+		 * @param value advertised prompt names, or null to restore absence
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder promptValuesSupported(@Nullable Set<@NonNull String> value) {
+			this.promptValuesSupported = value == null ? null : promptValues(value);
+			return this;
+		}
+
+		/**
+		 * Sets the RFC 9126 endpoint that accepts pushed authorization requests.
+		 * @param value endpoint URI, or null to omit
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder pushedAuthorizationRequestEndpoint(@Nullable URI value) {
+			this.oauth = this.oauth.pushedAuthorizationRequestEndpoint(value);
+			return this;
+		}
+
+		/**
+		 * Sets the server's RFC 9126 requirement for pushed authorization requests.
+		 * @param value true if required, or null to restore the false default
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder requirePushedAuthorizationRequests(@Nullable Boolean value) {
+			this.oauth = this.oauth.requirePushedAuthorizationRequests(value);
+			return this;
+		}
+
+		/**
 		 * Sets the authorizationEndpoint.
 		 *
 		 * @param value endpoint, or null to restore the unset default
@@ -349,6 +465,15 @@ public final class OidcProviderMetadata {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder authorizationEndpoint(@Nullable URI value) { this.oauth = this.oauth.authorizationEndpoint(value); return this; }
+		/** Sets the provider's RFC 8628 device authorization endpoint.
+		 * @param value endpoint, or null to omit
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder deviceAuthorizationEndpoint(@Nullable URI value) {
+			this.oauth = this.oauth.deviceAuthorizationEndpoint(value);
+			return this;
+		}
 		/**
 		 * Sets the tokenEndpoint.
 		 *
@@ -388,6 +513,25 @@ public final class OidcProviderMetadata {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder endSessionEndpoint(@Nullable URI value) { this.endSessionEndpoint = value; return this; }
+		/** Sets the provider's advertised back-channel logout support.
+		 * @param value the advertised flag, or null to restore false
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder backChannelLogoutSupported(@Nullable Boolean value) {
+			this.backChannelLogoutSupported = Boolean.TRUE.equals(value);
+			return this;
+		}
+
+		/** Sets whether the provider advertises session identifiers for back-channel logout.
+		 * @param value the advertised flag, or null to restore false
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder backChannelLogoutSessionSupported(@Nullable Boolean value) {
+			this.backChannelLogoutSessionSupported = Boolean.TRUE.equals(value);
+			return this;
+		}
 
 		/**
 		 * Replaces the complete subjectTypesSupported set. Null restores the explicit configuration default.

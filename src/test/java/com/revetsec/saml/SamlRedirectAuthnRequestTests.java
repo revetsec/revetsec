@@ -104,11 +104,12 @@ final class SamlRedirectAuthnRequestTests {
         assertInstanceOf(SecureXmlParser.Result.Accepted.class,
                 SecureXmlParser.parseMetadata(xml.getBytes(StandardCharsets.UTF_8)));
         assertFalse(xml.contains("<ds:Signature"));
+        assertFalse(xml.contains(" Format="));
     }
 
     @Test void postRequestCarriesRequestedPolicyInWellFormedXml() throws Exception {
         SamlAuthenticationRequestOptions options = SamlAuthenticationRequestOptions.builder()
-                .forceAuthn(true)
+                .forceAuthn(true).requirePersistentNameId(true)
                 .requestedAuthnContextClassRefs(List.of("urn:example:loa:high"))
                 .build();
         SamlRedirectAuthnRequest.PostPrepared prepared = assertInstanceOf(
@@ -129,6 +130,7 @@ final class SamlRedirectAuthnRequestTests {
         assertTrue(xml.contains("ForceAuthn=\"true\""));
         assertTrue(xml.contains("<saml:Issuer>https://sp.example.test/saml</saml:Issuer>"));
         assertTrue(xml.contains("AllowCreate=\"true\""));
+        assertTrue(xml.contains("Format=\"" + SamlNameId.PERSISTENT + "\""));
         assertTrue(xml.contains("Comparison=\"exact\""));
         assertTrue(xml.contains("<saml:AuthnContextClassRef>urn:example:loa:high"
                 + "</saml:AuthnContextClassRef>"));
@@ -178,7 +180,7 @@ final class SamlRedirectAuthnRequestTests {
 
     @Test void passiveRequestIsExplicitAndUnsignedRedirectReportsItsSigningState() throws Exception {
         SamlAuthenticationRequestOptions options = SamlAuthenticationRequestOptions.builder()
-                .passive(true).build();
+                .passive(true).requirePersistentNameId(true).build();
         SamlRedirectAuthnRequest.Prepared prepared = assertInstanceOf(
                 SamlRedirectAuthnRequest.Prepared.class,
                 SamlRedirectAuthnRequest.prepare("sp", ACS, IDP, null, false,
@@ -190,6 +192,7 @@ final class SamlRedirectAuthnRequestTests {
         String encoded = query.substring(query.indexOf("SAMLRequest=") + "SAMLRequest=".length(),
                 query.indexOf("&RelayState="));
         String xml = inflate(Base64.getDecoder().decode(URLDecoder.decode(encoded, StandardCharsets.UTF_8)));
+        assertTrue(xml.contains("Format=\"" + SamlNameId.PERSISTENT + "\""));
         assertTrue(xml.contains("IsPassive=\"true\""));
         assertFalse(xml.contains("ForceAuthn="));
     }

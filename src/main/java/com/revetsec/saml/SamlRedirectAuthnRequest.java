@@ -242,6 +242,7 @@ final class SamlRedirectAuthnRequest {
             writer.writeEndElement();
             writer.writeEmptyElement("samlp", "NameIDPolicy", PROTOCOL);
             writer.writeAttribute("AllowCreate", "true");
+            if (options.isPersistentNameIdRequired()) writer.writeAttribute("Format", SamlNameId.PERSISTENT);
             if (!options.getRequestedAuthnContextClassRefs().isEmpty()) {
                 writer.writeStartElement("samlp", "RequestedAuthnContext", PROTOCOL);
                 writer.writeAttribute("Comparison", "exact");

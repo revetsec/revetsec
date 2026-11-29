@@ -17,6 +17,7 @@
 package com.revetsec.saml;
 
 import com.revetsec.StateSealer;
+import com.revetsec.testing.TestClock;
 import com.revetsec.testing.TestSealers;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
@@ -146,6 +147,17 @@ final class SamlServiceProviderTests {
         assertEquals(SamlAuthenticationResult.Reason.REPLAYED,
                 assertInstanceOf(SamlAuthenticationResult.Rejected.class,
                         sp.completeAuthenticationResult(message, source, idp)).getReason());
+
+        var clock = TestClock.fromInstant(CLOCK.instant());
+        var delayedObserver = new SamlObserver() {
+            @Override public void didHandleOperation(@NonNull Operation operation, @NonNull Outcome outcome, @NonNull Duration elapsed) {
+                if (outcome == Outcome.SUCCEEDED) clock.set(success.getAuthentication().getAssertionExpiresAt());
+            }
+        };
+        var delayed = SamlServiceProvider.withEntityId(SP).assertionConsumerServiceUrl(ACS)
+                .clock(clock).replayCache(InMemorySamlReplayCache.fromLimit(clock, 4)).observer(delayedObserver).build();
+        assertInstanceOf(SamlAuthenticationResult.Indeterminate.class,
+                delayed.completeAuthenticationResult(message, source, idp));
     }
 
     @Test void signedResponseCannotSatisfyIdpSignedAssertionRequirement() throws Exception {
@@ -230,6 +242,55 @@ final class SamlServiceProviderTests {
         assertTrue(!SamlSubjectKey.fromPersistentNameId(new SamlNameId("alice", SamlNameId.PERSISTENT,
                 "https://idp.example.test/", "https://sp.example.test/", "sp-original"))
                 .toStableString().equals(identity.getSubjectKey().orElseThrow().toStableString()));
+    }
+
+    @Test void sealedAndStoredRequestsEnforceTheSignedSubjectNameIdFormat() throws Exception {
+        KeyPair key = rsa();
+        AtomicInteger replayWrites = new AtomicInteger();
+        SamlReplayCache replay = (keyValue, expiry, remaining) -> {
+            replayWrites.incrementAndGet();
+            return SamlReplayCache.MarkResult.MARKED;
+        };
+        SamlServiceProvider sp = SamlServiceProvider.withEntityId(SP)
+                .assertionConsumerServiceUrl(ACS).replayCache(replay)
+                .clock(CLOCK).build();
+        SamlIdentityProvider idp = SamlIdentityProvider.withEntityId(IDP).connectionId("tenant-one")
+                .redirectSingleSignOnService(URI.create("https://idp.example.test/sso"))
+                .postSingleSignOnService(URI.create("https://idp.example.test/post"))
+                .signingKeys(List.of(key.getPublic())).build();
+        SamlAuthenticationRequestOptions options = SamlAuthenticationRequestOptions.builder()
+                .requirePersistentNameId(true).build();
+        StateSealer sealer = StateSealer.withActiveKey(TestSealers.fixedKey("saml-policy")).clock(CLOCK).build();
+        var store = InMemoryPendingSamlAuthenticationStore.fromLimit(CLOCK, 2);
+        for (String format : List.of("", SamlNameId.TRANSIENT, SamlNameId.PERSISTENT)) {
+            for (boolean stored : List.of(false, true)) {
+                PendingSamlAuthentication pending;
+                PendingSamlAuthenticationSource source;
+                if (stored) {
+                    pending = assertInstanceOf(SamlAuthenticationRequestResult.PostPrepared.class,
+                            sp.beginPostAuthenticationResult(idp, options)).getPendingAuthentication();
+                    assertEquals(SamlPendingSaveResult.SAVED, pending.saveToResult(store, sealer, "saml-store",
+                            "browser-one", java.time.Duration.ofSeconds(5)));
+                    source = PendingSamlAuthenticationSource.fromStore(store, "browser-one", sealer, "saml-store");
+                } else {
+                    pending = assertInstanceOf(SamlAuthenticationRequestResult.Prepared.class,
+                            sp.beginAuthenticationResult(idp, options)).getPendingAuthentication();
+                    source = PendingSamlAuthenticationSource.fromSealedForm(
+                            pending.toSealedForm(sealer, "saml-cookie"), sealer, "saml-cookie");
+                }
+                String xml = SamlResponseSemanticsTests.BASE.replace("_request", pending.getRequestId())
+                        .replace("_assertion", "_assertion" + pending.getRequestId());
+                if (!format.isEmpty()) xml = xml.replace("<a:NameID>", "<a:NameID Format='" + format + "'>");
+                SamlAuthenticationResult result = sp.completeAuthenticationResult(message(
+                        SamlResponseSemanticsTests.signedXml(xml, true, false, key.getPrivate()),
+                        pending.getRelayStateHandle()), source, idp);
+                if (format.equals(SamlNameId.PERSISTENT))
+                    assertInstanceOf(SamlAuthenticationResult.Succeeded.class, result);
+                else assertEquals(SamlAuthenticationResult.Reason.SUBJECT,
+                        assertInstanceOf(SamlAuthenticationResult.Rejected.class, result).getReason());
+            }
+        }
+        assertEquals(2, replayWrites.get());
     }
 
     @Test void pendingFailurePrecedesXmlParsingAndCannotReleaseIdentity() throws Exception {

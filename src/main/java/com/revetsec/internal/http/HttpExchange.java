@@ -51,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 import static java.util.Objects.requireNonNull;
 
@@ -216,6 +217,32 @@ public final class HttpExchange {
 	@NonNull
 	public RawResponse execute(@NonNull HttpExchangeRequest request,
 														 @NonNull Deadline deadline) throws HttpExchangeException {
+		return requireNonNull(executeIfAdmitted(request, deadline, null, null));
+	}
+
+	/**
+	 * Performs the local credential check after request preparation, immediately before transport submission.
+	 * An exception from the check reaches the caller before a request is sent.
+	 * @param request the request
+	 * @param deadline the shared operation deadline
+	 * @param beforeSend the credential check to run once at submission
+	 * @return the response
+	 * @throws HttpExchangeException when transport fails or the response is rejected
+	 */
+	public @NonNull RawResponse executeAfterCheck(@NonNull HttpExchangeRequest request, @NonNull Deadline deadline,
+			@NonNull Runnable beforeSend) throws HttpExchangeException {
+		return requireNonNull(executeIfAdmitted(request, deadline, null, requireNonNull(beforeSend)));
+	}
+
+	/** Submits one transport request, or returns null when the operation closed before submission. */
+	@FunctionalInterface
+	public interface Submission {
+		<T> @Nullable T submit(@NonNull Supplier<@NonNull T> send);
+	}
+
+	/** Runs the local pre-submission check before asking the owner to admit the transport request. */
+	public @Nullable RawResponse executeIfAdmitted(@NonNull HttpExchangeRequest request, @NonNull Deadline deadline,
+			@Nullable Submission submission, @Nullable Runnable beforeSend) throws HttpExchangeException {
 		requireNonNull(request);
 		requireNonNull(deadline);
 
@@ -245,8 +272,21 @@ public final class HttpExchange {
 		@Nullable CompletableFuture<HttpResponse<Void>> sent = null;
 		Outcome outcome;
 
+		if (beforeSend != null) {
+			beforeSend.run();
+			deadlineNanos = deadline.remainingNanos();
+			if (deadlineNanos <= 0) throw new HttpExchangeException(Kind.TIMEOUT, true);
+			callerDeadlineLimited = deadlineNanos <= requestNanos;
+			exchangeNanos = Math.min(deadlineNanos, requestNanos);
+			if (Thread.currentThread().isInterrupted()) throw new HttpExchangeException(Kind.INTERRUPTED);
+		}
 		try {
-			sent = httpClient.sendAsync(httpRequest, sink);
+			if (submission == null) {
+				sent = httpClient.sendAsync(httpRequest, sink);
+			} else {
+				sent = submission.submit(() -> requireNonNull(httpClient.sendAsync(httpRequest, sink)));
+				if (sent == null) return null;
+			}
 			sink.attach(sent);
 			// Failures before the response (connect, TLS, header timeout) reach the sink only this way. The callback never
 			// throws, so the future whenComplete returns carries nothing worth checking.

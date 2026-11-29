@@ -1,6 +1,6 @@
 # Compatibility Modes
 
-**Status: 1.0.0 registry.** The registry below describes the JOSE, OAuth, OIDC, SAML and SCIM switches in the first compatibility release.
+This registry covers the 1.0.0 release and additions on the 1.1.0 development branch.
 
 A compatibility mode is a named, explicit relaxation that lets Revetsec work with a provider or a deployment that departs from a specification or from Revetsec's defaults. The rules for every mode:
 
@@ -115,6 +115,20 @@ The old-version checks inject `Runtime.Version` values on the test JVM; they do 
 - **Risk and safeguards:** a provider's identity token must not be admitted as an API access token. Keep exact audience, issuer, signature and application authorization checks; this mode rejects identity-token-only claims and is reported to [`AccessTokenObserver`](https://javadoc.revetsec.com/com/revetsec/oauth/AccessTokenObserver.html).
 - **Tests:** `oauth.JwtAccessTokenValidatorTests` and the pinned Keycloak resource-server integration profile.
 - **Added in:** 1.0.0.
+
+### `OAuthClient.Builder.googleDeviceAuthorizationCompatibility(true)`
+
+The 1.1.0 device client can use the conventions documented for Google's TVs and Limited Input devices. Enable the setting per client. The default, `false`, and `null` use RFC 8628. Building an enabled client requires `ClientAuthentication.fromClientSecretPost(...)` and calls `OAuthObserver.didEnableGoogleDeviceAuthorizationCompatibility()` once. Starting a Google device grant requires at least one effective scope. The initial device request identifies the client by ID. Only the token endpoint receives the client secret.
+
+| Provider response | Behavior with the setting enabled |
+| --- | --- |
+| Initial JSON contains `verification_url` | The parser accepts it under the same URI policy and size limit as `verification_uri`. If both names appear, the values must match exactly. |
+| Initial HTTP 403 with `error_code=rate_limit_exceeded` | The client throws a temporary endpoint exception. The application can back off before starting again. |
+| HTTP 428 with `error=authorization_pending` | Return `Retryable` with reason `AUTHORIZATION_PENDING` and retain the device grant. |
+| HTTP 403 or 429 with `error=slow_down` | Add five seconds to the minimum polling interval and return `Retryable` with reason `SLOW_DOWN`. A longer `Retry-After` also delays the next attempt. |
+| HTTP 403 with `error=access_denied` | Return a terminal `Rejected(ACCESS_DENIED)`. |
+
+The standard RFC 8628 response fields and HTTP 400 polling outcomes also work in this mode. Scope availability depends on the Google project and device registration. Local HTTPS tests cover the documented wire formats, overlapping URL names, opt-in and reset, polling delays, quota rejection and client-secret placement. Live Google authorization requires a registered device client and user consent. See `oauth.DeviceAuthorizationTests`, the [Google device flow](https://developers.google.com/identity/protocols/oauth2/limited-input-device) and the [Google endpoint reference](https://developers.google.com/identity/openid-connect/reference).
 
 ### [`ClientAssertionAudience`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientAssertionAudience.html)`.TOKEN_ENDPOINT`
 

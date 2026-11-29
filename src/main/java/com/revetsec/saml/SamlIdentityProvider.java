@@ -16,6 +16,7 @@
 
 package com.revetsec.saml;
 
+import com.revetsec.internal.xml.EnvelopedSignatureVerifier;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import com.google.errorprone.annotations.CheckReturnValue;
@@ -24,8 +25,6 @@ import javax.annotation.concurrent.Immutable;
 import javax.annotation.concurrent.NotThreadSafe;
 import java.net.URI;
 import java.security.PublicKey;
-import java.security.interfaces.ECPublicKey;
-import java.security.interfaces.RSAPublicKey;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.Objects;
@@ -34,7 +33,8 @@ import java.util.Set;
 /**
  * An immutable application-approved IdP connection. The required connection ID is the application's
  * account and replay namespace; the self-asserted SAML entity ID cannot replace it. Metadata parsing
- * never automatically approves a connection.
+ * never automatically approves a connection. A snapshot obtained through
+ * {@link SamlIdentityProviderRollover} also carries admission checks for SP operations.
  *
  * @since 1.0.0
  */
@@ -56,7 +56,10 @@ public final class SamlIdentityProvider {
     private final @NonNull Set<@NonNull SamlCompatibilityMode> compatibility;
     private final @NonNull List<@NonNull String> authorizedIdentifierScopes;
 
-    private SamlIdentityProvider(@NonNull Builder builder) {
+    private final @Nullable SamlIdentityProviderRollover rollover;
+
+    private SamlIdentityProvider(@NonNull Builder builder, @Nullable SamlIdentityProviderRollover rollover) {
+        this.rollover = rollover;
         this.connectionId = Objects.requireNonNull(builder.connectionId);
         this.entityId = builder.entityId;
         this.redirectSingleSignOnService = builder.redirectSingleSignOnService;
@@ -131,6 +134,8 @@ public final class SamlIdentityProvider {
      */
     @Override public @NonNull String toString() { return "SamlIdentityProvider{<redacted>}"; }
 
+    boolean isCurrent() { return rollover == null || rollover.isCurrent(this); }
+
     @Nullable URI redirectSingleSignOnService() { return redirectSingleSignOnService; }
     @Nullable URI postSingleSignOnService() { return postSingleSignOnService; }
     @Nullable URI redirectSingleLogoutService() { return redirectSingleLogoutService; }
@@ -154,6 +159,13 @@ public final class SamlIdentityProvider {
     }
     boolean allowSha1Signatures() { return compatibility.contains(SamlCompatibilityMode.SHA1_SIGNATURES); }
     @NonNull List<@NonNull String> authorizedIdentifierScopes() { return authorizedIdentifierScopes; }
+
+    static void checkAuthorizedIdentifierScopes(@NonNull List<@NonNull String> scopes) {
+        if (scopes.size() > 32 || scopes.stream()
+                .anyMatch(scope -> scope.isEmpty() || scope.length() > 255
+                        || scope.contains("@") || scope.contains("*") || scope.contains(" ")))
+            throw new IllegalStateException("Invalid SAML identifier scope policy");
+    }
 
     /**
      * Configures one trusted IdP connection.
@@ -352,6 +364,10 @@ public final class SamlIdentityProvider {
          * @since 1.0.0
          */
         public @NonNull SamlIdentityProvider build() {
+            return build(null);
+        }
+
+        @NonNull SamlIdentityProvider build(@Nullable SamlIdentityProviderRollover rollover) {
             if (connectionId == null || !PendingSamlAuthenticationCodec.fitsText(connectionId, 256))
                 throw new IllegalStateException("IdP connection ID is required");
             if ((redirectSingleSignOnService == null && postSingleSignOnService == null)
@@ -363,21 +379,16 @@ public final class SamlIdentityProvider {
             if (signingKeys.isEmpty() || signingKeys.size() > 8)
                 throw new IllegalStateException("IdP signing keys are required");
             for (PublicKey key : signingKeys) {
-                if (!(key instanceof RSAPublicKey rsa && rsa.getModulus().bitLength() >= 2048)
-                        && !(key instanceof ECPublicKey ec && ec.getParams().getCurve().getField().getFieldSize() >= 256))
+                if (!EnvelopedSignatureVerifier.supportsSigningKey(key))
                     throw new IllegalStateException("Unsupported or weak IdP signing key");
             }
-            if (authorizedIdentifierScopes.size() > 32 || authorizedIdentifierScopes.stream()
-                    .anyMatch(scope -> scope.isEmpty() || scope.length() > 255
-                            || scope.contains("@") || scope.contains("*") || scope.contains(" ")))
-                throw new IllegalStateException("Invalid SAML identifier scope policy");
-            return new SamlIdentityProvider(this);
+            checkAuthorizedIdentifierScopes(authorizedIdentifierScopes);
+            return new SamlIdentityProvider(this, rollover);
         }
 
         private static boolean safeEndpoint(@Nullable URI endpoint) {
-            return endpoint == null || ("https".equalsIgnoreCase(endpoint.getScheme())
-                    && endpoint.getHost() != null && endpoint.getRawUserInfo() == null
-                    && endpoint.getRawFragment() == null);
+            return endpoint == null || (SamlIdentityProviderMetadata.isHttpsEndpoint(endpoint)
+                    && SamlRedirectAuthnRequest.safeEndpointQuery(endpoint.getRawQuery()));
         }
     }
 }

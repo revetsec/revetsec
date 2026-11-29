@@ -39,6 +39,10 @@ public enum OAuthEndpointError {
 	UNSUPPORTED_RESPONSE_TYPE,
 	/** The endpoint reported invalid_scope. */
 	INVALID_SCOPE,
+	/** The authorization server rejected a requested resource indicator with invalid_target.
+	 * @since 1.1.0
+	 */
+	INVALID_TARGET,
 	/** The endpoint reported server_error. */
 	SERVER_ERROR,
 	/** The endpoint reported temporarily_unavailable. */
@@ -73,6 +77,18 @@ public enum OAuthEndpointError {
 	REQUEST_URI_NOT_SUPPORTED,
 	/** The endpoint reported registration_not_supported. */
 	REGISTRATION_NOT_SUPPORTED,
+	/** The device is waiting for user authorization.
+	 * @since 1.1.0
+	 */
+	AUTHORIZATION_PENDING,
+	/** The device must increase its polling interval.
+	 * @since 1.1.0
+	 */
+	SLOW_DOWN,
+	/** The device authorization has expired.
+	 * @since 1.1.0
+	 */
+	EXPIRED_TOKEN,
 	/** The endpoint supplied an absent or unrecognized error code; no supplied text is retained. */
 	UNRECOGNIZED;
 
@@ -85,11 +101,15 @@ public enum OAuthEndpointError {
 	 */
 	public static @NonNull OAuthEndpointError fromWireValue(@NonNull String wireValue) {
 		return switch (requireNonNull(wireValue)) {
+			case "authorization_pending" -> AUTHORIZATION_PENDING;
+			case "slow_down" -> SLOW_DOWN;
+			case "expired_token" -> EXPIRED_TOKEN;
 			case "invalid_request" -> INVALID_REQUEST;
 			case "unauthorized_client" -> UNAUTHORIZED_CLIENT;
 			case "access_denied" -> ACCESS_DENIED;
 			case "unsupported_response_type" -> UNSUPPORTED_RESPONSE_TYPE;
 			case "invalid_scope" -> INVALID_SCOPE;
+			case "invalid_target" -> INVALID_TARGET;
 			case "server_error" -> SERVER_ERROR;
 			case "temporarily_unavailable" -> TEMPORARILY_UNAVAILABLE;
 			case "invalid_client" -> INVALID_CLIENT;

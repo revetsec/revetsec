@@ -22,7 +22,9 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.concurrent.Immutable;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -42,18 +44,20 @@ public final class TokenResponse {
 	private final @Nullable RefreshToken refreshToken;
 	private final @Nullable Set<@NonNull String> grantedScopes;
 	private final @Nullable String scope;
-	private final @NonNull Instant receivedAt;
+	private final @NonNull Instant requestStartedAt;
+	private final long requestStartNanos;
 	private final @NonNull JsonObject safeParameters;
 	private final @NonNull Map<@NonNull String, @NonNull String> applicationData;
 
 	TokenResponse(@NonNull AccessToken accessToken, @Nullable RefreshToken refreshToken,
 			@Nullable String scope, @Nullable Set<@NonNull String> grantedScopes,
-			@NonNull Instant receivedAt, @NonNull JsonObject safeParameters) {
+			@NonNull Instant requestStartedAt, long requestStartNanos, @NonNull JsonObject safeParameters) {
 		this.accessToken = requireNonNull(accessToken);
 		this.refreshToken = refreshToken;
 		this.scope = scope;
 		this.grantedScopes = grantedScopes == null ? null : Set.copyOf(grantedScopes);
-		this.receivedAt = requireNonNull(receivedAt);
+		this.requestStartedAt = requireNonNull(requestStartedAt);
+		this.requestStartNanos = requestStartNanos;
 		this.safeParameters = requireNonNull(safeParameters);
 		this.applicationData = Map.of();
 	}
@@ -64,9 +68,19 @@ public final class TokenResponse {
 		this.refreshToken = original.refreshToken;
 		this.grantedScopes = original.grantedScopes;
 		this.scope = original.scope;
-		this.receivedAt = original.receivedAt;
+		this.requestStartedAt = original.requestStartedAt;
+		this.requestStartNanos = original.requestStartNanos;
 		this.safeParameters = original.safeParameters;
 		this.applicationData = Map.copyOf(applicationData);
+	}
+
+	@NonNull Optional<@NonNull Duration> remainingAccessTokenLifetime(@NonNull InstantSource clock) {
+		return getExpiresAt().map(expiry -> {
+			Duration wallRemaining = Duration.between(clock.instant(), expiry);
+			Duration elapsed = Duration.ofNanos(System.nanoTime() - this.requestStartNanos);
+			Duration remaining = Duration.between(this.requestStartedAt, expiry).minus(elapsed);
+			return remaining.compareTo(wallRemaining) < 0 ? remaining : wallRemaining;
+		});
 	}
 
 	@NonNull TokenResponse withApplicationData(@NonNull Map<@NonNull String, @NonNull String> value) {
@@ -120,12 +134,13 @@ public final class TokenResponse {
 	public @NonNull Optional<@NonNull Instant> getExpiresAt() { return this.accessToken.getExpiresAt(); }
 
 	/**
-	 * Returns the instant at which this token request began. Expiry is anchored to this instant.
+	 * Returns the client clock instant at which the token endpoint request began. When the server supplies
+	 * {@code expires_in}, {@link #getExpiresAt()} is this instant plus that lifetime.
 	 *
-	 * @return request start
-	 * @since 1.0.0
+	 * @return start of the token endpoint request
+	 * @since 1.1.0
 	 */
-	public @NonNull Instant getReceivedAt() { return this.receivedAt; }
+	public @NonNull Instant getRequestStartedAt() { return this.requestStartedAt; }
 
 	/**
 	 * Returns the application data authenticated in the pending browser authorization, after code completion. It is

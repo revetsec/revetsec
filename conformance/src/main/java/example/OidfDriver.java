@@ -74,6 +74,7 @@ public final class OidfDriver {
     final StateSealer sealer;
     final JsonObject manifest;
     final List<JsonValue> outcomes = new ArrayList<>();
+    boolean firstFailureRecorded;
     OidfDriver(@NonNull Path cert, @NonNull Path output, @NonNull Path manifest) throws Exception {
         this.manifest = object(parse(Files.readAllBytes(manifest)));
         this.output = output; Files.createDirectories(output);
@@ -93,12 +94,14 @@ public final class OidfDriver {
         JsonObject server = object(api("GET", "/api/server", null)); save(output.resolve("server.json"), server);
         check(text(server,"tag").equals("release-v5.3.1") && text(server,"revision").equals("440eec8"), "Unexpected suite revision");
         for (String plan : PLANS) runPlan(plan);
+        recordLocation(null, null);
         save(output.resolve("outcomes.json"), JsonArray.fromElements(outcomes));
         check(outcomes.size() == 60, "Unexpected module count");
         check(outcomes.stream().allMatch(v -> ((JsonObject)v).find("accepted").map(com.revetsec.json.JsonBoolean.class::cast).map(com.revetsec.json.JsonBoolean::getValue).orElse(false)), "OIDF gate failed; see module evidence");
         System.out.println("Completed 60 module runs; five comprehensive modules are source-selected out of profile.");
     }
     void runPlan(@NonNull String plan) throws Exception {
+        recordLocation(plan, null);
         Path dir = output.resolve(plan); Files.createDirectories(dir);
         var variants = JsonObject.builder().put("client_registration", "static_client").put("request_type", "plain_http_request");
         if (plan.contains("config") || plan.contains("refreshtoken")) variants.put("response_mode", "default").put("client_auth_type", "client_secret_basic");
@@ -130,10 +133,21 @@ public final class OidfDriver {
         for (JsonValue entry : array(created,"modules").getElements()) {
             JsonObject module = object(entry);
             if (plan.equals(COMPREHENSIVE) && PROFILE_EXCLUDED.contains(text(module,"testModule"))) continue;
+            recordLocation(plan, text(module, "testModule"));
             runModule(planId, module, dir, assertionKey);
         }
+        recordLocation(plan, null);
         save(dir.resolve("plan-final.json"), api("GET", "/api/plan/"+planId, null));
         byte[] export = request("GET", BASE.resolve("/api/plan/export/"+planId), null).body(); Files.write(dir.resolve("suite-export.zip"), export);
+    }
+    // Preserve the first rejected module while collecting the rest of the suite evidence.
+    // Before that, retain the active module so that an interrupted driver can be diagnosed.
+    void recordLocation(@Nullable String plan, @Nullable String module) throws Exception {
+        if (firstFailureRecorded) return;
+        var location = JsonObject.builder();
+        if (plan != null) location.put("plan", plan);
+        if (module != null) location.put("module", module);
+        save(output.resolve("driver-location.json"), location.build());
     }
     void runModule(@NonNull String planId, @NonNull JsonObject module, @NonNull Path dir, @Nullable ClientAssertionSigningKey assertionKey) throws Exception {
         String name = text(module,"testModule"); Path evidence = dir.resolve(name); Files.createDirectories(evidence);
@@ -185,6 +199,7 @@ public final class OidfDriver {
         String status = text(end,"status"), result = end.find("result").map(com.revetsec.json.JsonString.class::cast).map(com.revetsec.json.JsonString::getValue).orElse("NO_RESULT");
         // Any non-success suite outcome requires an explicit source-based disposition (filled below after inspection).
         boolean accepted = rejectedCorrectly && status.equals("FINISHED") && (result.equals("PASSED") || (result.equals("SKIPPED") && name.equals("oidcc-client-test-idtoken-sig-none")));
+        if (!accepted) firstFailureRecorded = true;
         JsonObject outcome = JsonObject.builder().put("plan",dir.getFileName().toString()).put("module",name).put("id",id)
             .put("effectiveAuth", assertionKey != null && !name.equals("oidcc-client-test-client-secret-basic") ? "private_key_jwt" : "client_secret_basic")
             .put("status",status).put("result",result).put("rp",rp).put("detail",detail).put("accepted",accepted).build();

@@ -47,7 +47,7 @@ def check_private_key_logs(logs, registration, count):
             if assertion.get("header", {}).get("kid") != keys[0]["kid"] or assertion.get("header", {}).get("alg") != "RS256":
                 raise ValueError("Assertion identifier/algorithm differs from registration")
 
-def verify(output, manifest=None):
+def verify(output, manifest=None, *, on_location=lambda plan, module: None):
     output = Path(output)
     manifest = manifest or json.loads(Path(__file__).with_name("plans.json").read_text())
     server = json.loads((output / "server.json").read_text())
@@ -58,7 +58,9 @@ def verify(output, manifest=None):
     seen = set()
     dispositions = []
     for row in rows:
+        on_location(None, None)
         key = row["plan"], row["module"]
+        on_location(*key)
         if key in seen or key not in expected:
             raise ValueError("Duplicate or unexpected module")
         seen.add(key)
@@ -103,22 +105,31 @@ def verify(output, manifest=None):
                 raise ValueError("Missing unsigned-token skip evidence")
             dispositions.append({"plan": key[0], "module": name, "result": result,
                 "disposition": "RP rejects unsigned ID tokens; this exact module permits rejection and times out as SKIPPED."})
+    on_location(None, None)
     if seen != expected or len(rows) != 60:
+        missing = next(((plan, module) for plan, modules in manifest["plans"].items() for module in modules
+                        if (plan, module) in expected and (plan, module) not in seen), None)
+        if missing:
+            on_location(*missing)
         raise ValueError("Missing module outcomes")
     for plan, modules in manifest["plans"].items():
+        on_location(plan, None)
         created = json.loads((output / plan / "created.json").read_text())
         if created.get("name") != plan or [m["testModule"] for m in created["modules"]] != modules:
             raise ValueError("Plan module drift")
         if not zipfile.is_zipfile(output / plan / "suite-export.zip"):
             raise ValueError("Missing raw plan export")
+    on_location(COMPREHENSIVE, None)
     profile_modules = [row["module"] for row in PROFILE["modules"] if row["selection"] != "VARIANT_EXCLUDED"]
     if manifest["plans"].get(COMPREHENSIVE) != profile_modules:
         raise ValueError("Comprehensive source selection drift")
     for name, row in EXCLUDED.items():
+        on_location(COMPREHENSIVE, name)
         if (output / COMPREHENSIVE / name).exists():
             raise ValueError("Excluded module unexpectedly executed")
         dispositions.append({"plan": COMPREHENSIVE, "module": name, "result": "NOT_RUN", "disposition": row["reason"],
             "sourceCommit": PROFILE["sourceCommit"], "sourceSha256": row["sourceSha256"]})
+    on_location(None, None)
     return dispositions
 
 if __name__ == "__main__":

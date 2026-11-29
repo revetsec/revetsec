@@ -148,6 +148,7 @@ final class IdTokenValidatorTests {
 				new Case("exp", null, OidcValidationException.Reason.MISSING_CLAIM),
 				new Case("exp", "\"" + NOW.getEpochSecond() + "\"", OidcValidationException.Reason.ID_TOKEN_MALFORMED),
 				new Case("iat", null, OidcValidationException.Reason.MISSING_CLAIM),
+				new Case("events", "{}", OidcValidationException.Reason.ID_TOKEN_MALFORMED),
 				new Case("sub", null, OidcValidationException.Reason.INVALID_SUBJECT),
 				new Case("sub", "\"\"", OidcValidationException.Reason.INVALID_SUBJECT),
 				new Case("sub", JsonText.string("x".repeat(256)), OidcValidationException.Reason.INVALID_SUBJECT),

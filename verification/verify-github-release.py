@@ -28,6 +28,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from release_receipts import publish_receipt
+
 
 SCHEMA = "revetsec.github-release-verification.v1"
 OWNER = "revetsec"
@@ -271,11 +273,7 @@ def verify_github_release(
 
 
 def write_receipt(path, result):
-	if path.exists() or path.is_symlink():
-		raise GitHubReleasePolicyError(f"receipt path already exists: {path}")
-	if not path.parent.is_dir():
-		raise GitHubReleasePolicyError(f"receipt parent directory does not exist: {path.parent}")
-	path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+	publish_receipt(path, result, GitHubReleasePolicyError)
 
 
 def main(argv=None):

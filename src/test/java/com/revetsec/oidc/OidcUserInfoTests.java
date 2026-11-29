@@ -211,6 +211,42 @@ final class OidcUserInfoTests {
 	}
 
 	@Test
+	void requestObserverCannotSendATokenThatExpiresDuringPreparation() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			TestClock clock = TestClock.fromInstant(NOW);
+			OidcClient client = builder(server).clock(clock).observer(new OidcObserver() {
+				@Override public void willRequestEndpoint(@NonNull OAuthEndpoint endpoint, @NonNull URI uri) {
+					if (endpoint == OAuthEndpoint.USERINFO) clock.advance(Duration.ofMinutes(5));
+				}
+			}).build();
+			OidcAuthentication authentication = authenticate(server, client, ACCESS, 300);
+			respond(server, 200, "application/json", json());
+			var refused = assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(authentication));
+			assertEquals(OidcValidationException.Reason.USERINFO_ACCESS_TOKEN_EXPIRED, refused.getReason());
+			assertEquals(0, server.getHitCount("/userinfo"));
+		}
+	}
+
+	@Test
+	void originalAndRefreshedUserInfoTokensExpireOnElapsedTimeWithAFixedClock() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			OidcClient client = builder(server).clock(CLOCK).build();
+			OidcAuthentication auth = authenticate(server, client, ACCESS, 1);
+			server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
+					"{\"access_token\":\"TEST-ONLY-refreshed\",\"token_type\":\"Bearer\",\"expires_in\":1}")));
+			OidcRefresh refreshed = assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(
+					auth.getTokens().getRefreshToken().orElseThrow(), auth.getSessionReference())).getRefresh();
+			TimeUnit.SECONDS.sleep(1);
+			assertEquals(NOW, CLOCK.instant());
+			respond(server, 200, "application/json", json());
+			for (var result : List.of(client.fetchUserInfoResult(auth), client.fetchUserInfoResult(auth, refreshed)))
+				assertEquals(OidcValidationException.Reason.USERINFO_ACCESS_TOKEN_EXPIRED,
+						assertInstanceOf(OidcUserInfoResult.Rejected.class, result).getReason());
+			assertEquals(0, server.getHitCount("/userinfo"));
+		}
+	}
+
+	@Test
 	void unsafeAndExpiredAccessTokenRejectBeforeDiscoveryAndExpiryIsRecheckedAfterDiscovery() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			OidcAuthentication unsafe = authenticate(server, builder(server).build(), "TEST-ONLY access invalid", 300);
@@ -262,6 +298,71 @@ final class OidcUserInfoTests {
 			Map<String,String> claims = claims(server); claims.put("exp", Long.toString(NOW.plusSeconds(1).getEpochSecond())); respond(server, 200, "application/jwt", sign(claims, false));
 			assertEquals(OidcValidationException.Reason.EXPIRED, assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(auth)).getReason());
 			assertEquals(List.of("/token", "/userinfo", "/jwks"), server.getRequests().stream().map(TestHttpsServer.RecordedRequest::getPath).toList());
+		}
+	}
+
+	@Test
+	void clockOutagesBeforeSubmissionAndDuringSignedValidationAreCauseFree() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			OidcAuthentication auth = authenticate(server, builder(server).build(), ACCESS, 300);
+			AtomicBoolean unavailable = new AtomicBoolean(true);
+			InstantSource time = () -> {
+				if (unavailable.get()) throw new IllegalStateException(ACCESS);
+				return NOW;
+			};
+			OidcClient client = builder(server).clock(time.withZone(ZoneOffset.UTC))
+					.userInfoSignedResponseAlgorithm(JwsAlgorithm.RS256).observer(new OidcObserver() {
+						@Override public void didRequestEndpoint(@NonNull OAuthEndpoint endpoint, @NonNull URI uri,
+								@NonNull Integer status, @NonNull Duration elapsed) {
+							if (endpoint == OAuthEndpoint.USERINFO) unavailable.set(true);
+						}
+					}).build();
+			respond(server, 200, "application/jwt", sign(claims(server), false));
+			for (int gets : List.of(0, 1)) {
+				OAuthConfigurationException failure = assertThrows(OAuthConfigurationException.class,
+						() -> client.fetchUserInfoResult(auth));
+				assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, failure.getReason());
+				assertSafeFailure(failure);
+				assertEquals(gets, server.getHitCount("/userinfo"));
+				unavailable.set(false);
+			}
+		}
+	}
+
+	@Test
+	void exactIssuerUserInfoHonorsTheDeadlineAtSignedValidationAndInterruptAtHandoff() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			OidcAuthentication auth = authenticate(server, builder(server).build(), ACCESS, 300);
+			AtomicBoolean verifying = new AtomicBoolean();
+			AtomicInteger published = new AtomicInteger();
+			InstantSource time = () -> {
+				if (verifying.get()) pause();
+				return NOW;
+			};
+			OidcClient signedClient = builder(server).clock(time.withZone(ZoneOffset.UTC))
+					.requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(1))
+					.userInfoSignedResponseAlgorithm(JwsAlgorithm.RS256).observer(new OidcObserver() {
+						@Override public void didRequestEndpoint(@NonNull OAuthEndpoint endpoint, @NonNull URI uri,
+								@NonNull Integer status, @NonNull Duration elapsed) {
+							if (endpoint == OAuthEndpoint.USERINFO) verifying.set(true);
+						}
+						@Override public void didFetchUserInfo(@NonNull Boolean signed) { published.incrementAndGet(); }
+					}).build();
+			respond(server, 200, "application/jwt", sign(claims(server), false));
+			assertEquals(OAuthException.Reason.NETWORK_FAILURE, assertThrows(OAuthTransportException.class,
+					() -> signedClient.fetchUserInfoResult(auth)).getReason());
+			assertEquals(0, published.get());
+
+			OidcClient jsonClient = builder(server).observer(new OidcObserver() {
+				@Override public void didFetchUserInfo(@NonNull Boolean signed) { Thread.currentThread().interrupt(); }
+			}).build();
+			respond(server, 200, "application/json", json());
+			try {
+				assertEquals(OAuthException.Reason.INTERRUPTED, assertThrows(OAuthTransportException.class,
+						() -> jsonClient.fetchUserInfoResult(auth)).getReason());
+				assertTrue(Thread.currentThread().isInterrupted());
+			} finally { Thread.interrupted(); }
+			assertEquals(2, server.getHitCount("/userinfo"));
 		}
 	}
 
@@ -346,6 +447,53 @@ final class OidcUserInfoTests {
 			}
 			assertEquals(5, server.getHitCount("/userinfo"));
 		}
+	}
+
+	@TestFactory
+	@NonNull Stream<@NonNull DynamicTest> userInfoRecoveryReleasesProbeWhenResponseClockFails() {
+		return Stream.of("absent", "15", "Sun, 06 Nov 1994 08:49:37 GMT").map(header -> DynamicTest.dynamicTest(header, () -> {
+			try (TestHttpsServer server = TestHttpsServer.start()) {
+				var authentication = authenticate(server, builder(server).build(), ACCESS, 300);
+				var provider = metadata(server).build();
+				var nanos = new AtomicLong();
+				var unavailable = new AtomicBoolean();
+				Clock clock = new Clock() {
+					@Override public @NonNull ZoneId getZone() { return ZoneOffset.UTC; }
+					@Override public @NonNull Clock withZone(@NonNull ZoneId zone) { throw new UnsupportedOperationException(); }
+					@Override public @NonNull Instant instant() {
+						if (unavailable.get()) throw new IllegalStateException("clock unavailable");
+						return NOW;
+					}
+				};
+				var endpoint = new UserInfoEndpoint(com.revetsec.internal.http.HttpExchange.fromHttpClient(TestTls.httpClient(),
+						com.revetsec.OutboundUriPolicy.defaultInstance(), false), Duration.ofSeconds(10), clock, OidcObserver.disabledInstance(),
+						new UserInfoAttemptGate(Duration.ofSeconds(1), nanos::get));
+				java.util.function.Supplier<OidcUserInfo> fetch = () -> endpoint.fetch(provider, keys(), authentication, "client",
+						null, Duration.ZERO, Set.of(), com.revetsec.internal.http.Deadline.fromNow(Duration.ofSeconds(15)));
+				respond(server, 429, "application/json", "{}");
+				assertEquals(429, assertThrows(OAuthErrorResponseException.class, fetch::get).getStatus());
+				nanos.set(Duration.ofSeconds(1).toNanos());
+				server.script("/userinfo", exchange -> {
+					var response = TestHttpsServer.Response.withStatus(401);
+					if (!header.equals("absent")) response.header("Retry-After", header);
+					unavailable.set(true);
+					exchange.send(response.build());
+				});
+				if (header.endsWith("GMT")) {
+					var failure = assertThrows(OAuthConfigurationException.class, fetch::get);
+					assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, failure.getReason());
+					assertNull(failure.getCause());
+				} else {
+					var failure = assertThrows(OAuthErrorResponseException.class, fetch::get);
+					assertEquals(401, failure.getStatus());
+					assertEquals(header.equals("absent") ? Optional.empty() : Optional.of(Duration.ofSeconds(15)), failure.getRetryAfter());
+				}
+				unavailable.set(false);
+				respond(server, 200, "application/json", json());
+				assertEquals(SUBJECT, fetch.get().getSubject());
+				assertEquals(3, server.getHitCount("/userinfo"));
+			}
+		}));
 	}
 
 	@Test

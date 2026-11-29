@@ -15,6 +15,7 @@
  */
 package com.revetsec.examples.barebones;
 
+import com.revetsec.BrowserRequestOriginPolicy;
 import com.revetsec.oauth.AuthorizationRequestOptions;
 import com.revetsec.oauth.ClientAuthentication;
 import com.revetsec.oidc.OidcClient;
@@ -24,7 +25,10 @@ import javax.annotation.concurrent.ThreadSafe;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import static java.util.Objects.requireNonNull;
 
 /** Runs the local OIDC example behind the documented HTTPS loopback proxy.
@@ -54,12 +58,13 @@ public final class BarebonesOidc {
                             : ClientAuthentication.fromClientSecretBasic(secret))
                     .redirectUri(origin.resolve("/callback")).clock(clock).requirePkceAdvertised(true)
                     .pendingAuthorizationLifetime(Duration.ofMinutes(5)).build();
-            client.warmUp();
             String mode = environment.getOrDefault("OIDC_RESPONSE_MODE", "query");
             if (!mode.equals("query") && !mode.equals("form_post")) throw new IllegalArgumentException("Invalid response mode");
-            OidcApplication app = new OidcApplication(client, origin, issuer, clock, 128,
+            OidcApplication app = new OidcApplication(client, origin, authorizationOrigins(issuer, environment),
+                    formPostOrigin(issuer, environment), clock, 128,
                     new PendingStore(clock, 128, 262_144), mode.equals("form_post")
                     ? AuthorizationRequestOptions.ResponseMode.FORM_POST : AuthorizationRequestOptions.ResponseMode.QUERY);
+            client.warmUp();
             int port = Integer.parseInt(environment.getOrDefault("APP_UPSTREAM_PORT", "8080"));
             Soklet soklet = Soklet.run(app.configuration(port));
             System.out.println("Revetsec OIDC example listening on IPv4 loopback; open the configured HTTPS origin.");
@@ -71,6 +76,18 @@ public final class BarebonesOidc {
             System.err.println("Revetsec OIDC example could not start. Check the local configuration and provider.");
             System.exit(1);
         }
+    }
+
+    static @NonNull Set<@NonNull URI> authorizationOrigins(@NonNull URI issuer, @NonNull Map<@NonNull String, @NonNull String> environment) {
+        if (!environment.containsKey("OIDC_AUTHORIZATION_ORIGINS")) return Set.of(BrowserRequestOriginPolicy.originForEndpoint(issuer));
+        return Arrays.stream(required(environment, "OIDC_AUTHORIZATION_ORIGINS").strip().split("\\s+"))
+                .map(URI::create).collect(Collectors.toUnmodifiableSet());
+    }
+
+    static @NonNull URI formPostOrigin(@NonNull URI issuer, @NonNull Map<@NonNull String, @NonNull String> environment) {
+        if (environment.containsKey("OIDC_FORM_POST_ORIGIN"))
+            return URI.create(required(environment, "OIDC_FORM_POST_ORIGIN"));
+        return BrowserRequestOriginPolicy.originForEndpoint(issuer);
     }
 
     private static @NonNull String required(@NonNull Map<@NonNull String, @NonNull String> environment,

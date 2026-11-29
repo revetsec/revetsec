@@ -41,7 +41,10 @@ import java.util.Set;
 public final class AuthorizationRequestOptions {
 	private static final Set<String> RESERVED = Set.of("response_type", "client_id", "redirect_uri", "state",
 			"nonce", "code_challenge", "code_challenge_method", "scope", "resource", "response_mode", "prompt",
-			"max_age", "login_hint", "acr_values", "request", "request_uri", "dpop_jkt", "authorization_details");
+			"max_age", "login_hint", "acr_values", "request", "request_uri", "dpop_jkt", "authorization_details",
+			"client_secret", "client_assertion_type", "client_assertion");
+	static boolean isReservedParameter(@NonNull String name) { return RESERVED.contains(name); }
+
 	private final @NonNull Set<@NonNull String> scopes;
 	private final boolean scopesOverridden;
 	private final @NonNull List<@NonNull URI> resources;
@@ -191,11 +194,12 @@ public final class AuthorizationRequestOptions {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder scopes(@Nullable Set<@NonNull String> value) {
-			this.scopes = value == null ? Set.of() : Set.copyOf(value);
-			this.scopesOverridden = value != null;
-			for (String scope : this.scopes)
+			Set<@NonNull String> copy = value == null ? Set.of() : Set.copyOf(value);
+			for (String scope : copy)
 				if (scope.isEmpty() || scope.chars().anyMatch(c -> c <= 0x20 || c == 0x22 || c == 0x5C || c >= 0x7F))
 					throw new IllegalArgumentException("A scope contains invalid characters.");
+			this.scopes = copy;
+			this.scopesOverridden = value != null;
 			return this;
 		}
 
@@ -207,11 +211,12 @@ public final class AuthorizationRequestOptions {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder resources(@Nullable List<@NonNull URI> value) {
-			this.resources = value == null ? List.of() : List.copyOf(value);
-			this.resourcesOverridden = value != null;
-			for (URI resource : this.resources)
+			List<@NonNull URI> copy = value == null ? List.of() : List.copyOf(value);
+			for (URI resource : copy)
 				if (!resource.isAbsolute() || resource.getFragment() != null)
 					throw new IllegalArgumentException("A resource indicator must be absolute and fragment-free.");
+			this.resources = copy;
+			this.resourcesOverridden = value != null;
 			return this;
 		}
 
@@ -273,7 +278,7 @@ public final class AuthorizationRequestOptions {
 		public @NonNull Builder additionalParameters(@Nullable Map<@NonNull String, @NonNull String> value) {
 			Map<String, String> copy = value == null ? Map.of() : Map.copyOf(value);
 			for (String name : copy.keySet())
-				if (RESERVED.contains(name) || name.isEmpty())
+				if (isReservedParameter(name) || name.isEmpty())
 					throw new IllegalArgumentException("An additional authorization parameter has a reserved name.");
 			this.additionalParameters = copy;
 			return this;

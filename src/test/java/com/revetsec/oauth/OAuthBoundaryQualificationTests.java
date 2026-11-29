@@ -101,9 +101,9 @@ final class OAuthBoundaryQualificationTests {
                 "{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expires_in\":0,\"scope\":\"a b\"}"), NOW, null);
         assertEquals(NOW, response.getExpiresAt().orElseThrow());
         assertEquals(Set.of("a", "b"), response.getGrantedScopes().orElseThrow());
-        assertThrows(IllegalArgumentException.class, () -> TokenResponseParser.error(raw(200, ""), NOW));
+        assertThrows(IllegalArgumentException.class, () -> TokenResponseParser.error(raw(200, ""), () -> NOW));
         for (String body : List.of("", "[]", "{\"error\":false}", "{\"error\":\"Invalid_Grant\"}")) {
-            OAuthErrorResponseException failure = TokenResponseParser.error(raw(400, body), NOW);
+            OAuthErrorResponseException failure = TokenResponseParser.error(raw(400, body), () -> NOW);
             assertEquals(400, failure.getStatus());
             assertTrue(failure.getErrorCode().isEmpty());
         }
@@ -184,9 +184,9 @@ final class OAuthBoundaryQualificationTests {
     void introspectionAudienceAndTextFieldsCannotSmuggleWrongTypes() {
         for (String fields : List.of("\"aud\":\"\"", "\"aud\":false", "\"aud\":[false]", "\"aud\":[\"\"]", "\"sub\":\"\""))
             assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED, assertThrows(OAuthResponseException.class,
-                    () -> IntrospectionResponse.parse(raw(200, "{\"active\":true," + fields + "}"), NOW)).getReason());
+                    () -> IntrospectionResponse.parse(raw(200, "{\"active\":true," + fields + "}"), () -> NOW)).getReason());
         IntrospectionResponse grace = IntrospectionResponse.parse(raw(200,
-                "{\"active\":true,\"aud\":\"api\",\"exp\":" + NOW.minusSeconds(1).getEpochSecond() + "}"), NOW);
+                "{\"active\":true,\"aud\":\"api\",\"exp\":" + NOW.minusSeconds(1).getEpochSecond() + "}"), () -> NOW);
         assertEquals(List.of("api"), grace.validate("https://issuer.example", Set.of("api"), Set.of(), NOW,
                 Duration.ofSeconds(2)).getAudiences());
     }

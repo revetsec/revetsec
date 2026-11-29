@@ -430,7 +430,7 @@ final class IssuerApplicationTests {
    Binding current=this.rows.putIfAbsent(new Key(candidate.issuer(),candidate.grantValue()),candidate);
    return current==null||current.equals(candidate);
   }
-  @NonNull Optional<Binding> binding(OAuthIssuerAccessTokenResult.@NonNull Succeeded result,@NonNull String issuer) {
+  @NonNull Optional<@NonNull Binding> binding(OAuthIssuerAccessTokenResult.@NonNull Succeeded result,@NonNull String issuer) {
    return Optional.ofNullable(this.rows.get(new Key(issuer,result.getGrantValue())));
   }
   boolean admits(OAuthIssuerAccessTokenResult.@NonNull Succeeded result,@NonNull String issuer,

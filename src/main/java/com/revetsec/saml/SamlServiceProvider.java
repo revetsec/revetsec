@@ -121,7 +121,7 @@ public final class SamlServiceProvider {
     }
 
     /**
-     * Begins a Redirect AuthnRequest with explicit freshness, context and application state.
+     * Begins a Redirect AuthnRequest with per-login authentication and NameID policy and application state.
      * @param identityProvider approved IdP connection
      * @param options request policy sealed into pending state
      * @return prepared request and pending state, rejection or unavailability
@@ -130,7 +130,7 @@ public final class SamlServiceProvider {
     public @NonNull SamlAuthenticationRequestResult beginAuthenticationResult(
             @NonNull SamlIdentityProvider identityProvider,
             @NonNull SamlAuthenticationRequestOptions options) {
-        return observed(SamlObserver.Operation.BEGIN_AUTHENTICATION,
+        return observed(SamlObserver.Operation.BEGIN_AUTHENTICATION, identityProvider, SamlAuthenticationRequestResult.Unavailable.INSTANCE,
                 () -> beginAuthenticationInternal(identityProvider, options), SamlServiceProvider::outcome);
     }
 
@@ -169,7 +169,7 @@ public final class SamlServiceProvider {
     }
 
     /**
-     * Begins a POST AuthnRequest with explicit freshness, context and application state.
+     * Begins a POST AuthnRequest with per-login authentication and NameID policy and application state.
      * @param identityProvider approved IdP connection with a POST endpoint
      * @param options request policy sealed into pending state
      * @return prepared form and pending state, rejection or unavailability
@@ -178,7 +178,7 @@ public final class SamlServiceProvider {
     public @NonNull SamlAuthenticationRequestResult beginPostAuthenticationResult(
             @NonNull SamlIdentityProvider identityProvider,
             @NonNull SamlAuthenticationRequestOptions options) {
-        return observed(SamlObserver.Operation.BEGIN_POST_AUTHENTICATION,
+        return observed(SamlObserver.Operation.BEGIN_POST_AUTHENTICATION, identityProvider, SamlAuthenticationRequestResult.Unavailable.INSTANCE,
                 () -> beginPostAuthenticationInternal(identityProvider, options), SamlServiceProvider::outcome);
     }
 
@@ -220,7 +220,9 @@ public final class SamlServiceProvider {
     public @NonNull SamlAuthenticationResult completeAuthenticationResult(@NonNull SamlPostBindingMessage message,
             @NonNull PendingSamlAuthenticationSource pendingSource,
             @NonNull SamlIdentityProvider identityProvider) {
-        return observed(SamlObserver.Operation.COMPLETE_AUTHENTICATION,
+        return observed(SamlObserver.Operation.COMPLETE_AUTHENTICATION, identityProvider, SamlAuthenticationResult.Unavailable.INSTANCE,
+                result -> result instanceof SamlAuthenticationResult.StatusReceived && !pendingSource.consumesStoredRecord()
+                        ? SamlAuthenticationResult.Unavailable.INSTANCE : SamlAuthenticationResult.Indeterminate.INSTANCE,
                 () -> completeAuthenticationInternal(message, pendingSource, identityProvider),
                 SamlServiceProvider::outcome);
     }
@@ -300,7 +302,8 @@ public final class SamlServiceProvider {
      */
     public @NonNull SamlAuthenticationResult completeUnsolicitedAuthenticationResult(
             @NonNull SamlPostBindingMessage message, @NonNull SamlIdentityProvider identityProvider) {
-        return observed(SamlObserver.Operation.COMPLETE_UNSOLICITED_AUTHENTICATION,
+        return observed(SamlObserver.Operation.COMPLETE_UNSOLICITED_AUTHENTICATION, identityProvider, SamlAuthenticationResult.Unavailable.INSTANCE,
+                result -> SamlAuthenticationResult.Indeterminate.INSTANCE,
                 () -> completeUnsolicitedAuthenticationInternal(message, identityProvider),
                 SamlServiceProvider::outcome);
     }
@@ -360,8 +363,8 @@ public final class SamlServiceProvider {
     public @NonNull SamlLogoutRequestResult acceptLogoutRequestResult(
             @NonNull SamlRedirectBindingMessage message,
             @NonNull SamlIdentityProvider identityProvider) {
-        return observed(SamlObserver.Operation.ACCEPT_LOGOUT_REQUEST,
-                () -> acceptLogoutRequestInternal(message, identityProvider), SamlServiceProvider::outcome);
+        return observed(SamlObserver.Operation.ACCEPT_LOGOUT_REQUEST, identityProvider, SamlLogoutRequestResult.Unavailable.INSTANCE,
+                result -> SamlLogoutRequestResult.Indeterminate.INSTANCE, () -> acceptLogoutRequestInternal(message, identityProvider), SamlServiceProvider::outcome);
     }
 
     private @NonNull SamlLogoutRequestResult acceptLogoutRequestInternal(
@@ -393,7 +396,8 @@ public final class SamlServiceProvider {
      */
     public @NonNull SamlLogoutRequestResult acceptLogoutRequestResult(@NonNull SamlPostBindingMessage message,
             @NonNull SamlIdentityProvider identityProvider) {
-        return observed(SamlObserver.Operation.ACCEPT_LOGOUT_REQUEST, () -> {
+        return observed(SamlObserver.Operation.ACCEPT_LOGOUT_REQUEST, identityProvider, SamlLogoutRequestResult.Unavailable.INSTANCE,
+                result -> SamlLogoutRequestResult.Indeterminate.INSTANCE, () -> {
             Objects.requireNonNull(message);
             Objects.requireNonNull(identityProvider);
             URI endpoint = postSingleLogoutServiceUrl;
@@ -525,7 +529,7 @@ public final class SamlServiceProvider {
      */
     public @NonNull SamlLogoutRedirectResult beginLogoutResult(@NonNull SamlIdentityProvider identityProvider,
             @NonNull SamlSessionReference session) {
-        return observed(SamlObserver.Operation.BEGIN_LOGOUT,
+        return observed(SamlObserver.Operation.BEGIN_LOGOUT, identityProvider, SamlLogoutRedirectResult.Unavailable.INSTANCE,
                 () -> beginLogoutInternal(identityProvider, session), SamlServiceProvider::outcome);
     }
 
@@ -567,8 +571,8 @@ public final class SamlServiceProvider {
     public @NonNull SamlLogoutResult completeLogoutResult(@NonNull SamlRedirectBindingMessage message,
             @NonNull PendingSamlLogoutSource pendingSource,
             @NonNull SamlIdentityProvider identityProvider) {
-        return observed(SamlObserver.Operation.COMPLETE_LOGOUT,
-                () -> completeLogoutInternal(message, pendingSource, identityProvider),
+        return observed(SamlObserver.Operation.COMPLETE_LOGOUT, identityProvider, SamlLogoutResult.Unavailable.INSTANCE,
+                result -> SamlLogoutResult.Indeterminate.INSTANCE, () -> completeLogoutInternal(message, pendingSource, identityProvider),
                 SamlServiceProvider::outcome);
     }
 
@@ -604,7 +608,8 @@ public final class SamlServiceProvider {
      */
     public @NonNull SamlLogoutResult completeLogoutResult(@NonNull SamlPostBindingMessage message,
             @NonNull PendingSamlLogoutSource pendingSource, @NonNull SamlIdentityProvider identityProvider) {
-        return observed(SamlObserver.Operation.COMPLETE_LOGOUT, () -> {
+        return observed(SamlObserver.Operation.COMPLETE_LOGOUT, identityProvider, SamlLogoutResult.Unavailable.INSTANCE,
+                result -> SamlLogoutResult.Indeterminate.INSTANCE, () -> {
             Objects.requireNonNull(message);
             Objects.requireNonNull(pendingSource);
             Objects.requireNonNull(identityProvider);
@@ -732,7 +737,7 @@ public final class SamlServiceProvider {
     public @NonNull SamlLogoutResponseRedirectResult respondToLogoutRequestResult(
             @NonNull SamlLogoutRequest request, @NonNull SamlIdentityProvider identityProvider,
             @NonNull SamlLogoutStatus status) {
-        return observed(SamlObserver.Operation.RESPOND_TO_LOGOUT_REQUEST,
+        return observed(SamlObserver.Operation.RESPOND_TO_LOGOUT_REQUEST, identityProvider, SamlLogoutResponseRedirectResult.Unavailable.INSTANCE,
                 () -> respondToLogoutRequestInternal(request, identityProvider, status),
                 SamlServiceProvider::outcome);
     }
@@ -770,7 +775,7 @@ public final class SamlServiceProvider {
      */
     public @NonNull SamlLogoutPostResult beginPostLogoutResult(@NonNull SamlIdentityProvider identityProvider,
             @NonNull SamlSessionReference session) {
-        return observed(SamlObserver.Operation.BEGIN_LOGOUT, () -> {
+        return observed(SamlObserver.Operation.BEGIN_LOGOUT, identityProvider, SamlLogoutPostResult.Unavailable.INSTANCE, () -> {
             Objects.requireNonNull(identityProvider);
             Objects.requireNonNull(session);
             URI destination = identityProvider.postSingleLogoutService();
@@ -806,7 +811,7 @@ public final class SamlServiceProvider {
     public @NonNull SamlLogoutResponsePostResult respondToPostLogoutRequestResult(
             @NonNull SamlLogoutRequest request, @NonNull SamlIdentityProvider identityProvider,
             @NonNull SamlLogoutStatus status) {
-        return observed(SamlObserver.Operation.RESPOND_TO_LOGOUT_REQUEST, () -> {
+        return observed(SamlObserver.Operation.RESPOND_TO_LOGOUT_REQUEST, identityProvider, SamlLogoutResponsePostResult.Unavailable.INSTANCE, () -> {
             Objects.requireNonNull(request);
             Objects.requireNonNull(identityProvider);
             Objects.requireNonNull(status);
@@ -826,21 +831,66 @@ public final class SamlServiceProvider {
     }
 
     private <T> @NonNull T observed(SamlObserver.@NonNull Operation operation,
+            @NonNull SamlIdentityProvider identityProvider, @NonNull T unavailable,
+            @NonNull Supplier<@NonNull T> work,
+            @NonNull Function<@NonNull T, SamlObserver.@NonNull Outcome> classify) {
+        return observed(operation, identityProvider, unavailable, result -> unavailable, work, classify);
+    }
+
+    private <T> @NonNull T observed(SamlObserver.@NonNull Operation operation,
+            @NonNull SamlIdentityProvider identityProvider, @NonNull T unavailable,
+            @NonNull Function<@NonNull T, @NonNull T> retiredResult,
             @NonNull Supplier<@NonNull T> work,
             @NonNull Function<@NonNull T, SamlObserver.@NonNull Outcome> classify) {
         long started = System.nanoTime();
         ObserverDispatch.dispatch(observer, value -> value.willHandleOperation(operation));
         try {
-            T result = work.get();
+            T result = identityProvider.isCurrent() ? work.get() : unavailable;
             SamlObserver.Outcome outcome = classify.apply(result);
+            boolean releasesResult = outcome == SamlObserver.Outcome.SUCCEEDED || outcome == SamlObserver.Outcome.STATUS_RECEIVED;
+            if (releasesResult && !canRelease(result, identityProvider)) {
+                result = retiredResult.apply(result);
+                outcome = classify.apply(result);
+                releasesResult = false;
+            }
+            SamlObserver.Outcome terminal = outcome;
             Duration elapsed = Duration.ofNanos(Math.max(0, System.nanoTime() - started));
-            ObserverDispatch.dispatch(observer, value -> value.didHandleOperation(operation, outcome, elapsed));
-            return result;
+            ObserverDispatch.dispatch(observer, value -> value.didHandleOperation(operation, terminal, elapsed));
+            // The observer can block or a replacement can publish while it runs.
+            return releasesResult && !canRelease(result, identityProvider) ? retiredResult.apply(result) : result;
         } catch (RuntimeException exception) {
             Duration elapsed = Duration.ofNanos(Math.max(0, System.nanoTime() - started));
             ObserverDispatch.dispatch(observer, value -> value.didHandleOperation(
                     operation, SamlObserver.Outcome.FAILED, elapsed));
             throw exception;
+        }
+    }
+
+    private boolean canRelease(@NonNull Object result, @NonNull SamlIdentityProvider identityProvider) {
+        if (result instanceof SamlAuthenticationResult.Succeeded success) {
+            try {
+                return identityProvider.isCurrent() && clock.instant().isBefore(success.getAuthentication().getAssertionExpiresAt());
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
+        }
+        PendingSamlAuthentication pending;
+        if (result instanceof SamlAuthenticationRequestResult.Prepared redirect)
+            pending = redirect.getPendingAuthentication();
+        else if (result instanceof SamlAuthenticationRequestResult.PostPrepared post)
+            pending = post.getPendingAuthentication();
+        else if (result instanceof SamlLogoutRedirectResult.Prepared redirect)
+            pending = redirect.getPendingLogout().record();
+        else if (result instanceof SamlLogoutPostResult.Prepared post)
+            pending = post.getPendingLogout().record();
+        else return identityProvider.isCurrent();
+
+        try {
+            Instant now = clock.instant();
+            return !now.isBefore(pending.issuedAt()) && now.isBefore(pending.expiresAt())
+                    && identityProvider.isCurrent();
+        } catch (RuntimeException exception) {
+            return false;
         }
     }
 
@@ -1049,6 +1099,12 @@ public final class SamlServiceProvider {
     private static boolean sameHandle(@NonNull String expected, @Nullable String actual) {
         return actual != null && MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
                 actual.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static boolean validReceiver(@NonNull URI endpoint) {
+        return SamlIdentityProviderMetadata.isHttpsEndpoint(endpoint)
+                && PendingSamlAuthenticationCodec.fitsText(endpoint.toString(), 2048)
+                && PendingSamlAuthenticationCodec.fitsText(endpoint.toASCIIString(), 2048);
     }
 
     private static boolean safeLogoutEndpointQuery(@NonNull URI endpoint) {
@@ -1290,28 +1346,13 @@ public final class SamlServiceProvider {
                 throw new IllegalStateException("Global XML signature secure validation is disabled; "
                         + "set acknowledgeGlobalSecureValidationDisabled(true) to accept this runtime");
             URI acs = assertionConsumerServiceUrl;
-            if (acs == null || !PendingSamlAuthenticationCodec.fitsText(acs.toString(), 2048)
-                    || !PendingSamlAuthenticationCodec.fitsText(acs.toASCIIString(), 2048)
-                    || !"https".equalsIgnoreCase(acs.getScheme()) || acs.getHost() == null
-                    || acs.getRawUserInfo() != null || acs.getRawFragment() != null)
+            if (acs == null || !validReceiver(acs))
                 throw new IllegalStateException("HTTPS ACS URL is required");
             if (singleLogoutServiceUrl != null
-                    && (!PendingSamlAuthenticationCodec.fitsText(singleLogoutServiceUrl.toString(), 2048)
-                        || !PendingSamlAuthenticationCodec.fitsText(singleLogoutServiceUrl.toASCIIString(), 2048)
-                        || !"https".equalsIgnoreCase(singleLogoutServiceUrl.getScheme())
-                        || singleLogoutServiceUrl.getHost() == null
-                        || singleLogoutServiceUrl.getRawUserInfo() != null
-                        || singleLogoutServiceUrl.getRawFragment() != null
-                        || singleLogoutServiceUrl.getRawQuery() != null))
+                    && (!validReceiver(singleLogoutServiceUrl) || singleLogoutServiceUrl.getRawQuery() != null))
                 throw new IllegalStateException("Invalid HTTPS SAML logout URL");
             if (postSingleLogoutServiceUrl != null
-                    && (!PendingSamlAuthenticationCodec.fitsText(postSingleLogoutServiceUrl.toString(), 2048)
-                        || !PendingSamlAuthenticationCodec.fitsText(postSingleLogoutServiceUrl.toASCIIString(), 2048)
-                        || !"https".equalsIgnoreCase(postSingleLogoutServiceUrl.getScheme())
-                        || postSingleLogoutServiceUrl.getHost() == null
-                        || postSingleLogoutServiceUrl.getRawUserInfo() != null
-                        || postSingleLogoutServiceUrl.getRawFragment() != null
-                        || !safeLogoutEndpointQuery(postSingleLogoutServiceUrl)))
+                    && (!validReceiver(postSingleLogoutServiceUrl) || !safeLogoutEndpointQuery(postSingleLogoutServiceUrl)))
                 throw new IllegalStateException("Invalid HTTPS SAML POST logout URL");
             if ((singleLogoutServiceUrl != null || postSingleLogoutServiceUrl != null) && signingKey == null)
                 throw new IllegalStateException("SAML logout requires a signing key");

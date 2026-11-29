@@ -17,6 +17,9 @@ package com.revetsec.oauth;
 
 import static java.util.Objects.requireNonNull;
 import com.revetsec.OutboundUriPolicy;
+import com.revetsec.internal.oauth.DiscoveryAdmission;
+import com.revetsec.internal.oauth.DiscoveryBackoff;
+import com.revetsec.internal.oauth.OAuthClock;
 import com.revetsec.internal.ObserverDispatch;
 import com.revetsec.internal.http.CacheLifetime;
 import com.revetsec.internal.http.Deadline;
@@ -25,7 +28,6 @@ import com.revetsec.internal.http.HttpExchangeException;
 import com.revetsec.internal.http.HttpExchangeRequest;
 import com.revetsec.internal.http.RawResponse;
 import com.revetsec.internal.http.ResponseProfile;
-import com.revetsec.internal.http.RetryAfter;
 import com.revetsec.internal.http.UriChecks;
 import java.net.URI;
 import java.time.Clock;
@@ -51,6 +53,7 @@ import org.jspecify.annotations.Nullable;
 @ThreadSafe
 final class ResourceServerMetadataCache<T> {
 
+	private final ReentrantLock observations = new ReentrantLock();
 	private final ReentrantLock lock = new ReentrantLock();
 
 	private final ArrayDeque<Long> attemptTimes = new ArrayDeque<>();
@@ -134,16 +137,15 @@ final class ResourceServerMetadataCache<T> {
 		requireActive(deadline);
 		Flight<T> mine = null;
 		Flight<T> waitFor = null;
-		long nowNanos = this.nanoTime.getAsLong();
-		this.lock.lock();
-		try {
+		try (DiscoveryAdmission admission = DiscoveryAdmission.enter(this.observations, this.lock, this.clock, deadline)) {
 			requireActive(deadline);
-			Instant now = this.clock.instant();
-			requireActive(deadline);
+			Instant now = admission.now();
+			long nowNanos = this.nanoTime.getAsLong();
 			boolean rollback = this.lastClock != null && now.isBefore(this.lastClock);
 			this.lastClock = now;
 			if (this.snapshot != null) {
-				if (!rollback && !now.isBefore(this.snapshot.fetchedAt) && now.isBefore(this.snapshot.expiresAt))
+				if (!rollback && !now.isBefore(this.snapshot.fetchedAt) && now.isBefore(this.snapshot.expiresAt)
+						&& nowNanos - this.snapshot.expiresNanos < 0)
 					return this.snapshot.metadata;
 				// Once expired or invalidated by rollback, the old snapshot must never become fresh again.
 				this.snapshot = null;
@@ -158,7 +160,7 @@ final class ResourceServerMetadataCache<T> {
 				this.waiterChanged.signalAll();
 			} else {
 				if (this.lastFailure != null && nowNanos - this.lastFailureNanos < this.failureBackoffNanos)
-					throw OAuthHttpErrors.copyForCaller(this.lastFailure);
+					throw OAuthHttpErrors.copyForCaller(this.lastFailure, nowNanos - this.lastFailureNanos);
 				while (!this.attemptTimes.isEmpty() && nowNanos - this.attemptTimes.peekFirst() >= this.cooldown.toNanos()) this.attemptTimes.removeFirst();
 				if (this.attemptTimes.size() >= 2)
 					throw failure(OAuthException.Reason.ATTEMPT_LIMIT);
@@ -167,8 +169,6 @@ final class ResourceServerMetadataCache<T> {
 				mine = new Flight<>(nowNanos, leaderBudget + this.requestTimeout.toNanos());
 				this.flight = mine;
 			}
-		} finally {
-			this.lock.unlock();
 		}
 		if (waitFor != null) {
 			try {
@@ -214,16 +214,11 @@ final class ResourceServerMetadataCache<T> {
 			this.lock.lock();
 			try {
 				if (this.flight == leader) {
-					if (!callerLocal) {
+					if (!callerLocal && failure.getReason() != OAuthException.Reason.CLOCK_UNAVAILABLE) {
 						this.lastFailure = OAuthHttpErrors.copyForCaller(failure);
 						this.lastFailureNanos = this.nanoTime.getAsLong();
 						this.consecutiveFailures = Math.min(5, this.consecutiveFailures + 1);
-						this.failureBackoffNanos = Math.min(this.cooldown.toNanos() << (this.consecutiveFailures - 1), Math.min(this.cooldown.toNanos() * 10, Duration.ofMinutes(10).toNanos()));
-						if (failure instanceof OAuthErrorResponseException error) {
-							Duration delay = error.getRetryAfter().orElse(Duration.ZERO);
-							long retryNanos = delay.compareTo(Duration.ofMinutes(10)) >= 0 ? Duration.ofMinutes(10).toNanos() : delay.toNanos();
-							this.failureBackoffNanos = Math.max(this.failureBackoffNanos, retryNanos);
-						}
+						this.failureBackoffNanos = DiscoveryBackoff.delayNanos(this.cooldown, this.consecutiveFailures, failure);
 					}
 					this.flight = null;
 				}
@@ -309,19 +304,20 @@ final class ResourceServerMetadataCache<T> {
 				ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(OAuthEndpoint.METADATA, safe, mapped, elapsed));
 				throw mapped;
 			}
-			Duration elapsed = Duration.ofNanos(this.nanoTime.getAsLong() - started);
+			long receivedNanos = this.nanoTime.getAsLong();
+			Duration elapsed = Duration.ofNanos(receivedNanos - started);
 			ObserverDispatch.dispatch(this.observer, observer -> observer.didRequestEndpoint(OAuthEndpoint.METADATA, safe, response.status(), elapsed));
 			byte[] bytes = response.body();
 			try {
 				if (response.status() == 404 || response.status() == 405 || response.status() == 410)
 					continue;
 				if (response.status() != 200)
-					throw OAuthErrorResponseException.fromMetadataResponse(response.status(), RetryAfter.parse(response.headers(), this.clock.instant()));
+					throw OAuthErrorResponseException.fromMetadataResponse(response.status(), OAuthHttpErrors.retryAfter(response, () -> OAuthClock.read(this.clock)));
 				ResourceServerMetadata metadata = ResourceServerMetadata.parse(this.issuer.toString(), bytes, this.role);
 				T checked = this.validate.apply(metadata);
-				Instant now = this.clock.instant();
+				Instant now = OAuthClock.read(this.clock);
 				Duration lifetime = CacheLifetime.timeToLive(response.headers(), now, this.minimumTtl, this.defaultTtl, this.maximumTtl);
-				return new MetadataSnapshot<>(checked, now, now.plus(lifetime));
+				return new MetadataSnapshot<>(checked, now, now.plus(lifetime), receivedNanos + lifetime.toNanos());
 			} finally {
 				java.util.Arrays.fill(bytes, (byte) 0);
 			}
@@ -350,7 +346,7 @@ final class ResourceServerMetadataCache<T> {
 		return URI.create(uri.getScheme() + "://" + authority + (uri.getRawPath() == null ? "" : uri.getRawPath()));
 	}
 
-	private record MetadataSnapshot<T>(@NonNull T metadata, @NonNull Instant fetchedAt, @NonNull Instant expiresAt) {
+	private record MetadataSnapshot<T>(@NonNull T metadata, @NonNull Instant fetchedAt, @NonNull Instant expiresAt, long expiresNanos) {
 	}
 
 	private static final class Flight<T> {

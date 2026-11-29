@@ -32,5 +32,11 @@ public enum OAuthEndpoint {
 	/** Token revocation endpoint. */ REVOCATION,
 	/** OpenID Connect UserInfo endpoint. */ USERINFO,
 	/** Token introspection endpoint. */ INTROSPECTION,
-	/** Browser RP-Initiated Logout endpoint; preparing its request is separate from server-side HTTP. */ END_SESSION
+	/** Browser RP-Initiated Logout endpoint; preparing its request is separate from server-side HTTP. */ END_SESSION,
+	/** RFC 8628 device authorization endpoint.
+	 * @since 1.1.0
+	 */ DEVICE_AUTHORIZATION,
+	/** RFC 9126 pushed authorization request endpoint.
+	 * @since 1.1.0
+	 */ PUSHED_AUTHORIZATION
 }

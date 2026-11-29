@@ -8,7 +8,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop, 'feature/**']
+    branches: [main, develop, 'feature/**', 'release/**']
   pull_request:
   schedule:
     # Nightly: the advisory alternative-JDK and EA legs, a cache-free scripted-IdP image rebuild that
@@ -56,8 +56,8 @@ jobs:
           java-version: ${{ matrix.jdk }}
           cache: maven
 
-      - name: Verify
-        run: mvn -B -ntp -Dmaven.javadoc.skip=true verify
+      - name: Verify tests and compatibility with the published API
+        run: mvn -B -ntp -Dmaven.javadoc.skip=true -Papi-diff verify
 
       - name: Compile and run the standalone password example as Java 17 source
         run: |
@@ -69,6 +69,10 @@ jobs:
       - name: Verify password sizing probe output (JDK 17)
         if: matrix.jdk == '17'
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s verification/password -p 'test_*.py'
+
+      - name: Summarize failed test cases
+        if: failure()
+        run: python3 verification/summarize-test-failures.py target/surefire-reports >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test reports
         if: failure()
@@ -396,6 +400,19 @@ jobs:
       - name: Verify
         run: mvn -B -ntp -Dmaven.javadoc.skip=true verify
 
+      - name: Summarize failed test cases
+        if: failure()
+        run: python3 verification/summarize-test-failures.py target/surefire-reports >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload alternative JDK test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-${{ matrix.distribution }}-${{ matrix.jdk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/surefire-reports
+          if-no-files-found: ignore
+          retention-days: 14
+
   # Advisory, nightly. The latest early-access JDK from jdk.java.net (setup-java's `oracle-openjdk`
   # distribution accepts `N-ea`). Move to the next EA line after each GA, every March and September.
   ea:
@@ -589,10 +606,15 @@ jobs:
             ${{ runner.temp }}/revetsec-rsa-examples/example/target/nullability-audit.json
           if-no-files-found: warn
 
-  # Gating. Qualifies the unpublished Java 17 TOTP store and recovery-controller recipe against
-  # one owned PostgreSQL primary, including cross-JVM races, outage, and an authentic logical restore.
-  totp-postgresql:
-    name: TOTP PostgreSQL fixture (JDK 17)
+  # Exercise the stores' cross-JVM writer and restore fences on a single PostgreSQL primary.
+  store-postgresql:
+    name: ${{ matrix.label }} PostgreSQL fixture (JDK 17)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { family: totp, label: TOTP }
+          - { family: webauthn, label: WebAuthn }
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -627,23 +649,25 @@ jobs:
       - name: Cache the exact PostgreSQL fixture image
         run: docker pull postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
 
-      - name: Qualify the TOTP store and recovery fence
+      - name: Qualify the store and recovery fence
+        env:
+          STORE_FAMILY: ${{ matrix.family }}
         run: |
-          python3 examples/postgresql-pending-store/run_totp.py \
+          python3 "examples/postgresql-pending-store/run_${STORE_FAMILY}.py" \
             --java-home "$JAVA_HOME" \
-            --core-jar target/revetsec-1.0.0.jar \
+            --core-jar "target/$(python3 verification/examples/artifact_names.py pom.xml)" \
             --pyranid-jar "$HOME/.m2/repository/com/pyranid/pyranid/4.9.0/pyranid-4.9.0.jar" \
             --driver-jar "$HOME/.m2/repository/org/postgresql/postgresql/42.7.14/postgresql-42.7.14.jar" \
             --jspecify-jar "$HOME/.m2/repository/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar" \
             --jsr305-jar "$HOME/.m2/repository/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar" \
-            --output "$RUNNER_TEMP/revetsec-totp-postgresql"
+            --output "$RUNNER_TEMP/revetsec-${STORE_FAMILY}-postgresql"
 
       - name: Upload fixture evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: totp-postgresql-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/revetsec-totp-postgresql
+          name: ${{ matrix.family }}-postgresql-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/revetsec-${{ matrix.family }}-postgresql
           if-no-files-found: warn
           retention-days: 30
 
@@ -684,6 +708,11 @@ jobs:
       - name: Run the Keycloak, node-provider and scripted-IdP integration tests
         run: mvn -B -ntp -Pintegration -Dmaven.javadoc.skip=true verify
 
+      - name: Verify provider-initiated back-channel logout with Keycloak
+        run: |
+          docker pull amazoncorretto@sha256:1a307926702559b0086a5c4d339eaafa9c992b3e8ba54201ac8ebbde31d22f0b
+          bash interop/keycloak/run_backchannel_logout.sh "target/$(python3 verification/examples/artifact_names.py pom.xml)"
+
       - name: Require executed integration cases and zero skips
         run: |
           python3 - <<'PY'
@@ -696,6 +725,9 @@ jobs:
           executed = sum(int(suite.attrib.get('tests', '0')) for suite in suites)
           skipped = sum(int(suite.attrib.get('skipped', '0')) for suite in suites)
           required = {
+              'deviceAuthorizationCompletesAfterBrowserApproval',
+              'pushedOidcLoginCompletesWithRequiredParAndPkce',
+              'signupOpensProviderRegistrationAndCompletesAuthentication',
               'confidentialAndPublicCodeFlowsRefreshAndRevocation',
               'serviceAccountGetsToken',
               'confidentialOidcQueryChecksUserInfoAndRefresh',

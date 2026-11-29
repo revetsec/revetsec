@@ -13,6 +13,10 @@
 import argparse,concurrent.futures,hashlib,html.parser,http.client,json,os,re,secrets,shutil,socket,subprocess,tempfile,threading,time,urllib.parse,zipfile
 from pathlib import Path
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "verification/examples"))
+from artifact_names import example_jars
+
 def digest(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 FRAMEWORK_COORDINATES='com.soklet:soklet:4.0.0'
 def framework_coordinates(jar):
@@ -29,8 +33,10 @@ def main():
  parser.add_argument('--examples-root',type=Path,required=True);parser.add_argument('--java-home',type=Path,required=True)
  for name in ['core','adapter','application']:parser.add_argument('--'+name+'-sha256',required=True)
  parser.add_argument('--repository',type=Path,default=Path.home()/'.m2/repository');parser.add_argument('--binding',choices=['post','redirect'],default='post');parser.add_argument('--output',type=Path,required=True)
- args=parser.parse_args();fixture=Path(__file__).resolve().parent;module=args.examples_root/'playground';jar=module/'target/playground-1.0.0.jar';libs=module/'target/lib'
- inputs={'APPLICATION':jar,'CORE':libs/'revetsec-1.0.0.jar','ADAPTER':libs/'revetsec-soklet-1.0.0.jar','FRAMEWORK':libs/'soklet-4.0.0.jar'}
+ args=parser.parse_args();fixture=Path(__file__).resolve().parent;module=args.examples_root/'playground';libs=module/'target/lib'
+ names = example_jars(args.examples_root / 'pom.xml', 'playground')
+ jar = module / 'target' / names['application']
+ inputs = {key.upper(): (jar if key == 'application' else libs / name) for key, name in names.items()}
  annotations=[args.repository/'org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar',args.repository/'com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar']
  sources=[fixture/'PlaygroundPostSloFixture.java',Path(__file__),*sorted((module/'src').rglob('*.java')),*sorted((module/'src/test/resources/saml').glob('*.pem')),module/'pom.xml',args.examples_root/'pom.xml']
  for name,path in inputs.items():
@@ -93,7 +99,7 @@ def main():
      r=request('POST','/api/session',b'begin=1',[*media,*origin]);assert r[0]==200,'browser-session-bootstrap';return {'cookie':cookie(r,'__Host-RevetsecPlayground'),'csrf':data(r)['csrf']}
     def start_login(browser):return request('POST','/saml/begin',form({'csrf':browser['csrf']}),[*media,*origin,('Cookie',browser['cookie'])])
     def authentication(browser):
-     started=start_login(browser);assert started[0]==302,'actual-authn-request';fields=command('authn',{'redirect':header(started,'location')})['fields'];pending=cookie(started,'__Host-RevetsecSamlPending');return form(fields),[ *media,*provider,('Cookie',browser['cookie']+'; '+pending)]
+     started=start_login(browser);assert started[0]==302,'actual-authn-request';fields=command('authn',{'redirect':header(started,'location')})['fields'];pending=cookie(started,'__Host-RevetsecSamlPending-'+fields['RelayState']);return form(fields),[ *media,*provider,('Cookie',browser['cookie']+'; '+pending)]
     def login():
      browser=bootstrap();body,fields=authentication(browser);done=request('POST','/saml/acs',body,fields);assert done[0]==302,'actual-saml-authentication';sid=cookie(done,'__Host-RevetsecPlayground');status=request('GET','/api/session',headers=[('Cookie',sid)]);assert data(status)['authenticated'] is True,'signed-authenticated-session';return {'cookie':sid,'csrf':data(status)['csrf']}
     def protected(browser):return request('POST','/api/config',form({'secretReference':'none','probeSecretReference':'none'}),[*media,*origin,('Cookie',browser['cookie']),('X-CSRF-Token',browser['csrf'])])
@@ -107,11 +113,18 @@ def main():
      if args.binding=='post':
       assert r[0]==200,'post-form-delivered';p=HtmlForm();p.feed(r[2].decode());assert p.action=='https://idp.example.test/slo-post','fixed-post-action';assert 'SAMLRequest'in p.fields,'signed-post-fields';assert "script-src 'nonce-"in header(r,'content-security-policy'),'nonce-csp';return command('logout-response',{'form':urllib.parse.urlencode(p.fields)})
      assert r[0]==302,'default-redirect';return command('logout-response',{'redirect':header(r,'location')})
-    def start_logout(browser):return request('POST','/saml/logout',form({'csrf':browser['csrf']}),[*media,*origin,('Cookie',browser['cookie'])])
+    def start_logout(browser):
+     started=request('POST','/saml/logout',form({'csrf':browser['csrf']}),[*media,*origin,('Cookie',browser['cookie'])])
+     if started[0] in (200,302):
+      if args.binding=='post':
+       parsed=HtmlForm();parsed.feed(started[2].decode());relay=parsed.fields['RelayState']
+      else:relay=urllib.parse.parse_qs(urllib.parse.urlsplit(header(started,'location')).query)['RelayState'][0]
+      browser['logout_relay']=relay;browser['logout_binding']=cookie(started,'__Host-RevetsecSamlLogoutBinding-'+relay)
+     return started
     def complete_logout(browser,start,response,extra=()):
-     pending=cookie(start,'__Host-RevetsecSamlLogout')
-     if args.binding=='post':return request('POST','/saml/slo',form(response['fields']),[*media,*provider,('Cookie',browser['cookie']+'; '+pending),*extra])
-     return request('GET','/saml/slo?'+response['query'],headers=[('Cookie',browser['cookie']+'; '+pending),*extra])
+     pending=cookie(start,'__Host-RevetsecSamlLogout-'+browser['logout_relay'])
+     if args.binding=='post':return request('POST','/saml/slo',form(response['fields']),[*media,*provider,('Cookie',browser['logout_binding']+'; '+pending),*extra])
+     return request('GET','/saml/slo?'+response['query'],headers=[('Cookie',browser['logout_binding']+'; '+pending),*extra])
     deadline=time.monotonic()+12
     while True:
      try:
@@ -131,7 +144,7 @@ def main():
      if args.binding=='post':
       parsed=HtmlForm();parsed.feed(reply[2].decode());assert parsed.action=='https://idp.example.test/slo-post','fixed-post-answer-action';return command('check-logout-response',{'form':urllib.parse.urlencode(parsed.fields)})['verified'] is True
      return command('check-logout-response',{'redirect':header(reply,'location')})['verified'] is True
-    def pending(browser):return data(request('GET','/fixture/current',headers=[('Cookie',browser['cookie'])]))['logout_pending']
+    def pending(browser):return data(request('GET','/fixture/current',headers=[('Cookie',browser.get('logout_binding',browser['cookie'])),('X-Fixture-Relay',browser.get('logout_relay',''))]))['logout_pending']
     expected_idp=200 if args.binding=='post'else 302
     cancelled=login();late_body,late_headers=authentication(cancelled);start=start_logout(cancelled)
     check('local-close-cancels-genuine-pending-sso',request('POST','/saml/acs',late_body,late_headers)[0]==400 and protected(cancelled)[0]==403 and pending(cancelled))
@@ -145,7 +158,7 @@ def main():
      invalid=idp_request('wrong-signature');before=state();reply=idp_close(invalid);check('wrong-post-signature-no-session-close-or-replay-mark',reply[0]==400 and protected(fresh)[0]==200 and state()['marks']==before['marks'],reply[0])
     start=start_logout(fresh);response=prepared(start);before=state()
     if args.binding=='post':
-     good=form(response['fields']);cookie_value=fresh['cookie']+'; '+cookie(start,'__Host-RevetsecSamlLogout');base=[*media,*provider,('Cookie',cookie_value)]
+     good=form(response['fields']);cookie_value=fresh['logout_binding']+'; '+cookie(start,'__Host-RevetsecSamlLogout-'+fresh['logout_relay']);base=[*media,*provider,('Cookie',cookie_value)]
      for name,path,body,fields,status in [
        ('duplicate-origin','/saml/slo',good,[*base,('Origin','https://idp.example.test')],403),
        ('hostile-origin','/saml/slo',good,[*media,('Origin','https://wrong.invalid'),('Cookie',cookie_value)],403),

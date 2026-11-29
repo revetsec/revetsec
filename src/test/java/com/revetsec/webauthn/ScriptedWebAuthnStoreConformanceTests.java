@@ -24,7 +24,7 @@ final class ScriptedWebAuthnStoreConformanceTests extends WebAuthnControlledStor
  private static final @NonNull Instant NOW=Instant.parse("2026-10-04T00:00:00Z");
 
  @Override protected @NonNull WebAuthnStore newStore(){return new ScriptedWebAuthnStore(NOW);}
- @Override protected @NonNull WebAuthnStore newStoreWithEntryLimit(int maximumEntries){
+ @Override protected @NonNull WebAuthnStore newStoreWithEntryLimit(@NonNull Integer maximumEntries){
   return new ScriptedWebAuthnStore(NOW,maximumEntries,268435456L);
  }
  @Override protected void advanceAuthorityPast(@NonNull WebAuthnStore store,@NonNull Instant exclusiveEnd){

@@ -16,13 +16,15 @@ import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "verification/examples"))
+from artifact_names import example_jars
+
 NAMESPACE_IMAGE = 'sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b'
 BROWSER_IMAGE = 'sha256:6ab3458a9171e175d9066297fb5e46db7d3d35b199966655c7670ef06f3cdb7f'
 SECCOMP_SHA = '4196af2ea4c1921e0c1ab2891da6cb829308cfc2e9fe5f5fdf6fc4bead8665b7'
 CADDY_SHA = 'e1f904038fc11ca897ac5a12fdacfb2a7add02a8720c426d562a37f6fdad2afe'
 JAVA_TREE_SHA = 'd09a334ac692ed5f0736801f9dd43baced395fcd011fe05e32adab7fa2bb9493'
-NAMES = {'self-issued-1.0.0.jar', 'revetsec-1.0.0.jar',
-         'revetsec-soklet-1.0.0.jar', 'soklet-4.0.0.jar'}
 
 
 def sha(path):
@@ -136,7 +138,8 @@ def main():
     if not 10000 <= args.port <= 60000 or paths['output'].exists():
         parser.error('Use a new private output directory and an unused issuer port')
     rows = json.loads(paths['app-manifest'].read_text())
-    if len(rows) != 4 or {r['name'] for r in rows} != NAMES:
+    app_jars = list(example_jars(paths["source"] / "examples/pom.xml", "self-issued").values())
+    if len(rows) != 4 or {r['name'] for r in rows} != set(app_jars):
         raise RuntimeError('APP_MANIFEST_INVALID')
     if any(sha(paths['app']/r['name']) != r['sha256'] for r in rows):
         raise RuntimeError('PACKAGED_APP_DRIFT')
@@ -154,7 +157,7 @@ def main():
         raise RuntimeError('BROWSER_IMAGE_DRIFT')
     if args.client_type == 'cimd':
         namespace_pin = invoke(['docker', 'image', 'inspect', NAMESPACE_IMAGE, '--format', '{{.Id}} {{.Architecture}} {{.Os}}'], text=True).stdout.strip()
-        if namespace_pin != NAMESPACE_IMAGE+' arm64 linux':
+        if namespace_pin != set(app_jars)PACE_IMAGE+' arm64 linux':
             raise RuntimeError('NAMESPACE_IMAGE_DRIFT')
     paths['output'].mkdir(parents=True, mode=0o700)
     evidence = paths['output']/'evidence'
@@ -191,7 +194,7 @@ def main():
             directory = Path(temp)
             directory.chmod(0o700)
             payload = certificates(directory, args.client_type == 'cimd')
-            payload.update(clientType=args.client_type, era=args.era, port=args.port, returnMode=args.return_mode, nativeFollowupEra=args.native_followup_era or args.era, recovery=args.recovery, secondResource=args.second_resource)
+            payload.update(appJars=app_jars, clientType=args.client_type, era=args.era, port=args.port, returnMode=args.return_mode, nativeFollowupEra=args.native_followup_era or args.era, recovery=args.recovery, secondResource=args.second_resource)
             completed = subprocess.run(command, input=json.dumps(payload), text=True,
                                        capture_output=True, timeout=300 if args.recovery!='none' else 200)
             receipt['exit'] = completed.returncode

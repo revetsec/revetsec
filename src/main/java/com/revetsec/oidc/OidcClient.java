@@ -20,13 +20,19 @@ import com.google.errorprone.annotations.CheckReturnValue;
 
 import com.revetsec.OutboundUriPolicy;
 import com.revetsec.internal.Limits;
+import com.revetsec.internal.encoding.EncodingException;
+import com.revetsec.internal.encoding.QueryParameters;
+import com.revetsec.internal.encoding.StrictUtf8;
+import com.revetsec.internal.http.MediaType;
 import com.revetsec.internal.ObserverDispatch;
 import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.http.UriChecks;
 import com.revetsec.internal.http.HttpExchange;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import com.revetsec.internal.oauth.OAuthClock;
 import com.revetsec.internal.oauth.OidcTransactionAccess;
+import com.revetsec.internal.oauth.OidcPrompts;
 import com.revetsec.jose.*;
 import com.revetsec.oauth.*;
 import org.jspecify.annotations.NonNull;
@@ -38,12 +44,14 @@ import java.net.http.HttpClient;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
+import java.time.ZoneOffset;
 import java.util.*;
 import static java.util.Objects.requireNonNull;
 
 /**
- * OpenID Connect authorization-code relying party. Provider discovery is lazy; explicit configuration and issuer settings are validated
- * without I/O or new threads in build. Authentication uses fresh nonce and PKCE S256 and validates the ID token before releasing
+ * OpenID Connect relying party for browser and opt-in device authentication. Provider discovery is lazy; explicit configuration and issuer settings are validated
+ * without I/O or new threads in build. Browser authentication uses fresh nonce and PKCE S256. Both flows validate the ID token before releasing
  * tokens or identity. The application supplies a fixed callback URI from trusted routing and clears pending cookies.
  * A sealed cookie inherits OAuth's concurrent replay boundary; use a durable atomic store for client-side single use.
  *
@@ -56,9 +64,12 @@ public final class OidcClient {
 	private final OAuthClient oauth;
 	private final String issuer;
 	private final OidcIssuerPolicy issuerPolicy;
+	private final boolean requireBackChannelLogoutSessionId;
 	private final Object proofOwner = new Object();
 	private final @Nullable JwsAlgorithm userInfoAlgorithm;
 	private final UserInfoEndpoint userInfo;
+	private final boolean deviceAuthenticationEnabled;
+	private final boolean hasBrowserRedirect;
 	private final Set<String> scopes;
 	private final List<URI> resources;
 	private final Set<String> acrValues;
@@ -85,6 +96,9 @@ public final class OidcClient {
 	private @Nullable ProviderState state;
 
 	private OidcClient(@NonNull Builder builder, @NonNull OAuthClient oauth) {
+		this.deviceAuthenticationEnabled = builder.deviceAuthenticationEnabled;
+		this.hasBrowserRedirect = builder.redirectUri != null;
+		this.requireBackChannelLogoutSessionId = builder.requireBackChannelLogoutSessionId;
 		this.issuerPolicy = builder.issuerPolicy; this.oauth = oauth; this.issuer = builder.issuer; this.userInfoAlgorithm = builder.userInfoAlgorithm; this.scopes = builder.scopes; this.resources = builder.resources;
 		this.acrValues = builder.acrValues; this.acrPreferences = builder.acrPreferences; this.totalDeadline = builder.totalDeadline;
 		this.postLogoutRedirectUri = builder.postLogoutRedirectUri; this.logoutPendingLifetime = builder.pendingLifetime; this.observer = builder.observer;
@@ -121,13 +135,17 @@ public final class OidcClient {
 			// Keep one current source, sharing its cache only while the exact JWKS URI is unchanged.
 			JwksSource source = this.configuredKeySource;
 			if (source == null && current != null && current.metadata.getJwksUri().toString().equals(metadata.getJwksUri().toString())) source = current.source;
-			if (source == null) source = RemoteJwksSource.withUri(metadata.getJwksUri())
-					.httpClient(this.httpClient).outboundUriPolicy(this.policy).clock(this.clock).observer(this.observer)
-					.allowInsecureLoopback(this.allowInsecureLoopback).acknowledgeUnpatchedRuntime(this.acknowledgeUnpatchedRuntime)
-					.requestTimeout(this.requestTimeout).build();
+			if (source == null) {
+				InstantSource keyTime = () -> OAuthClock.read(this.clock);
+				source = RemoteJwksSource.withUri(metadata.getJwksUri())
+						.httpClient(this.httpClient).outboundUriPolicy(this.policy).clock(keyTime.withZone(ZoneOffset.UTC)).observer(this.observer)
+						.allowInsecureLoopback(this.allowInsecureLoopback).acknowledgeUnpatchedRuntime(this.acknowledgeUnpatchedRuntime)
+						.requestTimeout(this.requestTimeout).build();
+			}
 			ProviderState found = new ProviderState(metadata, source, new IdTokenValidator(metadata.getIssuer(), this.clientId, source,
 					effectiveAlgorithms(metadata, this.algorithms), this.trustedAudiences, this.trustedAuthorizedParties,
-					this.clockSkew, this.maximumIdTokenAge, this.clock, this.observer, !this.hmacAlgorithms.isEmpty(), this.issuerPolicy));
+					this.clockSkew, this.maximumIdTokenAge, this.clock, this.observer, !this.hmacAlgorithms.isEmpty(),
+					this.issuerPolicy, this.requireBackChannelLogoutSessionId));
 			this.state = found; return found;
 		} finally { this.stateLock.unlock(); }
 	}
@@ -153,6 +171,8 @@ public final class OidcClient {
 		});
 		for (URI endpoint : List.of(metadata.getAuthorizationEndpoint(), metadata.getTokenEndpoint(), metadata.getJwksUri()))
 			UriChecks.requirePermitted(endpoint, policy, loopback);
+		metadata.getDeviceAuthorizationEndpoint().ifPresent(uri -> UriChecks.requirePermitted(uri, policy, loopback));
+		metadata.getPushedAuthorizationRequestEndpoint().ifPresent(uri -> UriChecks.requirePermitted(uri, policy, loopback));
 		metadata.getUserInfoEndpoint().ifPresent(uri -> UriChecks.requirePermitted(uri, policy, loopback));
 		metadata.oauthMetadata().getRevocationEndpoint().ifPresent(uri -> UriChecks.requirePermitted(uri, policy, loopback));
 	}
@@ -198,10 +218,38 @@ public final class OidcClient {
 	 */
 	public @NonNull AuthorizationRedirect beginAuthentication(@NonNull OidcAuthenticationOptions options) {
 		requireNonNull(options);
+		if (!this.hasBrowserRedirect) throw new IllegalStateException("A redirect URI is required for authorization code flow.");
 		Set<String> required = options.getRequiredAcrValues().orElse(this.acrValues);
 		List<String> preferred = options.getAcrPreferences().orElse(this.acrPreferences == null ? required.stream().sorted().toList() : this.acrPreferences);
-		return OidcTransactionAccess.get().begin(this.oauth, options.transactionOptions(this.scopes, this.resources),
-				provider(Deadline.fromNow(this.totalDeadline)).metadata.oauthMetadata(), options.getMaxAge().orElse(null), required, preferred);
+		Deadline deadline = Deadline.fromNow(this.totalDeadline);
+		AuthorizationRequestOptions request = options.transactionOptions(this.scopes, this.resources);
+		OidcProviderMetadata metadata = provider(deadline).metadata;
+		Set<String> prompts = OidcPrompts.parse(request.getPrompt().orElse(null));
+		if (prompts.contains("create") && !metadata.getPromptValuesSupported().orElse(Set.of()).containsAll(prompts))
+			throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.PROMPT_UNSUPPORTED);
+		return OidcTransactionAccess.get().begin(this.oauth, request,
+				metadata.oauthMetadata(), options.getMaxAge().orElse(null), required, preferred, deadline);
+	}
+	/**
+	 * Prepares browser authentication with the client's defaults, reporting protocol and availability outcomes.
+	 * @return the start outcome
+	 * @since 1.1.0
+	 */
+	@CheckReturnValue
+	public @NonNull AuthorizationStartResult beginAuthenticationResult() {
+		return beginAuthenticationResult(OidcAuthenticationOptions.builder().build());
+	}
+
+	/**
+	 * Prepares browser authentication once, including discovery and any required pushed authorization request.
+	 * @param options per-login options
+	 * @return the start outcome, with a redirect and pending record only on success
+	 * @since 1.1.0
+	 */
+	@CheckReturnValue
+	public @NonNull AuthorizationStartResult beginAuthenticationResult(@NonNull OidcAuthenticationOptions options) {
+		requireNonNull(options);
+		return OidcTransactionAccess.get().captureStart(() -> beginAuthentication(options));
 	}
 	/**
 	 * Completes authentication after the shared browser binding, state, flow kind, client, issuer, callback route and
@@ -210,17 +258,20 @@ public final class OidcClient {
 	 * @param response raw-parsed callback
 	 * @param source browser-bound pending source
 	 * @param actualCallbackUri exact receiving route URI from trusted application routing
-	 * @return validated authentication and released tokens
+	 * @return the authenticated result or a bound provider error
 	 * @since 1.0.0
 	 */
-	private @NonNull OidcAuthentication completeAuthenticationChecked(@NonNull AuthorizationResponse response,
+	private @NonNull OidcAuthenticationResult completeAuthenticationChecked(@NonNull AuthorizationResponse response,
 			@NonNull PendingAuthorizationSource source, @NonNull URI actualCallbackUri) {
 		Deadline deadline = Deadline.fromNow(this.totalDeadline);
 		AtomicReference<ProviderState> selected = new AtomicReference<>();
-		OidcTransactionAccess.Completion completion = OidcTransactionAccess.get().complete(this.oauth,
+		OidcTransactionAccess.CallbackOutcome outcome = OidcTransactionAccess.get().complete(this.oauth,
 				response, source, actualCallbackUri, budget -> {
 					ProviderState provider = provider(budget); selected.set(provider); return provider.metadata.oauthMetadata();
 				}, deadline, this.hmacAlgorithms);
+		if (outcome instanceof OidcTransactionAccess.AuthorizationError error)
+			return OidcAuthenticationResult.fromAuthorizationError(error.error(), error.applicationData());
+		OidcTransactionAccess.Completion completion = (OidcTransactionAccess.Completion) outcome;
 		ProviderState provider = requireNonNull(selected.get());
 		IdToken token;
 		try {
@@ -236,7 +287,7 @@ public final class OidcClient {
 		}
 		OidcAuthentication authentication = new OidcAuthentication(token, completion.releaseTokens(), this.clientId, this.proofOwner, completion.acrValues());
 		ObserverDispatch.dispatch(this.observer, OidcObserver::didCompleteAuthentication);
-		return authentication;
+		return OidcAuthenticationResult.fromAuthentication(authentication);
 	}
 
 	/**
@@ -255,11 +306,7 @@ public final class OidcClient {
 	public @NonNull OidcAuthenticationResult completeAuthenticationResult(@NonNull AuthorizationResponse response,
 			@NonNull PendingAuthorizationSource source, @NonNull URI actualCallbackUri) {
 		try {
-			return OidcAuthenticationResult.fromAuthentication(completeAuthenticationChecked(response, source, actualCallbackUri));
-		} catch (AuthorizationErrorException failure) {
-			OAuthEndpointError error = OAuthEndpointError.fromWireValue(failure.getErrorCode().orElse(""));
-			return error == OAuthEndpointError.ACCESS_DENIED ? OidcAuthenticationResult.fromDenial()
-					: OidcAuthenticationResult.fromAuthorizationError(error);
+			return completeAuthenticationChecked(response, source, actualCallbackUri);
 		} catch (OAuthErrorResponseException failure) {
 			if (!isEndpointRejection(failure)) throw failure;
 			return OidcAuthenticationResult.fromEndpoint(failure);
@@ -274,6 +321,64 @@ public final class OidcClient {
 		}
 	}
 
+	/** Starts RFC 8628 device authentication with the configured scopes, resources and the openid scope.
+	 * The provider must issue ID tokens for this client registration. RFC 8628 defines no browser nonce
+	 * or authorization code. The token endpoint and the single-use device grant bind the response.
+	 * @return instructions, expiration or an endpoint rejection
+	 * @since 1.1.0
+	 */
+	@CheckReturnValue
+	public @NonNull OidcDeviceAuthenticationStartResult beginDeviceAuthenticationResult() {
+		if (!this.deviceAuthenticationEnabled) throw new IllegalStateException("Device authentication is not enabled.");
+		Set<String> scopes = new HashSet<>(this.scopes);
+		scopes.add("openid");
+		TokenRequestOptions options = TokenRequestOptions.builder().scopes(scopes).build();
+		Deadline deadline = Deadline.fromNow(this.totalDeadline);
+		DeviceAuthorizationResult result = OidcTransactionAccess.get().beginDevice(this.oauth, options, provider(deadline).metadata.oauthMetadata(), deadline);
+		if (result instanceof DeviceAuthorizationResult.Started started)
+			return new OidcDeviceAuthenticationStartResult.Started(new OidcDeviceAuthentication(this, started.getAuthorization()));
+		if (result instanceof DeviceAuthorizationResult.Rejected rejected)
+			return new OidcDeviceAuthenticationStartResult.Rejected(rejected.getError());
+		return OidcDeviceAuthenticationStartResult.Expired.INSTANCE;
+	}
+
+	@NotThreadSafe
+	private final class DeviceValidation implements OidcTransactionAccess.DevicePoll {
+		private @Nullable ProviderState selected;
+		private @Nullable OidcAuthentication authentication;
+		@Override public @NonNull AuthorizationServerMetadata metadata(@NonNull Deadline deadline) {
+			ProviderState current = provider(deadline);
+			this.selected = current;
+			return current.metadata.oauthMetadata();
+		}
+		@Override public @NonNull TokenResponse validate(OidcTransactionAccess.@NonNull RefreshCompletion payload, @NonNull Deadline deadline) {
+			String compact = payload.idToken();
+			if (compact == null) throw OidcValidationException.fromReason(OidcValidationException.Reason.ID_TOKEN_MISSING);
+			if (!payload.tokenType().equalsIgnoreCase("Bearer")) throw OidcValidationException.fromReason(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED);
+			IdToken token = requireNonNull(this.selected).validator.validateDevice(compact, payload.accessToken(), acrValues, deadline, payload.clientSecret());
+			TokenResponse tokens = payload.releaseTokens();
+			this.authentication = new OidcAuthentication(token, tokens, clientId, proofOwner, acrValues);
+			return tokens;
+		}
+	}
+
+	@NonNull OidcDevicePollResult pollDevice(@NonNull DeviceAuthorization grant) {
+		DeviceValidation validation = new DeviceValidation();
+		DeviceTokenPollResult result;
+		try {
+			result = OidcTransactionAccess.get().pollDevice(grant, validation, this.hmacAlgorithms);
+		} catch (OidcValidationException failure) {
+			ObserverDispatch.dispatch(this.observer, observer -> observer.didRejectIdToken(failure));
+			if (failure.getReason() == OidcValidationException.Reason.HMAC_SECRET_INVALID) throw failure;
+			return new OidcDevicePollResult.RejectedIdToken(failure.getReason(), failure.getJoseReason().orElse(null));
+		}
+		if (result instanceof DeviceTokenPollResult.Retryable retry) return new OidcDevicePollResult.Retryable(retry.getReason(), retry.getRetryAfter());
+		if (result instanceof DeviceTokenPollResult.Closed closed) return new OidcDevicePollResult.Closed(closed.getReason());
+		if (result instanceof DeviceTokenPollResult.Rejected rejected) return new OidcDevicePollResult.Rejected(rejected.getError());
+		ObserverDispatch.dispatch(this.observer, OidcObserver::didCompleteAuthentication);
+		return new OidcDevicePollResult.Succeeded(requireNonNull(validation.authentication));
+	}
+
 	private static boolean isLocalCallbackRejection(OAuthException.@NonNull Reason reason) {
 		return switch (reason) {
 			case STATE_MISMATCH, BROWSER_BINDING_MISMATCH, PENDING_AUTHORIZATION_INVALID,
@@ -285,8 +390,9 @@ public final class OidcClient {
 
 	/**
 	 * Fetches UserInfo and returns checked data or a fixed local or endpoint rejection. Issuer/client binding,
-	 * subject, format and token lifetime checks precede release of any UserInfo. Transport, metadata, transient
-	 * endpoint failures and invalid HMAC configuration remain exceptions. No request is automatically retried.
+	 * subject and format checks precede release of any UserInfo. The client rechecks an advertised access-token
+	 * lifetime at HTTP submission using both wall time and elapsed time since the token request. Transport,
+	 * metadata, transient endpoint failures and invalid HMAC configuration remain exceptions. No request is automatically retried.
 	 * @param authentication previously validated authentication for this issuer and client
 	 * @return the UserInfo outcome
 	 * @since 1.0.0
@@ -382,6 +488,7 @@ public final class OidcClient {
 	 */
 	private @NonNull OidcUserInfo fetchUserInfoChecked(@NonNull OidcAuthentication authentication) {
 		requireNonNull(authentication); Deadline deadline = Deadline.fromNow(this.totalDeadline);
+		UserInfoAttemptGate.requireActive(deadline);
 		OidcUserInfo result;
 		try {
 			if (!this.clientId.equals(authentication.clientId()) || (this.issuerPolicy.isMicrosoftEntra()
@@ -394,7 +501,7 @@ public final class OidcClient {
 				this.issuerPolicy.checkTenant(requireNonNull(OidcIssuerPolicy.tenantFromIssuer(authentication.getIssuer())), deadline);
 				if (OidcIssuerPolicy.readClock(this.clock).isBefore(before)) throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.ISSUER_POLICY_UNAVAILABLE);
 			}
-			UserInfoEndpoint.authorization(authentication.getTokens().getAccessToken(), this.clock);
+			this.userInfo.authorization(authentication.getTokens());
 			ProviderState provider = provider(deadline);
 			result = this.userInfo.fetch(provider.metadata, provider.source, authentication, this.clientId, this.userInfoAlgorithm,
 					this.clockSkew, this.trustedAudiences, deadline, this.issuerPolicy);
@@ -402,6 +509,7 @@ public final class OidcClient {
 			ObserverDispatch.dispatch(this.observer, observer -> observer.didRejectUserInfo(failure)); throw failure;
 		}
 		ObserverDispatch.dispatch(this.observer, observer -> observer.didFetchUserInfo(result.isSigned()));
+		UserInfoAttemptGate.requireActive(deadline);
 		return result;
 	}
 	/**
@@ -457,6 +565,56 @@ public final class OidcClient {
 		return result;
 	}
 
+
+	/**
+	 * Checks a provider's signed back-channel logout request for this exact issuer and client.
+	 * Route only POST requests here, preserving the raw body and every Content-Type occurrence.
+	 * The receiving application owns local session termination and the final HTTP response.
+	 * A verified request may be delivered more than once.
+	 * @param contentTypes raw Content-Type header values in occurrence order
+	 * @param body original form body, at most 65,536 bytes
+	 * @return verified session selectors, a fixed rejection or an unavailable outcome
+	 * @throws IllegalStateException if the client uses a multi-tenant issuer policy or has no
+	 * asymmetric signing algorithm for this operation
+	 * @since 1.1.0
+	 */
+	@CheckReturnValue
+	public @NonNull OidcBackChannelLogoutResult verifyBackChannelLogoutResult(
+			@NonNull List<@NonNull String> contentTypes, byte @NonNull [] body) {
+		requireNonNull(contentTypes);
+		requireNonNull(body);
+		if (this.issuerPolicy.isMicrosoftEntra() || this.hmacAlgorithms.equals(this.algorithms))
+			throw new IllegalStateException("Back-channel logout requires an exact issuer and asymmetric signing.");
+		Deadline deadline = Deadline.fromNow(this.totalDeadline);
+		String token = backChannelLogoutToken(contentTypes, body);
+		if (token == null)
+			return new OidcBackChannelLogoutResult.Rejected(OidcBackChannelLogoutResult.Reason.MALFORMED_REQUEST);
+		ProviderState provider;
+		try {
+			provider = logoutProvider(deadline);
+		} catch (VirtualMachineError fatal) {
+			throw fatal;
+		} catch (RuntimeException | Error unavailable) {
+			return OidcBackChannelLogoutResult.Unavailable.INSTANCE;
+		}
+		return provider.validator.verifyBackChannelLogout(token, deadline);
+	}
+
+	private static @Nullable String backChannelLogoutToken(@NonNull List<@NonNull String> contentTypes,
+			byte @NonNull [] body) {
+		if (body.length == 0 || body.length > 65_536 || contentTypes.size() != 1) return null;
+		String header = contentTypes.get(0);
+		if (header.length() > 1_024) return null;
+		MediaType type = MediaType.parse(header).orElse(null);
+		if (type == null || !type.getEssence().equals("application/x-www-form-urlencoded")
+				|| !type.hasUtf8OrNoCharset()) return null;
+		try {
+			List<String> tokens = QueryParameters.parse(StrictUtf8.decode(body)).getValues("logout_token");
+			return tokens.size() == 1 && !tokens.get(0).isEmpty() ? tokens.get(0) : null;
+		} catch (EncodingException malformed) {
+			return null;
+		}
+	}
 
 	/**
 	 * Explicitly retains this exact client's validated ID token as a logout hint. This does not extend identity
@@ -630,6 +788,7 @@ public final class OidcClient {
 		private final @Nullable OidcProviderMetadata metadata;
 		private @Nullable String clientId;
 		private ClientAuthentication authentication = ClientAuthentication.noneInstance();
+		private boolean deviceAuthenticationEnabled;
 		private @Nullable URI redirectUri;
 		private @Nullable URI postLogoutRedirectUri;
 		private Set<String> scopes = Set.of();
@@ -652,8 +811,10 @@ public final class OidcClient {
 		private OutboundUriPolicy policy = OutboundUriPolicy.defaultInstance();
 		private OidcObserver observer = OidcObserver.disabledInstance();
 		private OidcIssuerPolicy issuerPolicy = OidcIssuerPolicy.exactInstance();
+		private boolean requireBackChannelLogoutSessionId;
 		private IssuerParameterPolicy issuerParameterPolicy = IssuerParameterPolicy.METADATA_DRIVEN;
 		private boolean requirePkceAdvertised;
+		private boolean requirePushedAuthorizationRequests;
 		private boolean allowInsecureLoopback;
 		private boolean acknowledgeUnpatchedRuntime;
 		private Duration minimumTimeToLive = Limits.DISCOVERY_MINIMUM_TIME_TO_LIVE.getDefaultDuration();
@@ -864,6 +1025,22 @@ public final class OidcClient {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder issuerPolicy(@Nullable OidcIssuerPolicy value) { this.issuerPolicy = value == null ? OidcIssuerPolicy.exactInstance() : value; return this; }
+
+		/**
+		 * Requires a signed, nonempty, printable ASCII {@code sid} in the initial ID token for browser
+		 * or device sign-in and in every back-channel Logout Token. The original session ID remains the
+		 * logout selector across refresh. Enable this when the client registers
+		 * {@code backchannel_logout_session_required=true}.
+		 *
+		 * @param value true to require a session ID, or false or null to allow sign-in without one and subject-only logout
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder requireBackChannelLogoutSessionId(@Nullable Boolean value) {
+			this.requireBackChannelLogoutSessionId = Boolean.TRUE.equals(value);
+			return this;
+		}
+
 		/**
 		 * Sets the callback issuer policy.
 		 *
@@ -880,6 +1057,18 @@ public final class OidcClient {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder requirePkceAdvertised(@Nullable Boolean value) { this.requirePkceAdvertised = Boolean.TRUE.equals(value); return this; }
+
+		/**
+		 * Requires RFC 9126 pushed authorization requests for every browser authorization. A server that
+		 * requires PAR always uses it, regardless of this setting. A failed push ends the operation.
+		 * @param value true to require PAR, or null to use the server's requirement (the default)
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder requirePushedAuthorizationRequests(@Nullable Boolean value) {
+			this.requirePushedAuthorizationRequests = Boolean.TRUE.equals(value);
+			return this;
+		}
 		/**
 		 * Sets whether plain HTTP is allowed for literal loopback tests.
 		 *
@@ -924,17 +1113,28 @@ public final class OidcClient {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder discoveryCooldown(@Nullable Duration value) { this.discoveryCooldown = value == null ? Limits.DISCOVERY_COOLDOWN.getDefaultDuration() : Limits.DISCOVERY_COOLDOWN.require(value); return this; }
+		/** Enables OIDC device authentication for a client registered by its provider for that flow.
+		 * A device-only client can omit the browser redirect URI. This setting defaults to false.
+		 * @param value true to enable device authentication
+		 * @return this builder
+		 * @since 1.1.0
+		 */
+		public @NonNull Builder enableDeviceAuthentication(@Nullable Boolean value) {
+			this.deviceAuthenticationEnabled = Boolean.TRUE.equals(value);
+			return this;
+		}
+
 		/**
 		 * Validates issuer, explicit metadata and configuration without I/O or new threads.
 		 * @return the client
 		 * @since 1.0.0
 		 */
 		public @NonNull OidcClient build() {
-			if (this.clientId == null || this.redirectUri == null)
-				throw new IllegalStateException("An OIDC client requires a client ID and callback URI.");
+			if (this.clientId == null || (this.redirectUri == null && !this.deviceAuthenticationEnabled))
+				throw new IllegalStateException("An OIDC client requires a client ID and browser authentication requires a callback URI.");
 			if (this.clientId.isEmpty() || this.algorithms.isEmpty()
 					|| this.trustedAudiences.contains("") || this.trustedAuthorizedParties.contains(""))
-				throw new IllegalArgumentException("An OIDC client requires a client ID, callback URI and algorithm allowlist.");
+				throw new IllegalArgumentException("An OIDC client requires a nonempty client ID, algorithm allowlist and valid trust configuration.");
 			if (this.postLogoutRedirectUri != null) {
 				OidcLogoutSupport.callback(this.postLogoutRedirectUri, this.allowInsecureLoopback);
 				OidcLogoutSupport.client(this.clientId); OidcLogoutSupport.text(this.issuer, OidcLogoutSupport.FIELD_LIMIT);
@@ -955,6 +1155,7 @@ public final class OidcClient {
 			OAuthClient oauth = engine.clientId(this.clientId).clientAuthentication(this.authentication).redirectUri(this.redirectUri)
 					.scopes(this.scopes).resources(this.resources).issuerParameterPolicy(this.issuerParameterPolicy)
 					.requirePkceAdvertised(this.requirePkceAdvertised).pendingAuthorizationLifetime(this.pendingLifetime)
+					.requirePushedAuthorizationRequests(this.requirePushedAuthorizationRequests)
 					.httpClient(this.httpClient).outboundUriPolicy(this.policy).requestTimeout(this.requestTimeout)
 					.totalDeadline(this.totalDeadline).clock(this.clock).observer(this.observer)
 					.allowInsecureLoopback(this.allowInsecureLoopback).acknowledgeUnpatchedRuntime(this.acknowledgeUnpatchedRuntime).build();

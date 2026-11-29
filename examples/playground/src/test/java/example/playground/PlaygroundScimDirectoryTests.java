@@ -65,6 +65,23 @@ final class PlaygroundScimDirectoryTests {
         var valid=request(HttpMethod.PATCH,"/scim/alpha/v2/Users/u1",ADMIN,patch).copy().headers(headers->headers.put("If-Match",List.of("W/\"u1:1\""))).finish();assertEquals(200,app.handle(valid).getStatusCode());assertEquals(412,app.handle(valid).getStatusCode());
         assertEquals(409,app.handle(request(HttpMethod.DELETE,"/scim/alpha/v2/Users/u1",ADMIN,"").copy().headers(headers->headers.put("If-Match",List.of("W/\"u1:2\""))).finish()).getStatusCode());
     }
+    @Test void optionalSortValuesFollowDirectionBeforePagination() {
+        var app = directory();
+        String users = "/scim/alpha/v2/Users";
+        String missing = user("first", "").replace(",\"active\":true", "");
+        String assigned = user("second", ",\"displayName\":\"Named\"").replace("\"active\":true", "\"active\":false");
+        assertEquals(201, app.handle(request(HttpMethod.POST, users, ADMIN, missing)).getStatusCode());
+        assertEquals(201, app.handle(request(HttpMethod.POST, users, ADMIN, assigned)).getStatusCode());
+        for (String sortBy : List.of("displayName", "active")) {
+            for (String direction : List.of("ascending", "descending")) {
+                String query = "?sortBy=" + sortBy + "&sortOrder=" + direction + "&count=1";
+                var page = app.handle(request(HttpMethod.GET, users + query, READER, ""));
+                assertEquals(200, page.getStatusCode());
+                String expectedId = direction.equals("ascending") ? "u2" : "u1";
+                assertTrue(text(page).contains("\"id\":\"" + expectedId + "\""), sortBy + " " + direction);
+            }
+        }
+    }
     @Test void strictCredentialAndHeaderChannelsDoNotTrustRoleOrTenantHints(){
         var app=directory();assertEquals(401,app.handle(request(HttpMethod.GET,"/scim/alpha/v2/Users","unregistered-private-credential-00000000","")).getStatusCode());
         var lower=request(HttpMethod.GET,"/scim/alpha/v2/Users",READER,"").copy().headers(headers->headers.put("Authorization",List.of("bearer   "+READER))).finish();assertEquals(200,app.handle(lower).getStatusCode());

@@ -246,7 +246,7 @@ final class OAuthRc1CacheMutationTests {
             AuthorizationServerCache cache = authorization(server, clock, OAuthObserver.disabledInstance());
             server.script(PATH, TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200, document(server))));
             OAuthException first = onCaller(() -> assertThrows(OAuthException.class, () -> cache.get(deadline())));
-            assertEquals(OAuthException.Reason.NETWORK_FAILURE, first.getReason());
+            assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, first.getReason());
             assertNull(first.getCause()); assertFalse(first.toString().contains("TEST-ONLY-private-clock"));
             java.lang.reflect.Field flight = AuthorizationServerCache.class.getDeclaredField("flight");
             flight.setAccessible(true);
