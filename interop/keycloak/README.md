@@ -41,7 +41,7 @@ The headless test browser submits the real login form, handles secure session co
 ## Provider-initiated OIDC logout
 
 From the core checkout, build the candidate JAR with `mvn package` and pass its path to
-`bash interop/keycloak/run_backchannel_logout.sh target/revetsec-1.1.0-SNAPSHOT.jar`.
+`bash interop/keycloak/run_backchannel_logout.sh target/revetsec-1.1.0.jar`.
 The runner uses the pinned Keycloak 26.8.1 and Amazon Corretto runtime image digests in the script.
 Pull both images once before running it locally.
 

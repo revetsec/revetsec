@@ -111,6 +111,8 @@ public final class OidcSessionReference {
 					|| !Objects.equals(current.getMembers().get("sub"), this.continuityClaims.getMembers().get("sub"))
 					|| !Set.copyOf(claims.getAudiences()).equals(audiences(this.continuityClaims))
 					|| !Objects.equals(current.getMembers().get("azp"), this.continuityClaims.getMembers().get("azp"))) throw mismatch();
+			if (current.getMembers().containsKey("sid")
+					&& !Objects.equals(current.getMembers().get("sid"), this.continuityClaims.getMembers().get("sid"))) throw mismatch();
 			Instant issuedAt = claims.getIssuedAt().orElseThrow();
 			if (issuedAt.isBefore(JsonFields.numericDate(this.continuityClaims, "iat").orElseThrow())) throw mismatch();
 			if (current.getMembers().containsKey("auth_time") && !JsonFields.numericDate(current, "auth_time")
@@ -193,7 +195,9 @@ public final class OidcSessionReference {
 			if (subject.isEmpty() || subject.length() > 255 || subject.chars().anyMatch(c -> c > 0x7f)) throw new IllegalArgumentException();
 			if (!audiences(claims).contains(client) || JsonFields.numericDate(claims, "iat").isEmpty()) throw new IllegalArgumentException();
 			JsonFields.numericDate(claims, "auth_time");
-			for (String name : List.of("azp", "sid")) if (claims.getMembers().containsKey(name) && !(claims.getMembers().get(name) instanceof JsonString)) throw new IllegalArgumentException();
+			if (claims.getMembers().containsKey("azp") && !(claims.getMembers().get("azp") instanceof JsonString)) throw new IllegalArgumentException();
+			JsonValue sid = claims.getMembers().get("sid");
+			if (sid != null && (!(sid instanceof JsonString valueSid) || !IdTokenValidator.validSessionSelector(valueSid.getValue()))) throw new IllegalArgumentException();
 			if (!(envelope.getMembers().get("required_acr_values") instanceof JsonArray values)) throw new IllegalArgumentException();
 			Set<String> required = new HashSet<>();
 			for (JsonValue item : values.getElements()) {

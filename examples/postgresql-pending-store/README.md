@@ -1,6 +1,6 @@
 # PostgreSQL storage examples
 
-The store conformance kit runs four pending-authorization checks and seven passkey checks against these PostgreSQL recipes. Run them before the separate cross-JVM restore exercise below. [PostgreSQL store suites](../../store-conformance/README.md#run-the-postgresql-store-suites)
+The store conformance kit exercises single-use pending authorizations, concurrent passkey mutations, and independent clock and recovery generation changes against these PostgreSQL recipes. Run them before the separate cross-JVM restore exercise below. [PostgreSQL store suites](../../store-conformance/README.md#run-the-postgresql-store-suites)
 
 ## Build the Java recipes
 

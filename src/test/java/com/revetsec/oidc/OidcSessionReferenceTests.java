@@ -84,6 +84,7 @@ final class OidcSessionReferenceTests {
 		cases.add(new Case("empty issuer",m->editClaims(m,c->c.put("iss",JsonString.fromValue("")))));
 		cases.add(new Case("empty subject",m->editClaims(m,c->c.put("sub",JsonString.fromValue("")))));cases.add(new Case("long subject",m->editClaims(m,c->c.put("sub",JsonString.fromValue("s".repeat(256))))));cases.add(new Case("unicode subject",m->editClaims(m,c->c.put("sub",JsonString.fromValue("é")))));
 		cases.add(new Case("empty aud",m->editClaims(m,c->c.put("aud",JsonArray.fromElements(List.of())))));cases.add(new Case("mistyped aud element",m->editClaims(m,c->c.put("aud",JsonArray.fromElements(List.of(JsonNumber.fromValue(1L)))))));
+		for (String sid : List.of("", "référence", "session\n")) cases.add(new Case("invalid sid "+sid.length(),m->editClaims(m,c->c.put("sid",JsonString.fromValue(sid)))));
 		for(String field:List.of("azp","sid","auth_time"))cases.add(new Case("wrong optional type "+field,m->editClaims(m,c->c.put(field,JsonBoolean.trueInstance()))));
 		cases.add(new Case("raw nonce",m->editClaims(m,c->c.put("nonce",JsonString.fromValue("TEST-ONLY-secret")))));cases.add(new Case("email field",m->editClaims(m,c->c.put("email",JsonString.fromValue("TEST-ONLY-secret")))));cases.add(new Case("iat outside supported range",m->editClaims(m,c->c.put("iat",JsonNumber.fromValue(Long.MAX_VALUE)))));
 		return cases.stream().map(test->DynamicTest.dynamicTest(test.name(),()->{
@@ -112,15 +113,15 @@ final class OidcSessionReferenceTests {
 			String storage = OidcRefreshTests.login(server, OidcRefreshTests.builder(server).build(), CLOCK).reference().toSerializedForm();
 			Map<String, JsonValue> fields = new LinkedHashMap<>(parse(storage).getMembers());
 			for (String character : List.of("s", "é")) {
-				editClaims(fields, c -> c.put("sid", JsonString.fromValue("")));
+				editClaims(fields, c -> c.put("azp", JsonString.fromValue("")));
 				int base = JsonObject.fromMembers(fields).toJson().getBytes(StandardCharsets.UTF_8).length;
 				int width = character.getBytes(StandardCharsets.UTF_8).length;
 				String padding = character.repeat((64 * 1_024 - base) / width) + "s".repeat((64 * 1_024 - base) % width);
-				editClaims(fields, c -> c.put("sid", JsonString.fromValue(padding)));
+				editClaims(fields, c -> c.put("azp", JsonString.fromValue(padding)));
 				String exact = JsonObject.fromMembers(fields).toJson();
 				assertEquals(64 * 1_024, exact.getBytes(StandardCharsets.UTF_8).length);
 				assertEquals(exact, assertInstanceOf(OidcSessionReferenceParseResult.Succeeded.class, OidcSessionReference.fromSerializedFormResult(exact)).getReference().toSerializedForm());
-				editClaims(fields, c -> c.put("sid", JsonString.fromValue(padding + "s")));
+				editClaims(fields, c -> c.put("azp", JsonString.fromValue(padding + "s")));
 				assertInvalid(JsonObject.fromMembers(fields).toJson());
 			}
 		}

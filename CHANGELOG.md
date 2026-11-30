@@ -4,76 +4,41 @@ All notable changes to Revetsec are recorded in this file.
 
 Each release gets a `## X.Y.Z (YYYY-MM-DD)` heading with Added, Changed, Fixed, Security and Migration Notes sections as needed. A released security fix names its GHSA or CVE ID when assigned; pre-release hardening without an advisory names its review. Changes that reject previously accepted insecure input, or that remove an algorithm from a default, are listed under Security (see the security-tightening policy in [COMPATIBILITY.md](COMPATIBILITY.md)).
 
-## Unreleased
+## 1.1.0 (2026-11-30)
 
 ### Added
 
-- Checked OAuth and OIDC authorization errors return the original application data, including when the user declines consent.
-- OAuth and OIDC browser login can return a typed start result that distinguishes a prepared redirect, a PAR endpoint rejection, an unavailable dependency and a validation failure.
-- OIDC clients can start provider-hosted signup with `prompt("create")` when the provider advertises the capability. It works with direct and pushed authorization requests.
-- OAuth and OIDC clients support pushed authorization requests (PAR) for browser login. Enable PAR per client, or let provider metadata require it. See the [OAuth client guide](docs/oauth-client.md#pushed-authorization-requests).
-- Applications can check a pushed request URI's remaining lifetime after storing pending state with `AuthorizationRedirect.getRemainingPushedRequestUriLifetime()`.
-- An OIDC registration can require a session ID with `requireBackChannelLogoutSessionId(true)`. Initial browser and device sign-in then require a usable signed session ID that a subsequent back-channel Logout Token can identify.
-- OpenID Connect relying parties can receive provider-initiated Back-Channel Logout, verify a signed logout token and pass its session selectors to the application. See the [logout guide](docs/oidc-logout.md#receive-a-provider-initiated-logout).
-- The separate [store conformance kit](store-conformance/README.md) supplies JUnit contract tests for application-owned WebAuthn, TOTP, OAuth authorization-server and browser-bound pending authorization stores.
-- Applications can opt in to OIDC device sign-in with a provider that issues ID tokens for the device grant. A successful poll returns a verified identity and credentials. See the [device sign-in example](docs/oauth-client.md#sign-in-with-a-verified-openid-connect-identity).
-- OAuth clients can start the RFC 8628 device authorization grant, show the provider's verification instructions and poll or cancel. See the [Java 17 CLI example](examples/device-authorization/README.md).
-- OAuth clients can opt in to Google's device authorization response format and polling behavior per client. See the [OAuth client guide](docs/oauth-client.md#device-authorization-for-terminal-applications).
-- SAML logins can request and require a persistent subject NameID with `requirePersistentNameId(true)`. Upgrade callback readers before enabling the option. See the [SAML guide](docs/saml-sp.md).
-- SAML service providers can replace approved identity-provider metadata while running and enforce both metadata expiry and acquisition age. Applications can schedule refresh from the metadata’s `cacheDuration`. See the [metadata rollover example](examples/saml-metadata-rollover/README.md).
-- The [PostgreSQL back-channel logout example](examples/postgresql-backchannel-logout/README.md) records delivery and session termination in one transaction. It coordinates login callbacks with logout so a delayed callback cannot reopen a terminated session.
+- OAuth and OIDC browser clients support [pushed authorization requests (PAR)](docs/oauth-client.md#pushed-authorization-requests). The typed start result distinguishes a prepared redirect, provider rejection, validation failure, and unavailability. Applications can check how long a pushed reference has left after saving pending state.
+- OIDC clients support [provider-hosted signup](docs/oidc-flow-assurance.md#provider-hosted-signup) with providers that advertise the `create` prompt. A malformed optional signup or back-channel logout advertisement leaves other sign-in flows available. Checked OAuth and OIDC callback errors return the original application data, including after a user declines consent.
+- OAuth clients support [device authorization](examples/device-authorization/README.md), including Auth0 polling responses and an opt-in Google device profile. OIDC clients can obtain a verified identity from a provider that issues ID tokens for device grants.
+- OIDC relying parties can verify [Back-Channel Logout](docs/oidc-logout.md#receive-a-provider-initiated-logout) and require a signed provider session ID at sign-in. The Soklet and Servlet adapters handle the HTTP request and acknowledgement. The [PostgreSQL example](examples/postgresql-backchannel-logout/README.md) coordinates logout deliveries with overlapping logins.
+- SAML service providers can require persistent subject NameIDs and [rotate approved IdP metadata](examples/saml-metadata-rollover/README.md) while running. Rollover enforces expiry and acquisition age and exposes the provider's refresh hint.
+- The [JUnit store conformance kit](store-conformance/README.md) tests WebAuthn, TOTP, OAuth issuer, and pending login stores on the classpath or module path. WebAuthn and TOTP coverage includes concurrent conditional writes and controlled-authority tests for outages and generation changes.
 
 ### Fixed
 
-- OIDC UserInfo reports `CLOCK_UNAVAILABLE` when the clock fails during access-token freshness or signed-claim checks. It checks the caller's deadline and interruption before returning claims.
-- Resource-server discovery preserves the provider's HTTP status if the clock cannot interpret a retry date. A clock failure after a successful response allows a fresh discovery attempt after recovery.
-- OAuth callbacks check pending-state freshness across storage or unsealing. The in-memory store preserves a pending login when the caller is interrupted or the clock fails before removal.
-- SAML login rechecks assertion expiry after replay admission and after the terminal observer. The Playground requires at least one whole second of browser-session lifetime before committing a successful login.
-- OAuth recognizes resource-indicator rejections as `INVALID_TARGET` and Microsoft Entra device cancellations as `ACCESS_DENIED`.
-- PAR references, device grants and access tokens measure their lifetimes from transport submission. Device sign-in returns an expired result when the first permitted poll would reach or exceed the grant deadline.
-- OAuth token responses ignore retry hints on success. Error responses preserve the endpoint outcome when the application clock cannot interpret a date-based hint. Browser callbacks report clock outages through `CLOCK_UNAVAILABLE` and check clock availability before consuming pending state.
-- OIDC reports `CLOCK_UNAVAILABLE` if the application clock fails during ID-token validation for browser login, device sign-in or refresh.
-- Client-credentials renewal preserves a token endpoint rejection or throttle and its cooldown if the clock fails while checking a cached token for fallback.
-- Cached OAuth client-credentials, discovery and OIDC UserInfo failures report the remaining provider retry delay. UserInfo releases its recovery slot when the application clock fails and reads the clock for a retry hint only when interpreting an HTTP date.
-- OAuth and OIDC browser login starts check pending-state expiry, interruption and the operation deadline before returning a redirect. They reject fixed endpoint parameters that change the response mode or supply omitted protocol fields, and preserve routing values ending in a literal question mark.
-- SAML Redirect and POST login and logout starts recheck pending-state freshness before handing the request to the caller, including after the terminal observer.
-- SCIM individual resource-type discovery accepts the advertised ID, or the type name when no ID is configured. Service providers reject registrations that would claim the same lookup value. The Playground sorts missing SCIM attributes last in ascending order and first in descending order.
-- OIDC UserInfo checks access-token lifetime at submission for original and refreshed tokens. SCIM cursor pages reject a total smaller than the number of returned resources. On a first page with a known total and a positive count, the next cursor must agree with the number of remaining resources.
-- Playground checks the browser session and pending flow before returning an OIDC or SAML login redirect. OIDC login and both SAML logout bindings require at least one whole second for their callback cookies. Each SAML logout attempt clears its own correlation cookies. The barebones OIDC example uses a binding cookie per login attempt, so a delayed cancellation response can only clear its own binding.
-- Release evidence from a successful artifact build can be verified when another job in its matrix succeeded on a later attempt.
-- OAuth, OIDC and protected-resource metadata caches expire entries after their elapsed lifetime even if the system clock moves backward.
-- A delayed SAML callback in the Playground preserves the newer login in the same browser.
-- Release receipt verification checks the provenance and SBOM evidence recorded for the run and accepts both supported Maven Central origins throughout the verification process.
-- Device authorization can resume after a temporary clock or client signing-key failure before the token request is sent. Client-credentials renewal honors elapsed time even when the wall clock moves backward.
-- The OIDC examples preserve a newer login when a delayed callback arrives. Playground uses the provider selected at login and handles sessions that expire during the token exchange.
-- Playground bounds the age of SAML provider metadata across restarts. The packaged-example verifier selects the current core checkout and the SCIM fixture uses Soklet’s public server lifecycle.
-- Release verification covers the store kit alongside core and the three adapters, checks installation examples and the approved Soklet coordinate, and publishes complete receipts without overwriting earlier evidence.
-- Back-channel logout returns an unavailable result when the validation clock or key source cannot supply the inputs needed to verify the request.
-- OAuth client-credentials discovery accepts a token-only server, and discovery backoff honors a provider's bounded `Retry-After`. The Google device profile requires an effective scope before contacting the provider.
-- SAML rollover preserves the reconciliation signal for consumed requests and checks endpoint and signing-key support before replacing a connection. The Playground observes metadata expiry, and the metadata parser recognizes both XML spellings of a true Shibboleth `regexp` attribute.
-- Store conformance checks cover TOTP record versions, WebAuthn read-only predicates, and atomic multi-record OAuth writes. The kit installation example specifies its matching JUnit engine.
-- Client-credentials cache lookup and renewal share the caller's deadline, including time spent waiting for another caller's clock read. Interrupted callers can leave that wait immediately.
-- An OAuth browser callback reports endpoint drift if the provider withdraws its browser authorization endpoint while login is in progress. Device polling also checks for cancellation before submitting the token request.
-- A temporary discovery failure before a device token request leaves the grant available for polling. Slow start responses report expiry before displaying a code. Device polling honors HTTP-date retry delays, and client-credentials renewals share the provider's bounded `Retry-After` across callers.
-- The SAML Playground accepts providers that offer Redirect login and POST-only logout when the application selects POST logout.
-- The SAML Playground caps local sessions at the assertion's session expiry and prevents a delayed first login from reopening a matching session after provider logout. Browser POST origin checks use the serialized origin of the configured endpoint.
-- SAML metadata can advertise SAML 1.x alongside the accepted SAML 2.0 role. Metadata parsing and connection configuration reject out-of-range endpoint ports.
-- Rejecting a scope or resource replacement preserves the OAuth request builder's previous configuration.
-- OAuth and OIDC client construction defers secure-random initialization until its first use, so building a client on IBM Semeru 21 no longer starts cryptography-provider threads.
-- The store kit has its own Java module and package, `com.revetsec.conformance.store`.
-- The barebones and Playground OIDC login examples return HTTP 503 for pending-store failures. The barebones example configures outbound authorization origins separately from the inbound callback form origin and checks the discovered destination before saving a login.
-- Client-credentials tokens keep their original lifetime across a clock rollback. Contended discovery reads honor caller deadlines and interruption. A cached discovery failure preserves the remaining retry delay, and interrupting a device poll before submission preserves the grant.
-- The barebones OIDC example reserves the browser session until its login callback completes. The Playground separately configures OIDC navigation and form-post origins, permits the selected SAML logout destination in its form policy and preserves logout correlation after the login expires.
-- SAML service-provider configuration rejects invalid ports on local assertion and logout receivers.
-- Mixed releases can reuse a retained artifact’s original signing receipt. Release verification uses a repository signing key, checks the signed Javadoc artifacts, and allows the website and hosted documentation to ship on their own schedules.
-- Release preflight checks the store kit, consumer and installation example against the selected core version. The security-claims owner approves the exact audit for the release, and final approval follows all prerequisite approvals.
+- OAuth client-credentials discovery accepts a provider with only a token endpoint. Browser authorization reports invalid metadata when discovery supplies no browser endpoint. OAuth recognizes resource-indicator errors as `INVALID_TARGET`.
+- OAuth, OIDC and protected-resource discovery bound cached metadata by elapsed time across wall-clock changes. Login discovery can recover immediately from a local clock failure. One caller's discovery timeout no longer imposes its own failure on another caller with time remaining.
+- Provider errors retain their HTTP status when a clock failure prevents parsing a retry date. Cached discovery, client-credentials and UserInfo failures report the remaining retry delay. Client-credentials renewal honors the provider's bounded delay, the caller's deadline and the token's original lifetime.
+- OIDC ID-token and UserInfo validation report clock outages explicitly. UserInfo checks access-token lifetime at submission. OAuth callbacks and SAML browser starts recheck pending-state lifetime across application or store calls. OAuth and OIDC callbacks allow up to five seconds of clock difference between nodes when checking creation time. The original expiry still applies.
+- SAML login rechecks assertion expiry after replay admission and before releasing the result. The metadata parser accepts SAML 2.0 alongside other advertised protocols.
+- SCIM cursor pages check the supplied total against the returned page and continuation. The Playground sorts missing SCIM attributes last in ascending order and first in descending order.
+- The OIDC and SAML examples keep delayed callbacks from clearing a newer login, check session lifetimes before setting cookies, and enforce their configured navigation and form-post origins. The SAML Playground caps local sessions at the assertion's session expiry.
+- OAuth and OIDC client construction defers secure-random initialization until first use.
+
+### Security
+
+- OIDC ID-token validation rejects tokens carrying an `events` claim. Sign-in, refresh and back-channel logout validate supplied session identifiers consistently. A refresh can omit the identifier and retain the original session binding.
+- OAuth and OIDC browser starts reject fixed provider endpoint parameters that override request or response-mode settings. Browser callbacks reject an authorization endpoint withdrawn during the flow.
+- SAML connection setup and metadata rollover validate every configured IdP signing key against the verifier's supported key parameters. SSO and logout endpoints require valid port numbers. These changes are covered by the 1.1.0 pre-release review.
 
 ### Migration Notes
 
-- **Upgrading from 1.0.0.** Replace `TokenResponse.getReceivedAt()` with `getRequestStartedAt()` and recompile callers. Expiry remains anchored to the start of the request, so time spent waiting for the response reduces the token’s remaining lifetime.
-- **Device authorization preview.** Handle `DeviceTokenPollResult.Retryable` in the polling loop. Use `getReason()` to distinguish a provider awaiting user approval from a temporary service or client-key failure. Wait for `getRetryAfter()` before polling again. See the [CLI example](examples/device-authorization/DeviceAuthorizationExample.java).
-- **SAML rollover preview.** Pass an immutable `SamlRolloverPolicy` to the five-argument `SamlIdentityProviderRollover.fromConnection` factory in place of a builder callback. The four-argument factory supplies the default policy. See the [policy example](docs/saml-sp.md#rotate-approved-metadata-without-restarting-the-sp).
-- ID-token validation rejects tokens carrying an `events` claim. Send provider logout tokens to the back-channel endpoint.
+- Replace `TokenResponse.getReceivedAt()` with `getRequestStartedAt()` and recompile callers before upgrading. Existing binaries that invoke the old method fail at runtime. Token expiry is measured from request submission.
+- Route provider logout tokens to the back-channel endpoint. A supplied `sid` must be a nonempty printable ASCII string. Refresh rejects a changed or newly introduced `sid`. Require fresh sign-in for stored references containing a previously accepted malformed value.
+- Check every SAML IdP signing key before upgrading. One unsupported key rejects the connection, even if it also contains valid keys. RSA requires a 2048–16384-bit modulus and an odd exponent of at least 65537. EC supports P-256, P-384 and P-521. Upgrade callback readers before enabling persistent NameIDs.
+- For individual SCIM resource-type discovery, look up the advertised ID. The name is the lookup key only when that type has no explicit ID. Registrations must have distinct effective lookup keys.
+- Token-only OAuth metadata is valid for client credentials. For an optional browser endpoint, use `getBrowserAuthorizationEndpoint()`. The legacy `getAuthorizationEndpoint()` accessor requires that endpoint to exist.
 
 ## 1.0.0 (2026-11-16)
 

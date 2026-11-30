@@ -30,6 +30,7 @@ final class ResourceCacheCancellationTests extends DiscoveryCacheCancellationChe
                 Duration.ofSeconds(1), Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ofSeconds(30), value -> value, System::nanoTime);
         return cache::get;
     }
+    @Override protected boolean waitersRetryCancelledDiscovery() { return false; }
     @Override protected @NonNull String metadataPath() { return "/.well-known/oauth-authorization-server"; }
     @Override protected @NonNull String cacheClassName() { return ResourceServerMetadataCache.class.getName(); }
 }

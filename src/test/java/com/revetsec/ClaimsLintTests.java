@@ -43,8 +43,8 @@ import java.util.stream.Collectors;
  * <p>
  * Scanned text:
  * <ul>
- *   <li>every {@code *.md} file in the repository, except {@code release/SECURITY_CLAIMS_AUDIT.md} (it lists
- *   rejected claims) and the seeded violations under {@code src/test/resources/contract-fixtures/};</li>
+ *   <li>every {@code *.md} file in the repository, except the seeded violations under
+ *   {@code src/test/resources/contract-fixtures/};</li>
  *   <li>everything that ends up in the published Javadoc: documentation comments in {@code src/main/java}
  *   ({@code /** *}{@code /} and Markdown {@code ///} comments), {@code package.html} files and HTML under
  *   {@code doc-files/} there, and the HTML under {@code src/main/javadoc/} (the overview page);</li>
@@ -74,7 +74,6 @@ import java.util.stream.Collectors;
  */
 final class ClaimsLintTests {
 	static final String ALLOWLIST_FILE = "claims-allowlist.txt";
-	static final String CLAIMS_AUDIT_FILE = "release/SECURITY_CLAIMS_AUDIT.md";
 	static final String CONTRACT_FIXTURES = "src/test/resources/contract-fixtures/";
 
 	/**
@@ -148,8 +147,7 @@ final class ClaimsLintTests {
 
 		for (Path file : ContractSupport.repositoryFiles(repositoryRoot)) {
 			String relativePath = ContractSupport.relativePath(repositoryRoot, file);
-			if (relativePath.equals(CLAIMS_AUDIT_FILE)
-					|| excludedPrefixes.stream().anyMatch(relativePath::startsWith))
+			if (excludedPrefixes.stream().anyMatch(relativePath::startsWith))
 				continue;
 
 			if (LOGO_FILE.matcher(ContractSupport.fileName(file)).matches()) {

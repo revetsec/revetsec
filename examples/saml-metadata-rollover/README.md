@@ -20,6 +20,9 @@ metadata file path. Use the actual timestamps and files from your approved
 retrievals. Enter `status` to check whether the current snapshot can be used.
 Enter `refresh` to see the UTC time by which to retrieve the next snapshot. This
 includes any applicable metadata `cacheDuration` measured from the retrieval time.
+An automated scheduler should enforce a minimum interval between fetches even
+when a successful retrieval returns an immediately due hint. The `status`
+command shows whether the current snapshot is still valid while waiting.
 Enter `login` to prepare a real Redirect AuthnRequest using that snapshot. The
 console prints only the destination origin and path, then discards the pending
 request. Use metadata that permits unsigned Redirect AuthnRequests for this

@@ -377,14 +377,14 @@ final class PlaygroundSamlTests {
                 requireNonNull(session.samlLogout).sealed);
     }
 
-    private static void applyCookies(@NonNull Map<String, String> jar, @NonNull Response response) {
+    private static void applyCookies(@NonNull Map<@NonNull String, @NonNull String> jar, @NonNull Response response) {
         for (ResponseCookie cookie : response.getCookies()) {
             if (cookie.getMaxAge().orElseThrow().isZero()) jar.remove(cookie.getName());
             else jar.put(cookie.getName(), cookie.getValue().orElseThrow());
         }
     }
 
-    private static @NonNull Request withCookies(@NonNull Request request, @NonNull Map<String, String> jar) {
+    private static @NonNull Request withCookies(@NonNull Request request, @NonNull Map<@NonNull String, @NonNull String> jar) {
         String header = jar.entrySet().stream().map(pair -> pair.getKey() + "=" + pair.getValue())
                 .collect(java.util.stream.Collectors.joining("; "));
         return request.copy().headers(headers -> headers.put("Cookie", List.of(header))).finish();

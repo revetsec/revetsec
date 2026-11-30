@@ -406,11 +406,16 @@ final class DeviceAuthorizationTests {
 			assertRetry(grant, DeviceTokenPollResult.RetryReason.NETWORK_FAILURE, 10);
 			assertRetry(grant, DeviceTokenPollResult.RetryReason.INTERVAL_NOT_ELAPSED, 10);
 			assertEquals(1, server.getHitCount("/token"));
-			server.script("/token", TestHttpsServer.Script.fromResponse(error("expired_token")));
+			server.script("/token", TestHttpsServer.Script.fromSequence(List.of(
+					error("slow_down"), error("authorization_pending"), error("expired_token"))));
+			advance(now, 10);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.SLOW_DOWN, 10);
+			advance(now, 10);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING, 10);
 			advance(now, 10);
 			assertEquals(DeviceTokenPollResult.Reason.EXPIRED, assertInstanceOf(DeviceTokenPollResult.Closed.class, grant.pollResult()).getReason());
 			assertEquals(DeviceTokenPollResult.Reason.EXPIRED, assertInstanceOf(DeviceTokenPollResult.Closed.class, grant.pollResult()).getReason());
-			assertEquals(2, server.getHitCount("/token"));
+			assertEquals(4, server.getHitCount("/token"));
 		}
 	}
 
@@ -540,6 +545,94 @@ final class DeviceAuthorizationTests {
 		}
 	}
 
+	@Test void deviceGrantAcceptsAuth0TokenErrorStatuses() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			server.script("/token", TestHttpsServer.Script.fromSequence(List.of(
+					json(403, "{\"error\":\"authorization_pending\"}"),
+					json(429, "{\"error\":\"slow_down\"}"),
+					json(403, "{\"error\":\"authorization_pending\"}"),
+					json(403, "{\"error\":\"expired_token\"}"),
+					json(401, "{\"error\":\"authorization_pending\"}"))));
+			var now = new AtomicLong();
+			var grant = timed(server, now);
+			advance(now, 5);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING, 5);
+			advance(now, 5);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.SLOW_DOWN, 10);
+			advance(now, 10);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING, 10);
+			advance(now, 10);
+			assertEquals(DeviceTokenPollResult.Reason.EXPIRED, assertInstanceOf(DeviceTokenPollResult.Closed.class, grant.pollResult()).getReason());
+
+			var other = timed(server, now);
+			advance(now, 5);
+			assertEquals(401, assertThrows(OAuthErrorResponseException.class, other::pollResult).getStatus());
+			assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, other.pollResult()).getReason());
+		}
+	}
+
+	@Test void expiringDeviceDiscoveryLetsClientCredentialsFinishWithinItsOwnDeadline() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			String path = "/.well-known/oauth-authorization-server";
+			var client = OAuthClient.withIssuer(server.getBaseUri().toString()).clientId("terminal")
+					.clientAuthentication(ClientAuthentication.fromClientSecretBasic("fixture"))
+					.httpClient(TestTls.httpClient()).build();
+			var source = ClientCredentialsTokenSource.withClient(client).scopes(Set.of("read")).build();
+			String doc = "{\"issuer\":\"" + server.getBaseUri() + "\",\"token_endpoint\":\"" + server.uri("/token")
+					+ "\",\"device_authorization_endpoint\":\"" + server.uri("/device") + "\"}";
+			var metadataResponse = json(200, doc);
+			var held = TestHttpsServer.HeldScript.fromResponse(metadataResponse);
+			server.script(path, held);
+			server.script("/token", TestHttpsServer.Script.fromResponse(json(200, TOKENS)));
+			var now = new AtomicLong();
+			var device = timed(client, metadata(server), now);
+			advance(now, 117);
+			var poll = new FutureTask<>(device::pollResult);
+			var credentials = new FutureTask<>(source::getAccessTokenResult);
+			var leader = new Thread(poll);
+			var follower = new Thread(credentials);
+			try {
+				leader.start();
+				assertTrue(held.awaitHeldCount(1, Duration.ofSeconds(2)));
+				server.script(path, TestHttpsServer.Script.fromResponse(metadataResponse));
+				follower.start();
+				assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+					while (java.util.Arrays.stream(follower.getStackTrace()).noneMatch(frame ->
+							frame.getClassName().equals(AuthorizationServerCache.class.getName())
+									&& frame.getMethodName().equals("await"))) TimeUnit.MILLISECONDS.sleep(1);
+				});
+				assertInstanceOf(DeviceTokenPollResult.Retryable.class, poll.get(5, TimeUnit.SECONDS));
+				var token = assertInstanceOf(AccessTokenAcquisitionResult.Succeeded.class, credentials.get(5, TimeUnit.SECONDS)).getAccessToken();
+				assertSame(token, assertInstanceOf(AccessTokenAcquisitionResult.Succeeded.class, source.getAccessTokenResult()).getAccessToken());
+				assertEquals(2, server.getHitCount(path));
+				assertEquals(1, server.getHitCount("/token"));
+				assertEquals(List.of("client_credentials"), QueryParameters.parse(server.getRequests("/token").get(0).getBodyAsString()).getValues("grant_type"));
+			} finally {
+				held.release();
+				leader.interrupt(); follower.interrupt();
+				leader.join(5000); follower.join(5000);
+			}
+		}
+	}
+
+	@Test void discoveryTransportTimeoutKeepsTheTokenPollingInterval() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			String path = "/.well-known/oauth-authorization-server";
+			server.script(path, TestHttpsServer.Script.fromTarpit());
+			var client = OAuthClient.withIssuer(server.getBaseUri().toString()).clientId("terminal")
+					.clientAuthentication(ClientAuthentication.noneInstance()).requestTimeout(Duration.ofSeconds(1))
+					.httpClient(TestTls.httpClient()).build();
+			var now = new AtomicLong();
+			var grant = timed(client, metadata(server), now);
+			advance(now, 5);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.NETWORK_FAILURE, 5);
+			advance(now, 5);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.NETWORK_FAILURE, 5);
+			assertEquals(1, server.getHitCount(path));
+			assertEquals(0, server.getHitCount("/token"));
+		}
+	}
+
 	@Test void googleSlowDownIsScopedToDocumentedStatusCodesAndHonorsRetryAfterOnce() throws Exception {
 		try (var server = TestHttpsServer.start()) {
 			var metadata = metadata(server);
@@ -564,7 +657,7 @@ final class DeviceAuthorizationTests {
 			assertEquals(OAuthEndpointError.ACCESS_DENIED, assertInstanceOf(DeviceTokenPollResult.Rejected.class, grant.pollResult()).getError());
 			var strict = timed(server, now);
 			advance(now, 5);
-			assertEquals(OAuthEndpointError.AUTHORIZATION_PENDING, assertInstanceOf(DeviceTokenPollResult.Rejected.class, strict.pollResult()).getError());
+			assertEquals(428, assertThrows(OAuthErrorResponseException.class, strict::pollResult).getStatus());
 		}
 	}
 

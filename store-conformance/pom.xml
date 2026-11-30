@@ -19,7 +19,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec-store-conformance</artifactId>
-  <version>1.1.0-SNAPSHOT</version>
+  <version>1.1.0</version>
   <name>Revetsec store conformance tests</name>
   <description>JUnit contract tests for application implementations of the Revetsec WebAuthn, TOTP, OAuth issuer and pending authorization stores.</description>
   <url>https://www.revetsec.com</url>
@@ -31,12 +31,12 @@
     <connection>scm:git:https://github.com/revetsec/revetsec.git</connection>
     <developerConnection>scm:git:git@github.com:revetsec/revetsec.git</developerConnection>
     <url>https://github.com/revetsec/revetsec</url>
-    <tag>HEAD</tag>
+    <tag>v1.1.0</tag>
   </scm>
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.build.outputTimestamp>2026-09-01T00:00:00Z</project.build.outputTimestamp>
-    <central.skipUpload>true</central.skipUpload>
+    <central.skipUpload>false</central.skipUpload>
     <maven.compiler.release>17</maven.compiler.release>
   </properties>
   <dependencies>

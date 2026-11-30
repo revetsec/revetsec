@@ -25,6 +25,7 @@ import com.revetsec.json.JsonNumber;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
+import com.revetsec.internal.oauth.OAuthClock;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -74,7 +75,7 @@ final class TokenResponseParser {
 			if (members.containsKey("error")) {
 				String error = safeErrorString(object);
 				throw OAuthErrorResponseException.fromResponse(status, error,
-						OAuthHttpErrors.retryAfter(response, dateReference));
+						OAuthClock.retryAfter(response, dateReference));
 			}
 			String value = requiredString(members, "access_token");
 			if (!isVisibleAscii(value))
@@ -118,7 +119,7 @@ final class TokenResponseParser {
 						if (googleDeviceAuthorization && response.status() == 403 && !object.getMembers().containsKey("error")
 								&& object.getMembers().get("error_code") instanceof JsonString quota
 								&& "rate_limit_exceeded".equals(quota.getValue()))
-							return OAuthErrorResponseException.fromGoogleDeviceQuota(OAuthHttpErrors.retryAfter(response, dateReference));
+							return OAuthErrorResponseException.fromGoogleDeviceQuota(OAuthClock.retryAfter(response, dateReference));
 						code = safeErrorString(object);
 					}
 				} catch (JsonParseException ignored) {
@@ -126,7 +127,7 @@ final class TokenResponseParser {
 				}
 			}
 			return OAuthErrorResponseException.fromResponse(response.status(), code,
-					OAuthHttpErrors.retryAfter(response, dateReference));
+					OAuthClock.retryAfter(response, dateReference));
 		} finally {
 			Arrays.fill(body, (byte) 0);
 		}

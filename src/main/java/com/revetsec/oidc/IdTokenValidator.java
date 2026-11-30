@@ -238,10 +238,10 @@ final class IdTokenValidator {
 			throw failure(OidcValidationException.Reason.INSUFFICIENT_ACR);
 		validateAuthenticationMethods(claims);
 		String sessionId = stringClaim(claims, "sid");
-		if (this.requireBackChannelLogoutSessionId && original == null) {
-			if (sessionId == null) throw failure(OidcValidationException.Reason.MISSING_CLAIM);
-			if (!validSessionSelector(sessionId)) throw failure(OidcValidationException.Reason.ID_TOKEN_MALFORMED);
-		}
+		if (sessionId == null && this.requireBackChannelLogoutSessionId && original == null)
+			throw failure(OidcValidationException.Reason.MISSING_CLAIM);
+		if (sessionId != null && !validSessionSelector(sessionId))
+			throw failure(OidcValidationException.Reason.ID_TOKEN_MALFORMED);
 
 		Instant authenticationTime;
 		try {
@@ -316,7 +316,7 @@ final class IdTokenValidator {
 		return new OidcBackChannelLogoutResult.Verified(this.issuer, subject, sessionId, tokenId, issuedAt);
 	}
 
-	private static boolean validSessionSelector(@NonNull String value) {
+	static boolean validSessionSelector(@NonNull String value) {
 		return !value.isEmpty() && value.chars().allMatch(c -> c >= 0x20 && c <= 0x7e);
 	}
 

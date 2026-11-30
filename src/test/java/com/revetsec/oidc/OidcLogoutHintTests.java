@@ -84,7 +84,7 @@ final class OidcLogoutHintTests {
 			OidcLogoutFixtures.Login login = OidcLogoutFixtures.login(server, client, clock); OidcSessionReference original = login.authentication().getSessionReference(); String serialized = original.toSerializedForm();
 			OidcLogoutFixtures.respond(server, null); OidcRefresh noId = assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(login.authentication().getTokens().getRefreshToken().orElseThrow(), original)).getRefresh();
 			assertTrue(client.logoutHintFrom(noId).isEmpty()); assertSame(original, noId.getSessionReference()); assertReason(OidcLogoutException.Reason.HINT_MISMATCH, () -> other.logoutHintFrom(noId));
-			clock.set(OidcLogoutFixtures.NOW.plusSeconds(30)); String replacement = OidcLogoutFixtures.token(server, clock.instant(), null, "TEST-ONLY-new-sid", ""); OidcLogoutFixtures.respond(server, replacement);
+			clock.set(OidcLogoutFixtures.NOW.plusSeconds(30)); String replacement = OidcLogoutFixtures.token(server, clock.instant(), null, "TEST-ONLY-original-sid", ""); OidcLogoutFixtures.respond(server, replacement);
 			OidcRefresh refreshed = assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(noId.getRefreshToken(), original)).getRefresh(); OidcLogoutHint hint = client.logoutHintFrom(refreshed).orElseThrow();
 			assertSame(original, refreshed.getSessionReference()); assertEquals(serialized, original.toSerializedForm()); assertEquals("TEST-ONLY-original-sid", original.getSessionId().orElseThrow());
 			assertTrue(hint.toSerializedForm().contains(replacement)); assertTrue(hint.reference().matchesOriginalReference(original)); assertReason(OidcLogoutException.Reason.HINT_MISMATCH, () -> other.logoutHintFrom(refreshed));

@@ -165,7 +165,7 @@ public final class OidcProviderMetadata {
 			return new OidcProviderMetadata(oauth, jwks, userInfo, endSession, subjects, algorithms, responses, userInfoAlgorithms, advertisedIssuer,
 					optionalFlag(members, "backchannel_logout_supported"),
 					optionalFlag(members, "backchannel_logout_session_supported"),
-					members.containsKey("prompt_values_supported") ? promptValues(stringSet(members.get("prompt_values_supported"))) : null);
+					discoveredPromptValues(members.get("prompt_values_supported")));
 		} catch (EncodingException | JsonParseException | IllegalArgumentException invalid) {
 			throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.DOCUMENT_MALFORMED);
 		} finally { if (bytes != null) Arrays.fill(bytes, (byte) 0); }
@@ -173,9 +173,15 @@ public final class OidcProviderMetadata {
 	private static boolean optionalFlag(@NonNull Map<@NonNull String, @NonNull JsonValue> members,
 			@NonNull String name) {
 		JsonValue value = members.get(name);
-		if (value == null) return false;
-		if (value instanceof JsonBoolean flag) return flag.getValue();
-		throw new IllegalArgumentException();
+		return value instanceof JsonBoolean flag && flag.getValue();
+	}
+	private static @Nullable Set<@NonNull String> discoveredPromptValues(@Nullable JsonValue advertisement) {
+		if (advertisement == null) return null;
+		try {
+			return promptValues(stringSet(advertisement));
+		} catch (IllegalArgumentException malformedAdvertisement) {
+			return null;
+		}
 	}
 	private static @NonNull String requiredString(@NonNull Map<@NonNull String, @NonNull JsonValue> members, @NonNull String name) {
 		if (!(members.get(name) instanceof JsonString text) || text.getValue().isEmpty()) throw new IllegalArgumentException();
@@ -264,7 +270,7 @@ public final class OidcProviderMetadata {
 	/**
 	 * Returns the provider's advertised prompt values, including extension names. Provider-hosted
 	 * signup requires an explicit {@code create} value.
-	 * @return the immutable set when advertised, or empty when the provider omitted the field
+	 * @return the immutable set when advertised, or empty when the provider omitted it or supplied an unusable advertisement
 	 * @since 1.1.0
 	 */
 	public @NonNull Optional<@NonNull Set<@NonNull String>> getPromptValuesSupported() {
@@ -320,14 +326,14 @@ public final class OidcProviderMetadata {
 	 * @since 1.0.0
 	 */
 	public @NonNull Optional<@NonNull URI> getEndSessionEndpoint() { return Optional.ofNullable(this.endSessionEndpoint); }
-	/** Returns the provider's advertised back-channel logout support. An absent flag means false.
+	/** Returns the provider's advertised back-channel logout support. An absent or malformed flag means false.
 	 * @return whether back-channel logout is advertised
 	 * @since 1.1.0
 	 */
 	public @NonNull Boolean isBackChannelLogoutSupported() { return this.backChannelLogoutSupported; }
 
 	/** Returns whether the provider advertises session-specific back-channel logout.
-	 * An absent flag means false.
+	 * An absent or malformed flag means false.
 	 * @return whether session identifiers are advertised for back-channel logout
 	 * @since 1.1.0
 	 */

@@ -41,6 +41,7 @@ public abstract class DiscoveryCacheCancellationChecks {
     protected abstract @NonNull Cache create(@NonNull TestHttpsServer server, @NonNull Clock clock);
     protected abstract @NonNull String metadataPath();
     protected abstract @NonNull String cacheClassName();
+    protected boolean waitersRetryCancelledDiscovery() { return true; }
 
     protected static @NonNull String document(@NonNull TestHttpsServer server) {
         String issuer = server.getBaseUri().toString();
@@ -154,17 +155,23 @@ public abstract class DiscoveryCacheCancellationChecks {
             try {
                 leader.start(); assertTrue(held.awaitHeldCount(1, Duration.ofSeconds(5)));
                 first.start(); awaitFollower(first); second.start(); awaitFollower(second);
+                // The original request stays held. A replacement leader can complete its own GET.
+                scriptSuccess(server);
                 leader.worker.interrupt(); leader.join(); first.join(); second.join();
                 OAuthException cancelled = leader.failure();
                 assertEquals(OAuthException.Reason.INTERRUPTED, cancelled.getReason());
                 assertTrue(leader.interrupted.get());
-                OAuthException one = first.failure(), two = second.failure();
-                assertEquals(OAuthException.Reason.NETWORK_FAILURE, one.getReason());
-                assertEquals(one.getReason(), two.getReason());
                 assertFalse(first.interrupted.get()); assertFalse(second.interrupted.get());
-                assertNotSame(cancelled, one); assertNotSame(one, two);
-                scriptSuccess(server);
-                assertNotNull(assertDoesNotThrow(() -> cache.get(deadline())));
+                if (waitersRetryCancelledDiscovery()) {
+                    assertSame(first.value(), second.value());
+                    assertSame(first.value(), cache.get(deadline()));
+                } else {
+                    OAuthException one = first.failure(), two = second.failure();
+                    assertEquals(OAuthException.Reason.NETWORK_FAILURE, one.getReason());
+                    assertEquals(one.getReason(), two.getReason());
+                    assertNotSame(cancelled, one); assertNotSame(one, two);
+                    assertNotNull(assertDoesNotThrow(() -> cache.get(deadline())));
+                }
                 assertEquals(2, server.getHitCount(metadataPath()));
             } finally { held.release(); leader.stop(); first.stop(); second.stop(); }
         }

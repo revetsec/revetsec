@@ -36,6 +36,9 @@ import static java.util.Objects.requireNonNull;
 /** Opens a pending source and checks browser binding and state before any AS I/O. */
 @ThreadSafe
 final class PendingAuthorizationResolver {
+	// The callback may run on a different node from the one that created the transaction.
+	private static final Duration MAXIMUM_CREATION_CLOCK_SKEW = Duration.ofSeconds(5);
+
 	private PendingAuthorizationResolver() {
 	}
 
@@ -97,7 +100,7 @@ final class PendingAuthorizationResolver {
 			throw OAuthValidationException.fromReason(OAuthException.Reason.STATE_MISMATCH);
 		if (!openingTime.isBefore(pending.getExpiresAt()))
 			throw OAuthValidationException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_EXPIRED);
-		if (openingTime.isBefore(pending.getCreatedAt()))
+		if (Duration.between(openingTime, pending.getCreatedAt()).compareTo(MAXIMUM_CREATION_CLOCK_SKEW) > 0)
 			throw OAuthConfigurationException.fromReason(OAuthException.Reason.CLOCK_UNAVAILABLE);
 		Instant readyAt = OAuthClock.read(clock);
 		if (readyAt.isBefore(openingTime))

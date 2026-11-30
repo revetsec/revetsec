@@ -251,8 +251,8 @@ final class OAuthRc1CacheMutationTests {
             java.lang.reflect.Field flight = AuthorizationServerCache.class.getDeclaredField("flight");
             flight.setAccessible(true);
             assertNull(flight.get(cache), "A failed discovery leader must release its installed flight.");
-            assertIndependentFailure(first, onCaller(() -> assertThrows(OAuthException.class, () -> cache.get(deadline()))));
-            assertEquals(1, server.getHitCount(PATH));
+            assertEquals(server.uri("/tenant").toString(), onCaller(() -> cache.get(deadline())).getIssuer());
+            assertEquals(2, server.getHitCount(PATH));
         }
     }
 

@@ -33,7 +33,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parent
 APP_ROOT = ROOT.parent / "self-issued"
-IMAGE = "sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a"
+IMAGE_DIGEST = "sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636"
+IMAGE = "postgres:18.4@" + IMAGE_DIGEST
 FRAMEWORK_PIN = json.loads((ROOT.parent / "pins.json").read_text())["framework"]
 
 
@@ -97,7 +98,8 @@ def main() -> None:
     if app_lane and framework_coordinates(args.framework_jar) != FRAMEWORK_PIN["coordinates"]:
         parser.error("Use the published " + FRAMEWORK_PIN["coordinates"] + " framework JAR for the application lane")
     java_release = java_release_for(args.java_home, app_lane)
-    check(docker("image", "inspect", "--format", "{{.Id}}", IMAGE) == IMAGE, "cached-image")
+    repo_digests = json.loads(docker("image", "inspect", "--format", "{{json .RepoDigests}}", IMAGE))
+    check("postgres@" + IMAGE_DIGEST in repo_digests, "cached-image")
 
     with tempfile.TemporaryDirectory(prefix="revetsec-pending-") as work_name:
         work = Path(work_name)

@@ -56,6 +56,7 @@ final class ScriptedTotpStore implements TotpStore {
 	private @NonNull Instant lastPublished = Instant.EPOCH;
 	private boolean healthy = true;
 	private int clockSequence;
+	private int recoverySequence;
 
 	ScriptedTotpStore(@NonNull String namespace,@NonNull String epoch,@NonNull Instant time) {
 		this(namespace,epoch,time,65536,268435456L);
@@ -87,7 +88,10 @@ final class ScriptedTotpStore implements TotpStore {
 	synchronized void setTime(@NonNull Instant value) {this.time=value;}
 	synchronized void setHealthy(boolean value) {this.healthy=value;}
 	synchronized void rotateClockGeneration() {this.clockGeneration=identity("clock/"+this.namespace+'/'+ ++this.clockSequence);}
-	synchronized @NonNull StoreAdmission admission() {return this.admission;}
+	synchronized void rotateRecoveryGeneration() {
+        this.admission=StoreAdmission.fromIdentifiers(this.admission.getAuthorityId(),identity("generation/"+this.epoch+'/'+ ++this.recoverySequence));
+    }
+    synchronized @NonNull StoreAdmission admission() {return this.admission;}
 	synchronized @NonNull String clockGeneration() {return this.clockGeneration;}
 	synchronized @NonNull TotpStoreCommitResult provisionRecoveryEpoch(@NonNull String next,@NonNull Duration budget) {
 		TotpStoreKey.forNamespace(this.namespace,next);

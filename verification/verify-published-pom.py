@@ -41,12 +41,17 @@ from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
-from release_artifacts import STORE_KIT, kit_dependencies
-
-
 POM_NAMESPACE = "http://maven.apache.org/POM/4.0.0"
 NAMESPACES = {"m": POM_NAMESPACE}
 ALLOWED_SCOPES = ("provided", "test")
+STORE_KIT = "revetsec-store-conformance"
+
+
+def kit_dependencies(version):
+    return {
+        "com.revetsec:revetsec": {"version": version, "scope": "compile"},
+        "org.junit.jupiter:junit-jupiter-api": {"version": "6.1.3", "scope": "compile"},
+    }
 
 
 class PomPolicyError(ValueError):

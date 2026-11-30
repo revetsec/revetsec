@@ -121,8 +121,11 @@ operation, for example `sp.beginAuthenticationResult(connection)` or
 Use `rollover.getRefreshAt()` to schedule the next retrieval. After installation it
 returns the earliest of the metadata's advertised refresh time, its `validUntil`,
 and the local acquisition-age deadline. Start retrieval early enough to complete
-before that time. A past refresh time means retrieval is due. A failed retrieval
-can be retried while the installed metadata is still valid.
+before that time. If the hint is already due, including after a successful fetch
+with `cacheDuration="PT0S"`, coalesce concurrent fetches and impose a minimum
+delay between attempts for that IdP. Back off on fetch failures. Keep using
+`getCurrent()` to decide whether the connection is still usable while waiting.
+Scheduling a later fetch cannot extend the installed metadata's validity.
 
 Applications managing snapshots directly can call
 `metadata.getCacheRefreshAt(acquiredAt)` to obtain the earliest advertised

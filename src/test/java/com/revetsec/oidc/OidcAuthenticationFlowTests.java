@@ -401,6 +401,12 @@ final class OidcAuthenticationFlowTests {
 			var authentication = assertInstanceOf(OidcAuthenticationResult.Succeeded.class,
 					optional.completeAuthenticationResult(callback(redirect), sealed(redirect), CALLBACK)).getAuthentication();
 			assertTrue(authentication.getSessionReference().getSessionId().isEmpty());
+			var second = optional.beginAuthentication();
+			var invalidClaims = claims(server, nonce(second));
+			invalidClaims.put("sid", JsonText.string("séance"));
+			respond(server, "/token", 200, "application/json", response(sign(invalidClaims, false), "Bearer"));
+			assertEquals(OidcValidationException.Reason.ID_TOKEN_MALFORMED, assertInstanceOf(
+					OidcAuthenticationResult.RejectedIdToken.class, optional.completeAuthenticationResult(callback(second), sealed(second), CALLBACK)).getReason());
 		}
 	}
 

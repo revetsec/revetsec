@@ -30,6 +30,13 @@ Earlier confirmed charges or fences can precede a later rejected/unavailable TOT
 
 ## Keep application effects separate
 
+A configured OAuth clock that fails to supply an instant produces
+`CLOCK_UNAVAILABLE`, a configuration failure. During device polling, the
+operation can specifically return `Retryable(CLOCK_UNAVAILABLE)` when the
+failure occurred before token submission. Wait the reported interval before
+polling the same grant again. Other operations determine their own outcome
+from the work already performed.
+
 A library proof/result does not atomically create an application session or authorize a sensitive action. Applications check their own current session/account/CSRF and consume their own one-use action. An application commit can be known or uncertain separately from the library transition. Generic private/no-store remote errors may hide diagnostics while trusted local logic retains the effect distinction.
 
 A pending save that was entered and then returned late/null or threw is indeterminate, including when it physically saved. Do not regenerate/deliver a prepared credential or retry the save because the condition might be temporary. Atomic-store callback consumption and cookie-only correlation have different concurrent single-use properties; cookie clearing does not make concurrent code POSTs impossible.

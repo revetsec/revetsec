@@ -42,24 +42,42 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Portable issuer-store transaction checks. Subclasses control an independent authority and
- * provide a fresh empty namespace; durability and cross-process progress are separate profiles. */
+ * provide a fresh empty namespace; durability and cross-process progress are separate profiles.
+ * @since 1.1.0
+ */
 @javax.annotation.concurrent.NotThreadSafe
 public abstract class OAuthStoreConformanceTests {
  private static final @NonNull Duration BUDGET=Duration.ofSeconds(5);
+ /** @since 1.1.0 */
  protected static final @NonNull Instant NOW=Instant.parse("2026-10-04T00:00:00Z");
- /** Encoded namespace identifier for provisioning the test backend. */
+ /** Encoded namespace identifier for provisioning the test backend.
+  * @since 1.1.0
+  */
  protected static final @NonNull String NAMESPACE=nonce(1);
  private static final @NonNull OAuthStoreKey ROOT=key(OAuthStoreKey.Kind.ISSUER_STATE,1);
  private static final @NonNull OAuthStoreKey SUBJECT=key(OAuthStoreKey.Kind.SUBJECT_STATE,2);
  private static final @NonNull OAuthStoreKey CODE=key(OAuthStoreKey.Kind.CODE,3);
 
+ /** @since 1.1.0 */
  protected abstract @NonNull OAuthAuthorizationServerStore newStore();
+ /** @since 1.1.0 */
  protected abstract @NonNull OAuthAuthorizationServerStore newStoreWithEntryLimit(@NonNull Integer maximumEntries);
+ /** Change UTC availability while preserving data, operational admission and generations.
+  * @since 1.1.0
+  */
  protected abstract void setAuthorityHealthy(@NonNull OAuthAuthorizationServerStore store, @NonNull Boolean healthy);
+ /** @since 1.1.0 */
  protected abstract void advanceAuthorityTo(@NonNull OAuthAuthorizationServerStore store,@NonNull Instant instant);
+ /** Install a fresh clock generation while preserving recovery admission and stored records.
+  * @since 1.1.0
+  */
  protected abstract void rotateClockGeneration(@NonNull OAuthAuthorizationServerStore store);
+ /** Install a fresh recovery generation while preserving the clock generation and stored records.
+  * @since 1.1.0
+  */
  protected abstract void rotateRecoveryGeneration(@NonNull OAuthAuthorizationServerStore store);
 
+ /** @since 1.1.0 */
  @Test protected final void changedUnrelatedConditionCancelsTheWholeMutationSet(){
   OAuthAuthorizationServerStore store=initialized();
   StoreTimeObservation.Healthy time=healthy(store);
@@ -73,6 +91,7 @@ public abstract class OAuthStoreConformanceTests {
   assertEquals(nonce(5),available(store,CODE).getEntry().orElseThrow().getVersion());
  }
 
+ /** @since 1.1.0 */
  @Test protected final void multiRecordTransactionCommitsEveryInsertionReplacementAndRemoval() {
   OAuthAuthorizationServerStore store = initialized();
   StoreTimeObservation.Healthy time = healthy(store);
@@ -102,6 +121,7 @@ public abstract class OAuthStoreConformanceTests {
   assertEquals(expected.toSealedForm(), stored.toSealedForm());
  }
 
+ /** @since 1.1.0 */
  @Test protected final void conditionOnlyBarrierReturnsTimeWithoutRewritingData(){
   OAuthAuthorizationServerStore store=initialized();
   OAuthStoreEntry before=available(store,ROOT).getEntry().orElseThrow();
@@ -115,6 +135,7 @@ public abstract class OAuthStoreConformanceTests {
   assertEquals(before.toSealedForm(),after.toSealedForm());
  }
 
+ /** @since 1.1.0 */
  @Test protected final void futureFloorAndNonpositiveBudgetRefuseWithoutEffect(){
   OAuthAuthorizationServerStore store=initialized();StoreTimeObservation.Healthy time=healthy(store);
   StoreTemporalCondition future=StoreTimeAccess.get().fromObservation(time,time.getObservedAt().plusSeconds(3600),null);
@@ -127,6 +148,7 @@ public abstract class OAuthStoreConformanceTests {
   assertTrue(available(store,CODE).getEntry().isEmpty());
  }
 
+ /** @since 1.1.0 */
  @Test protected final void temporalBoundsAreInclusiveBelowAndExclusiveAboveAtNanosecondEdges(){
   OAuthAuthorizationServerStore store=initialized();
   StoreTimeObservation.Healthy time=healthy(store);
@@ -152,6 +174,7 @@ public abstract class OAuthStoreConformanceTests {
   assertEquals(nonce(1),available(store,ROOT).getEntry().orElseThrow().getVersion());
  }
 
+ /** @since 1.1.0 */
  @Test protected final void clockGenerationChangeFencesThePreparedTimedWrite(){
   OAuthAuthorizationServerStore store=initialized();
   OAuthStoreTransaction stale=timed(healthy(store),List.of(present(ROOT,1),absent(CODE)),
@@ -163,6 +186,7 @@ public abstract class OAuthStoreConformanceTests {
     List.of(present(ROOT,1),absent(CODE)),List.of(put(entry(CODE,9)))),BUDGET).getStatus());
  }
 
+ /** @since 1.1.0 */
  @Test protected final void recoveryGenerationChangeFencesEvenTheClocklessPermanentMutation(){
   OAuthAuthorizationServerStore store=initialized();
   StoreTimeObservation.Healthy time=healthy(store);
@@ -173,6 +197,7 @@ public abstract class OAuthStoreConformanceTests {
   assertEquals(nonce(1),available(store,ROOT).getEntry().orElseThrow().getVersion());
  }
 
+ /** @since 1.1.0 */
  @Test protected final void capacityRefusalLeavesEveryPermanentAndAbsentFactIntact(){
   OAuthAuthorizationServerStore store=newStoreWithEntryLimit(2);
   StoreTimeObservation.Healthy time=healthy(store);
@@ -186,6 +211,7 @@ public abstract class OAuthStoreConformanceTests {
   assertTrue(available(store,SUBJECT).getEntry().isEmpty());
  }
 
+ /** @since 1.1.0 */
  @Test protected final void utcOutageBlocksTimedWriteButAllowsNarrowPermanentFence(){
   OAuthAuthorizationServerStore store=initialized();StoreTimeObservation.Healthy time=healthy(store);
   assertEquals(OAuthStoreCommitStatus.COMMITTED,store.commit(timed(time,List.of(present(ROOT,1),absent(SUBJECT)),
@@ -203,6 +229,7 @@ public abstract class OAuthStoreConformanceTests {
   assertEquals(nonce(3),available(store,SUBJECT).getEntry().orElseThrow().getVersion());
  }
 
+ /** @since 1.1.0 */
  @Test protected final void simultaneousExpectedVersionHasOneWinner()throws Exception{
   OAuthAuthorizationServerStore store=initialized();StoreTimeObservation.Healthy time=healthy(store);
   OAuthStoreTransaction one=timed(time,List.of(present(ROOT,1)),List.of(put(entry(ROOT,7))));

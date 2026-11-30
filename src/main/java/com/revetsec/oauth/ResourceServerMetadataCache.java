@@ -312,7 +312,7 @@ final class ResourceServerMetadataCache<T> {
 				if (response.status() == 404 || response.status() == 405 || response.status() == 410)
 					continue;
 				if (response.status() != 200)
-					throw OAuthErrorResponseException.fromMetadataResponse(response.status(), OAuthHttpErrors.retryAfter(response, () -> OAuthClock.read(this.clock)));
+					throw OAuthErrorResponseException.fromMetadataResponse(response.status(), OAuthClock.retryAfter(response, () -> OAuthClock.read(this.clock)));
 				ResourceServerMetadata metadata = ResourceServerMetadata.parse(this.issuer.toString(), bytes, this.role);
 				T checked = this.validate.apply(metadata);
 				Instant now = OAuthClock.read(this.clock);

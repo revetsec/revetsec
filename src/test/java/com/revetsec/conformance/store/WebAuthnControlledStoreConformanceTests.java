@@ -13,9 +13,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.revetsec.webauthn;
+package com.revetsec.conformance.store;
 
-import com.revetsec.conformance.store.WebAuthnStoreConformanceTests;
+import com.revetsec.webauthn.WebAuthnStore;
+import com.revetsec.webauthn.WebAuthnStoreCommitResult;
+import com.revetsec.webauthn.WebAuthnStoreEntry;
+import com.revetsec.webauthn.WebAuthnStoreSnapshot;
+import com.revetsec.webauthn.WebAuthnStoreWrite;
 
 import com.revetsec.StoreTemporalCondition;
 import com.revetsec.StoreTimeObservation;
@@ -28,15 +32,30 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Additional store checks for an independent, explicitly controlled authority profile. */
+/** Additional store checks for an independent, explicitly controlled authority profile.
+ * @since 1.1.0
+ */
 @javax.annotation.concurrent.NotThreadSafe
 public abstract class WebAuthnControlledStoreConformanceTests extends WebAuthnStoreConformanceTests {
+ /** Set the independent authority to the exact supplied UTC instant.
+  * @since 1.1.0
+  */
  protected abstract void setAuthorityTime(@NonNull WebAuthnStore store,@NonNull Instant time);
- protected abstract void setAuthorityHealthy(@NonNull WebAuthnStore store,boolean healthy);
+ /** Change UTC availability while preserving data, operational admission and generations.
+  * @since 1.1.0
+  */
+ protected abstract void setAuthorityHealthy(@NonNull WebAuthnStore store,@NonNull Boolean healthy);
+ /** Install a fresh clock generation while preserving recovery admission and stored records.
+  * @since 1.1.0
+  */
  protected abstract void rotateClockGeneration(@NonNull WebAuthnStore store);
+ /** Install a fresh recovery generation while preserving the clock generation and stored records.
+  * @since 1.1.0
+  */
  protected abstract void rotateRecoveryGeneration(@NonNull WebAuthnStore store);
 
- @Test void lowerInclusiveAndUpperExclusiveAtExactNanosecondBoundaries(){
+ /** @since 1.1.0 */
+ @Test protected final void lowerInclusiveAndUpperExclusiveAtExactNanosecondBoundaries(){
   WebAuthnStore store=initialized();
   WebAuthnStoreSnapshot before=snapshot(store,Set.of(ROOT));
   StoreTimeObservation.Healthy observed=healthy(before);
@@ -55,7 +74,8 @@ public abstract class WebAuthnControlledStoreConformanceTests extends WebAuthnSt
   assertArrayEquals(present(before,ROOT).getVersion(),present(snapshot(store,Set.of(ROOT)),ROOT).getVersion());
  }
 
- @Test void utcOutageKeepsFactsReadableButRefusesTimedMutation(){
+ /** @since 1.1.0 */
+ @Test protected final void utcOutageKeepsFactsReadableButRefusesTimedMutation(){
   WebAuthnStore store=initialized();
   WebAuthnStoreSnapshot before=snapshot(store,Set.of(ROOT,FIRST));
   WebAuthnStoreWrite attempted=write(before,List.of(WebAuthnStoreWrite.Mutation.insert(FIRST,new byte[]{7})));
@@ -70,8 +90,15 @@ public abstract class WebAuthnControlledStoreConformanceTests extends WebAuthnSt
   assertArrayEquals(new byte[]{7},present(snapshot(store,Set.of(ROOT,FIRST)),FIRST).getSealedBytes());
  }
 
- @Test void clockAndRecoveryGenerationChangesFenceOldPreparedWrites(){
-  for(boolean recovery:List.of(false,true)){
+ /** @since 1.1.0 */
+ @Test protected final void clockGenerationChangeFencesOldPreparedWrite() {
+  assertStaleWriteFenced(false);
+ }
+ /** @since 1.1.0 */
+ @Test protected final void recoveryGenerationChangeFencesOldPreparedWrite() {
+  assertStaleWriteFenced(true);
+ }
+ private void assertStaleWriteFenced(boolean recovery) {
    WebAuthnStore store=initialized();
    WebAuthnStoreSnapshot before=snapshot(store,Set.of(ROOT,FIRST));
    WebAuthnStoreWrite stale=write(before,List.of(WebAuthnStoreWrite.Mutation.insert(FIRST,new byte[]{8})));
@@ -81,7 +108,6 @@ public abstract class WebAuthnControlledStoreConformanceTests extends WebAuthnSt
    WebAuthnStoreSnapshot fresh=snapshot(store,Set.of(ROOT,FIRST));
    assertEquals(WebAuthnStoreCommitResult.COMMITTED,store.compareAndCommit(write(fresh,
      List.of(WebAuthnStoreWrite.Mutation.insert(FIRST,new byte[]{8}))),BUDGET).getStatus());
-  }
  }
 
  private @NonNull WebAuthnStore initialized(){

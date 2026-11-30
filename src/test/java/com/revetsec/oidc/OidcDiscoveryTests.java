@@ -35,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -138,7 +139,8 @@ final class OidcDiscoveryTests {
 		String issuer = "https://issuer.example";
 		for (String invalid : List.of("null", "\"create\"", "[42]", "[\"\"]", "[\"create create\"]", "[\"create\",\"create\"]")) {
 			document.put("prompt_values_supported", invalid);
-			assertInstanceOf(OidcProviderMetadataParseResult.Rejected.class, OidcProviderMetadata.fromJsonResult(issuer, json(document)));
+			assertTrue(assertInstanceOf(OidcProviderMetadataParseResult.Succeeded.class,
+					OidcProviderMetadata.fromJsonResult(issuer, json(document))).getMetadata().getPromptValuesSupported().isEmpty());
 		}
 		document.put("prompt_values_supported", "[]");
 		assertEquals(Optional.of(Set.of()), assertInstanceOf(OidcProviderMetadataParseResult.Succeeded.class,
@@ -380,6 +382,79 @@ final class OidcDiscoveryTests {
 			assertEquals(3, server.getHitCount(PATH));
 		}
 	}
+	@TestFactory
+	@NonNull Stream<@NonNull DynamicTest> discoveryClockOutagePreservesRecoveryAndHttpErrors() {
+		return Stream.of(false, true).flatMap(oidc -> Stream.of(200, 503).map(status ->
+				DynamicTest.dynamicTest((oidc ? "OIDC " : "OAuth ") + status, () -> {
+					try (var server = TestHttpsServer.start()) {
+						var offline = new AtomicBoolean();
+						Clock clock = new Clock() {
+							@Override public @NonNull ZoneId getZone() { return ZoneOffset.UTC; }
+							@Override public @NonNull Clock withZone(@NonNull ZoneId zone) { return this; }
+							@Override public @NonNull Instant instant() {
+								if (offline.get()) throw new IllegalStateException("fixture clock unavailable");
+								return NOW;
+							}
+						};
+						String path;
+						Runnable discover;
+						if (oidc) {
+							path = PATH;
+							var cache = cache(server, clock, new AtomicLong());
+							discover = () -> cache.get(deadline());
+						} else {
+							path = "/.well-known/oauth-authorization-server/tenant";
+							var client = OAuthClient.withIssuer(issuer(server)).clientId("terminal")
+									.clientAuthentication(ClientAuthentication.noneInstance()).clock(clock).httpClient(TestTls.httpClient()).build();
+							discover = client::warmUp;
+						}
+						var success = TestHttpsServer.Response.fromJson(200, json(fields(server)));
+						var response = status == 200 ? success : TestHttpsServer.Response.fromRetryAfter(503, "Tue, 29 Sep 2026 12:00:45 GMT");
+						server.script(path, exchange -> { offline.set(true); exchange.send(response); });
+						var failure = assertThrows(OAuthException.class, discover::run);
+						offline.set(false);
+						server.script(path, TestHttpsServer.Script.fromResponse(success));
+						if (status == 200) {
+							assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, failure.getReason());
+							discover.run();
+							assertEquals(2, server.getHitCount(path));
+						} else {
+							var received = assertInstanceOf(OAuthErrorResponseException.class, failure);
+							assertEquals(503, received.getStatus());
+							assertTrue(received.getRetryAfter().isEmpty());
+							assertIndependentFailure(received, assertThrows(OAuthErrorResponseException.class, discover::run));
+							assertEquals(1, server.getHitCount(path));
+						}
+					}
+				})));
+	}
+
+	@Test
+	void interruptedDiscoveryLeaderLetsItsWaiterElectANewLeader() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var held = TestHttpsServer.HeldScript.fromResponse(TestHttpsServer.Response.fromJson(200, json(fields(server))));
+			server.script(PATH, held);
+			var cache = cache(server, Clock.fixed(NOW, ZoneOffset.UTC), new AtomicLong());
+			var leader = new FutureTask<>(() -> assertThrows(OAuthTransportException.class, () -> cache.get(deadline())).getReason());
+			var thread = new Thread(leader);
+			var pool = Executors.newSingleThreadExecutor();
+			try {
+				thread.start();
+				assertTrue(held.awaitHeldCount(1, Duration.ofSeconds(5)));
+				var waiter = pool.submit(() -> cache.get(deadline()));
+				assertTrue(cache.awaitWaitersForTests(1, Duration.ofSeconds(5)));
+				script(server, fields(server), "max-age=60");
+				thread.interrupt();
+				assertEquals(OAuthException.Reason.INTERRUPTED, leader.get(5, TimeUnit.SECONDS));
+				assertSame(waiter.get(5, TimeUnit.SECONDS), cache.get(deadline()));
+				assertEquals(2, server.getHitCount(PATH));
+			} finally {
+				held.release(); thread.interrupt(); thread.join(5000);
+				pool.shutdownNow(); assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+			}
+		}
+	}
+
 	@Test
 	void retryAfterIsBoundedAndExponentialBackoffPreventsImmediateRetries() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {

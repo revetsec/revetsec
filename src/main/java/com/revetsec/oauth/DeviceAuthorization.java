@@ -67,6 +67,7 @@ public final class DeviceAuthorization {
 	private final long start;
 	private final long lifetime;
 	private @Nullable String deviceCode;
+	private long providerInterval;
 	private long interval;
 	private long nextDelay;
 	private long lastPoll;
@@ -86,7 +87,8 @@ public final class DeviceAuthorization {
 		this.verificationUri = verificationUri;
 		this.verificationUriComplete = verificationUriComplete;
 		this.lifetime = lifetime.toNanos();
-		this.interval = interval.toNanos();
+		this.providerInterval = interval.toNanos();
+		this.interval = this.providerInterval;
 		this.nextDelay = this.interval;
 		this.start = start;
 		this.ticker = ticker;
@@ -182,9 +184,10 @@ public final class DeviceAuthorization {
 	/**
 	 * Makes at most one token request. When polling can continue, the retryable result carries
 	 * the reason and a delay bounded by the remaining grant lifetime. Early and concurrent calls
-	 * send no additional token request. A slow-down response adds five seconds to the minimum
-	 * interval and a network failure doubles it. Interruption throws an exception and preserves
-	 * the thread's interrupt status. An interruption after submission closes the grant.
+	 * send no additional token request. Each slow-down response adds five seconds to the provider's minimum
+	 * interval. A network failure after submission doubles the polling interval until the next pending or
+	 * slow-down response. Interruption throws an exception and preserves the thread's interrupt status.
+	 * An interruption after submission closes the grant.
 	 * @return the poll outcome
 	 * @since 1.1.0
 	 */
@@ -278,20 +281,23 @@ public final class DeviceAuthorization {
 					DeviceTokenPollResult.RetryReason reason = DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING;
 					if (error == OAuthEndpointError.SLOW_DOWN) {
 						reason = DeviceTokenPollResult.RetryReason.SLOW_DOWN;
-						this.interval = Math.min(this.lifetime, this.interval + Duration.ofSeconds(5).toNanos());
+						this.providerInterval = Math.min(this.lifetime, this.providerInterval + Duration.ofSeconds(5).toNanos());
 					}
+					// A valid poll response ends transport backoff, preserving every provider slow_down.
+					this.interval = this.providerInterval;
 					Duration retryAfter = response.getRetryAfter().orElse(Duration.ZERO);
 					long delay = retryAfter.compareTo(Duration.ofNanos(this.lifetime)) >= 0 ? this.lifetime : retryAfter.toNanos();
 					return scheduleRetry(reason, Math.max(this.interval, delay), now);
 				}
-				if (error == OAuthEndpointError.EXPIRED_TOKEN && response.getStatus() == 400)
+				if (error == OAuthEndpointError.EXPIRED_TOKEN && (response.getStatus() == 400 || response.getStatus() == 403))
 					return close(DeviceTokenPollResult.Reason.EXPIRED);
 				close(DeviceTokenPollResult.Reason.FINISHED);
-				if (response.isEndpointRejection()) return new DeviceTokenPollResult.Rejected(error);
+				if (response.isEndpointRejection() && error != OAuthEndpointError.AUTHORIZATION_PENDING
+						&& error != OAuthEndpointError.SLOW_DOWN) return new DeviceTokenPollResult.Rejected(error);
 				throw response;
 			}
 			if (failure instanceof OAuthTransportException transport && transport.getReason() == OAuthException.Reason.NETWORK_FAILURE) {
-				this.interval = Math.min(this.lifetime, this.interval * 2);
+				if (this.submitted) this.interval = Math.min(this.lifetime, this.interval * 2);
 				return scheduleRetry(DeviceTokenPollResult.RetryReason.NETWORK_FAILURE, this.interval, now);
 			}
 			close(DeviceTokenPollResult.Reason.FINISHED);
@@ -302,8 +308,8 @@ public final class DeviceAuthorization {
 	private boolean shouldContinuePolling(int status, @NonNull OAuthEndpointError error) {
 		boolean google = this.client.usesGoogleDeviceAuthorizationCompatibility();
 		return switch (error) {
-			case AUTHORIZATION_PENDING -> status == 400 || (google && status == 428);
-			case SLOW_DOWN -> status == 400 || (google && (status == 403 || status == 429));
+			case AUTHORIZATION_PENDING -> status == 400 || status == 403 || (google && status == 428);
+			case SLOW_DOWN -> status == 400 || status == 429 || (google && status == 403);
 			default -> false;
 		};
 	}

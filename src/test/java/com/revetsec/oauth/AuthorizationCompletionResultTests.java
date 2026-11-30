@@ -230,8 +230,10 @@ final class AuthorizationCompletionResultTests {
             assertEquals(OAuthException.Reason.PENDING_AUTHORIZATION_EXPIRED,
                     assertInstanceOf(AuthorizationCompletionResult.Rejected.class,
                             deniedAt(stored, created, created, expiry)).getReason());
+            assertInstanceOf(AuthorizationCompletionResult.Denied.class,
+                    deniedAt(stored, created, created.minusSeconds(5), created.minusMillis(500)));
             assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, assertThrows(OAuthConfigurationException.class,
-                    () -> deniedAt(stored, created, created.minusNanos(1), created)).getReason());
+                    () -> deniedAt(stored, created, created.minusSeconds(5).minusNanos(1), created)).getReason());
             assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, assertThrows(OAuthConfigurationException.class,
                     () -> deniedAt(stored, created, created.plusSeconds(5), created.plusSeconds(4))).getReason());
         }

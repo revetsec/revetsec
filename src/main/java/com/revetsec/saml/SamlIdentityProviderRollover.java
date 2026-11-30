@@ -161,8 +161,9 @@ public final class SamlIdentityProviderRollover {
     /**
      * Returns the time by which the application should refresh the last installed snapshot.
      * It is the earliest of the advertised cache refresh, the metadata expiry and the local
-     * acquisition-age deadline. A time in the past calls for refresh. Use {@link #getCurrent()}
-     * for connection admission.
+     * acquisition-age deadline. A zero cache duration can make every refresh immediately due.
+     * The application schedules and rate-limits retrievals. Use {@link #getCurrent()} for
+     * connection admission, including while waiting to fetch again.
      * @return refresh time of the last approved installation, or empty before the first installation
      * @since 1.1.0
      */

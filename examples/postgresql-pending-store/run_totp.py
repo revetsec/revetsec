@@ -17,11 +17,9 @@ import subprocess
 import tempfile
 import time
 
-from run import ROOT
+from run import IMAGE, IMAGE_DIGEST, ROOT
 
 CORE = ROOT.parent.parent
-IMAGE_DIGEST = "sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636"
-IMAGE = "postgres:18.4@" + IMAGE_DIGEST
 FIRST_EPOCH = "fixture-epoch-one"
 SECOND_EPOCH = "fixture-epoch-two"
 FLOW_NAMESPACE = "fixture_totp_flow"

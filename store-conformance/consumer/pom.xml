@@ -19,7 +19,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>example.stores</groupId>
   <artifactId>store-conformance-consumer</artifactId>
-  <version>1.1.0-SNAPSHOT</version>
+  <version>1.1.0</version>
   <name>Revetsec store conformance consumer</name>
   <properties>
     <maven.compiler.release>17</maven.compiler.release>

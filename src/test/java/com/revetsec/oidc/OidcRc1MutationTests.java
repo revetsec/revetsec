@@ -61,6 +61,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -363,29 +364,48 @@ final class OidcRc1MutationTests {
     }
 
     @Test
-    void anUnexpectedDiscoveryClockFailureIsRedactedSharedAndBackedOff() throws Exception {
+    void discoveryClockFailureIsRedactedForBothCallersAndAllowsImmediateRecovery() throws Exception {
         try (TestHttpsServer server = TestHttpsServer.start()) {
-            AtomicInteger reads = new AtomicInteger();
+            AtomicBoolean failNextRead = new AtomicBoolean();
             Clock clock = new Clock() {
                 @Override public @NonNull ZoneId getZone() { return ZoneOffset.UTC; }
                 @Override public @NonNull Clock withZone(@NonNull ZoneId zone) { return this; }
                 @Override public @NonNull Instant instant() {
-                    if (reads.incrementAndGet() == 2) throw new IllegalStateException("TEST-ONLY-clock-secret");
+                    if (failNextRead.getAndSet(false)) throw new IllegalStateException("TEST-ONLY-clock-secret");
                     return NOW;
                 }
             };
-            server.script("/tenant/.well-known/openid-configuration", TestHttpsServer.Script.fromResponse(
-                    TestHttpsServer.Response.withStatus(200).header("Content-Type", "application/json")
-                            .body(metadata(server.uri("/tenant/"))).build()));
+            String path = "/tenant/.well-known/openid-configuration";
+            TestHttpsServer.HeldScript held = TestHttpsServer.HeldScript.fromResponse(
+                    TestHttpsServer.Response.fromJson(200, metadata(server.uri("/tenant/"))));
+            server.script(path, held);
             OidcProviderCache<OidcProviderMetadata> cache = cache(server, clock, new AtomicLong());
-            OAuthException first = onFreshCaller(() -> assertThrows(OAuthException.class,
-                    () -> cache.get(Deadline.fromNow(Duration.ofSeconds(5)))));
-            assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, first.getReason());
-            assertNull(first.getCause());
-            assertFalse(first.toString().contains("TEST-ONLY-clock-secret"));
-            assertIndependentFailure(first, onFreshCaller(() -> assertThrows(OAuthException.class,
-                    () -> cache.get(Deadline.fromNow(Duration.ofSeconds(5))))));
-            assertEquals(1, server.getHitCount("/tenant/.well-known/openid-configuration"));
+            ExecutorService workers = callers(2);
+            try {
+                Future<OAuthException> leader = workers.submit(() -> assertThrows(OAuthException.class,
+                        () -> cache.get(Deadline.fromNow(Duration.ofSeconds(5)))));
+                assertTrue(held.awaitHeldCount(1, Duration.ofSeconds(2)));
+                Future<OAuthException> follower = workers.submit(() -> assertThrows(OAuthException.class,
+                        () -> cache.get(Deadline.fromNow(Duration.ofSeconds(5)))));
+                assertTrue(cache.awaitWaitersForTests(1, Duration.ofSeconds(2)));
+                failNextRead.set(true);
+                held.release();
+                OAuthException first = leader.get(5, TimeUnit.SECONDS);
+                OAuthException shared = follower.get(5, TimeUnit.SECONDS);
+                assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, first.getReason());
+                assertNull(first.getCause());
+                assertFalse(first.toString().contains("TEST-ONLY-clock-secret"));
+                assertIndependentFailure(first, shared);
+                assertFalse(shared.toString().contains("TEST-ONLY-clock-secret"));
+                assertEquals(1, server.getHitCount(path));
+
+                OidcProviderMetadata recovered = cache.get(Deadline.fromNow(Duration.ofSeconds(5)));
+                assertEquals(server.uri("/tenant/").toString(), recovered.getIssuer());
+                assertSame(recovered, cache.get(Deadline.fromNow(Duration.ofSeconds(5))));
+                assertEquals(2, server.getHitCount(path));
+            } finally {
+                held.release(); workers.shutdownNow();
+            }
         }
     }
 

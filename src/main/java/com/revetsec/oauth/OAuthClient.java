@@ -247,7 +247,10 @@ public final class OAuthClient {
 	public @NonNull AuthorizationRedirect beginAuthorization(@NonNull AuthorizationRequestOptions options) {
 		requireNonNull(options);
 		Deadline deadline = browserAuthorizationDeadline();
-		return beginOAuth(options, metadata(deadline), deadline);
+		AuthorizationServerMetadata server = metadata(deadline);
+		if (this.cache != null && server.getBrowserAuthorizationEndpoint().isEmpty())
+			throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID);
+		return beginOAuth(options, server, deadline);
 	}
 
 	/**

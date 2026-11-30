@@ -49,8 +49,9 @@ final class OidcLogoutMetadataTests {
   var present=parsed(document().put("backchannel_logout_supported",true).put("backchannel_logout_session_supported",true).build().toJson());
   assertTrue(present.isBackChannelLogoutSupported());
   assertTrue(present.isBackChannelLogoutSessionSupported());
-  var bad=document().put("backchannel_logout_supported","true").build();
-  assertInstanceOf(OidcProviderMetadataParseResult.Rejected.class,OidcProviderMetadata.fromJsonResult(ISSUER,bad.toJson()));
+  var bad=parsed(document().put("backchannel_logout_supported","true").put("backchannel_logout_session_supported",1L).build().toJson());
+  assertFalse(bad.isBackChannelLogoutSupported());
+  assertFalse(bad.isBackChannelLogoutSessionSupported());
  }
  @Test void logoutHasItsOwnEndpointCategory(){assertEquals("END_SESSION",assertDoesNotThrow(()->OAuthEndpoint.valueOf("END_SESSION"),"Logout needs its selected endpoint category").name());}
  @Test void absentRemoteLogoutEndpointStaysAbsent(){assertEquals(Optional.empty(),endpoint(parsed(document().build().toJson())));}

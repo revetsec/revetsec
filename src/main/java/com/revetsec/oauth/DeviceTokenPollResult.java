@@ -64,7 +64,7 @@ public abstract sealed class DeviceTokenPollResult {
 		/** Discovery is temporarily holding back new requests. */ DISCOVERY_ATTEMPT_LIMIT,
 		/** The signing key for client authentication was unavailable before submission. */ CLIENT_ASSERTION_KEY_UNAVAILABLE,
 		/** The application clock was unavailable before submission. */ CLOCK_UNAVAILABLE,
-		/** A transport failure increased the polling interval. */ NETWORK_FAILURE
+		/** A transport failure interrupted discovery or polling. A submitted token request increases the retry interval. */ NETWORK_FAILURE
 	}
 
 	/** Issued credentials, released once to the successful caller.

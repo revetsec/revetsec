@@ -117,6 +117,4 @@ The container runs as uid 65534, so the output directory must be writable by any
 
 #### Publishing
 
-Publishing is a project-owner operation, not the last step of an ordinary contributor build. Do not run `mvn deploy`. Releases are signed and published to Maven Central by the project owner. Snapshot builds are not published.
-
-The owner-only [release runbook](RELEASING.md) documents the guarded local-bundle, verification and manual Central Portal process.
+The project owner signs releases and runs `mvn clean deploy -Prelease` to upload them to Maven Central. The owner publishes each validated deployment in the Central Portal. [Release runbook](RELEASING.md)

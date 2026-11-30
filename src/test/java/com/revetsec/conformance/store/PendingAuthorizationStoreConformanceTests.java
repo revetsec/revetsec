@@ -26,28 +26,34 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CyclicBarrier;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 import static com.revetsec.oauth.PendingAuthorizationSaveResult.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Contract tests for opaque browser-bound records in an application-owned pending authorization store. */
+/** Contract tests for opaque browser-bound records in an application-owned pending authorization store.
+ * @since 1.1.0
+ */
 @NotThreadSafe
 public abstract class PendingAuthorizationStoreConformanceTests {
     private static final int CAPACITY = 16;
     private static final Duration BUDGET = Duration.ofSeconds(5);
 
-    /** Creates a fresh empty store with the given entry capacity and space for each small record in this suite. */
+    /** Creates a fresh empty store with the given entry capacity and space for each small record in this suite.
+  * @since 1.1.0
+  */
     protected abstract @NonNull PendingAuthorizationStore newStore(@NonNull Integer maximumLiveEntries) throws Exception;
 
-    /** Returns the current time observed by the fixture's store. */
+    /** Returns the current time observed by the fixture's store.
+  * @since 1.1.0
+  */
     protected abstract @NonNull Instant storeTime() throws Exception;
 
-    /** Moves the fixture's storage clock to this exact future instant before returning. */
+    /** Moves the fixture's storage clock to this exact future instant before returning.
+  * @since 1.1.0
+  */
     protected abstract void advanceStoreTimeTo(@NonNull Instant instant) throws Exception;
 
+    /** @since 1.1.0 */
     @Test protected final void isolatesBindingsAndStatesAndPreservesLiveDuplicates() throws Exception {
         var store = newStore(CAPACITY);
         var expiry = storeTime().plusSeconds(300);
@@ -62,6 +68,7 @@ public abstract class PendingAuthorizationStoreConformanceTests {
         assertTrue(store.consume("browser-a", "same", BUDGET).isEmpty());
     }
 
+    /** @since 1.1.0 */
     @Test protected final void expiresAtTheSuppliedInstantAndAllowsReuse() throws Exception {
         var store = newStore(CAPACITY);
         var expiry = storeTime().plusSeconds(300);
@@ -75,6 +82,7 @@ public abstract class PendingAuthorizationStoreConformanceTests {
         assertEquals(Optional.of("new value"), store.consume("browser", "reuse", BUDGET));
     }
 
+    /** @since 1.1.0 */
     @Test protected final void capacityRefusalPreservesEveryLiveRecord() throws Exception {
         var store = newStore(CAPACITY);
         var expiry = storeTime().plusSeconds(300);
@@ -91,10 +99,11 @@ public abstract class PendingAuthorizationStoreConformanceTests {
         assertEquals(Optional.of("extra value"), store.consume("browser", "extra", BUDGET));
     }
 
+    /** @since 1.1.0 */
     @Test protected final void concurrentSavesPreserveTheWinningRecord() throws Exception {
         var store = newStore(CAPACITY);
         var expiry = storeTime().plusSeconds(300);
-        var results = concurrently(
+        var results = StoreRaces.concurrently(
                 () -> store.save("browser", "state", "first", expiry, BUDGET),
                 () -> store.save("browser", "state", "second", expiry, BUDGET));
         assertTrue(results.contains(SAVED));
@@ -103,32 +112,13 @@ public abstract class PendingAuthorizationStoreConformanceTests {
                 store.consume("browser", "state", BUDGET));
     }
 
+    /** @since 1.1.0 */
     @Test protected final void concurrentConsumersReceiveOneCopy() throws Exception {
         var store = newStore(CAPACITY);
         assertEquals(SAVED, store.save("browser", "state", "opaque", storeTime().plusSeconds(300), BUDGET));
         Callable<Optional<String>> consume = () -> store.consume("browser", "state", BUDGET);
-        var results = concurrently(consume, consume);
+        var results = StoreRaces.concurrently(consume, consume);
         assertEquals(List.of("opaque"), results.stream().flatMap(Optional::stream).toList());
         assertTrue(store.consume("browser", "state", BUDGET).isEmpty());
-    }
-
-    private static <T> @NonNull List<@NonNull T> concurrently(@NonNull Callable<@NonNull T> left,
-            @NonNull Callable<@NonNull T> right) throws Exception {
-        var start = new CyclicBarrier(2);
-        var pool = Executors.newFixedThreadPool(2);
-        try {
-            var first = pool.submit(() -> {
-                start.await(10, TimeUnit.SECONDS);
-                return left.call();
-            });
-            var second = pool.submit(() -> {
-                start.await(10, TimeUnit.SECONDS);
-                return right.call();
-            });
-            return List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
-        } finally {
-            pool.shutdownNow();
-            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
-        }
     }
 }

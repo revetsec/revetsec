@@ -17,21 +17,25 @@
 package example.pending;
 
 import com.revetsec.StoreTimeObservation;
+import com.revetsec.StoreAdmission;
 import com.revetsec.webauthn.WebAuthnStore;
-import com.revetsec.conformance.store.WebAuthnStoreConformanceTests;
+import com.revetsec.conformance.store.WebAuthnControlledStoreConformanceTests;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.UUID;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.AfterEach;
 
 /** Runs the packaged contract against the PostgreSQL recipe, with one new schema per test. */
-final class PostgresqlWebAuthnContractTests extends WebAuthnStoreConformanceTests {
+final class PostgresqlWebAuthnContractTests extends WebAuthnControlledStoreConformanceTests {
     private final ContractDatabase database = new ContractDatabase();
-    private final @NonNull AtomicReference<@NonNull Instant> authorityTime = new AtomicReference<>(Instant.parse("2026-01-01T00:00:00Z"));
+    private volatile @NonNull Instant authorityTime = Instant.parse("2026-01-01T00:00:00Z");
+    private volatile @NonNull StoreAdmission admission = WebAuthnFixtureAuthority.admission(NAMESPACE);
+    private volatile @NonNull String clock = WebAuthnFixtureAuthority.clockGeneration(NAMESPACE);
+    private volatile boolean healthy = true;
 
     @Override protected @NonNull WebAuthnStore newStore() {
         return newStoreWithEntryLimit(4096);
@@ -39,8 +43,6 @@ final class PostgresqlWebAuthnContractTests extends WebAuthnStoreConformanceTest
 
     @Override protected @NonNull WebAuthnStore newStoreWithEntryLimit(@NonNull Integer maximumEntries) {
         String physical = WebAuthnFixtureAuthority.physical(NAMESPACE);
-        var admission = WebAuthnFixtureAuthority.admission(NAMESPACE);
-        String clock = WebAuthnFixtureAuthority.clockGeneration(NAMESPACE);
         String allocation = WebAuthnFixtureAuthority.identity("allocation");
         try {
             database.create("/webauthn-schema.sql");
@@ -75,12 +77,44 @@ final class PostgresqlWebAuthnContractTests extends WebAuthnStoreConformanceTest
             throw new AssertionError("Could not prepare a fresh PostgreSQL store", e);
         }
         return new PostgresqlWebAuthnStore(NAMESPACE, physical, database::open, maximumEntries,
-                (scope, remaining) -> StoreTimeObservation.Healthy.fromObservation(
-                        admission, clock, authorityTime.get(), Duration.ZERO));
+                (scope, remaining) -> healthy ? StoreTimeObservation.Healthy.fromObservation(
+                        admission, clock, authorityTime, Duration.ZERO) : StoreTimeObservation.Unavailable.fromAdmission(admission));
     }
 
     @Override protected void advanceAuthorityPast(@NonNull WebAuthnStore store, @NonNull Instant exclusiveEnd) {
-        authorityTime.set(exclusiveEnd.plusNanos(1));
+        authorityTime = exclusiveEnd.plusNanos(1);
+    }
+
+    @Override protected void setAuthorityTime(@NonNull WebAuthnStore store, @NonNull Instant time) {
+        authorityTime = time;
+    }
+
+    @Override protected void setAuthorityHealthy(@NonNull WebAuthnStore store, @NonNull Boolean value) {
+        healthy = value;
+    }
+
+    @Override protected void rotateClockGeneration(@NonNull WebAuthnStore store) {
+        installGenerations(admission, WebAuthnFixtureAuthority.identity(UUID.randomUUID().toString()));
+    }
+
+    @Override protected void rotateRecoveryGeneration(@NonNull WebAuthnStore store) {
+        installGenerations(StoreAdmission.fromIdentifiers(admission.getAuthorityId(),
+                WebAuthnFixtureAuthority.identity(UUID.randomUUID().toString())), clock);
+    }
+
+    private void installGenerations(@NonNull StoreAdmission nextAdmission, @NonNull String nextClock) {
+        try (var connection = database.open(BUDGET);
+                var statement = connection.prepareStatement(
+                        "UPDATE webauthn_store_namespace SET recovery_generation = ?, clock_generation = ? WHERE namespace = ?")) {
+            statement.setString(1, nextAdmission.getRecoveryGeneration());
+            statement.setString(2, nextClock);
+            statement.setString(3, NAMESPACE);
+            org.junit.jupiter.api.Assertions.assertEquals(1, statement.executeUpdate());
+            admission = nextAdmission;
+            clock = nextClock;
+        } catch (SQLException e) {
+            throw new AssertionError("Could not rotate the fixture generations", e);
+        }
     }
 
     @AfterEach void dropOwnedSchema() throws SQLException { database.close(); }

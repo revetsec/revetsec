@@ -35,7 +35,6 @@ import com.revetsec.internal.http.HttpExchangeException;
 import com.revetsec.internal.http.HttpExchangeRequest;
 import com.revetsec.internal.http.RawResponse;
 import com.revetsec.internal.http.ResponseProfile;
-import com.revetsec.internal.http.RetryAfter;
 import com.revetsec.internal.http.UriChecks;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -47,6 +46,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -110,6 +110,15 @@ final class OidcProviderCache<T> {
 	}
 
 	@NonNull T get(@NonNull Deadline deadline) {
+		T result;
+		do {
+			result = getOnce(deadline);
+		} while (result == null);
+		return result;
+	}
+
+	/** A cancelled discovery flight lets a waiter compete again under its own deadline. */
+	private @Nullable T getOnce(@NonNull Deadline deadline) {
 		requireActive(deadline);
 		Flight<T> mine = null;
 		Flight<T> waitFor = null;
@@ -127,8 +136,7 @@ final class OidcProviderCache<T> {
 				this.snapshot = null;
 			}
 			if (this.flight != null && nowNanos - this.flight.startedNanos > this.flight.overdueAfterNanos) {
-				this.flight.future.completeExceptionally(failure(
-						OAuthException.Reason.NETWORK_FAILURE));
+				this.flight.future.cancel(false);
 				this.flight = null;
 			}
 			if (this.flight != null) {
@@ -157,7 +165,7 @@ final class OidcProviderCache<T> {
 		}
 		Flight<T> leader = requireNonNull(mine);
 		try {
-			MetadataSnapshot<T> found = fetch(deadline);
+			MetadataSnapshot<T> found = fetch(deadline, leader);
 			requireActive(deadline);
 			boolean current;
 			this.lock.lock();
@@ -179,12 +187,12 @@ final class OidcProviderCache<T> {
 			return found.metadata;
 		} catch (OAuthException failure) {
 			boolean interrupted = failure.getReason() == OAuthException.Reason.INTERRUPTED || Thread.currentThread().isInterrupted();
-			boolean callerLocal = interrupted || deadline.isExpired();
+			boolean callerLocal = interrupted || leader.callerDeadlineTimeout || deadline.isExpired();
 			if (interrupted) Thread.currentThread().interrupt();
 			this.lock.lock();
 			try {
 				if (this.flight == leader) {
-					if (!callerLocal) {
+					if (!callerLocal && failure.getReason() != OAuthException.Reason.CLOCK_UNAVAILABLE) {
 						this.lastFailure = copyFailure(failure);
 						this.lastFailureNanos = this.nanoTime.getAsLong();
 						this.consecutiveFailures = Math.min(5, this.consecutiveFailures + 1);
@@ -195,7 +203,8 @@ final class OidcProviderCache<T> {
 			} finally {
 				this.lock.unlock();
 			}
-			leader.future.completeExceptionally(callerLocal ? failure(OAuthException.Reason.NETWORK_FAILURE) : copyFailure(failure));
+			if (callerLocal) leader.future.cancel(false);
+			else leader.future.completeExceptionally(copyFailure(failure));
 			if (interrupted) throw failure(OAuthException.Reason.INTERRUPTED);
 			throw failure;
 		} catch (RuntimeException failure) {
@@ -215,7 +224,8 @@ final class OidcProviderCache<T> {
 			} finally {
 				this.lock.unlock();
 			}
-			leader.future.completeExceptionally(failure(OAuthException.Reason.NETWORK_FAILURE));
+			if (callerLocal) leader.future.cancel(false);
+			else leader.future.completeExceptionally(failure(OAuthException.Reason.NETWORK_FAILURE));
 			throw safe;
 		}
 	}
@@ -236,7 +246,7 @@ final class OidcProviderCache<T> {
 		return OidcTransactionAccess.get().copyEndpointFailure(failure, 0L);
 	}
 
-	private static <T> @NonNull T await(@NonNull CompletableFuture<@NonNull T> future,
+	private static <T> @Nullable T await(@NonNull CompletableFuture<@NonNull T> future,
 			@NonNull Deadline deadline) {
 		try {
 			long remaining = deadline.remainingNanos();
@@ -249,6 +259,8 @@ final class OidcProviderCache<T> {
 		} catch (InterruptedException interrupted) {
 			Thread.currentThread().interrupt();
 			throw failure(OAuthException.Reason.INTERRUPTED);
+		} catch (CancellationException abandoned) {
+			return null;
 		} catch (TimeoutException timeout) {
 			throw failure(OAuthException.Reason.NETWORK_FAILURE);
 		} catch (ExecutionException failure) {
@@ -258,7 +270,7 @@ final class OidcProviderCache<T> {
 		}
 	}
 
-	private @NonNull MetadataSnapshot<@NonNull T> fetch(@NonNull Deadline deadline) {
+	private @NonNull MetadataSnapshot<@NonNull T> fetch(@NonNull Deadline deadline, @NonNull Flight<@NonNull T> leader) {
 		URI candidate = discoveryUri(this.issuer);
 		if (!UriChecks.isPermitted(candidate, this.outboundPolicy, this.allowLoopback))
 			throw failure(OAuthException.Reason.METADATA_INVALID);
@@ -270,6 +282,7 @@ final class OidcProviderCache<T> {
 			response = this.exchange.execute(new HttpExchangeRequest(candidate, ResponseProfile.METADATA,
 					null, Map.of(), 256 * 1_024, 16 * 1_024, this.requestTimeout), deadline);
 		} catch (HttpExchangeException cause) {
+			leader.callerDeadlineTimeout = cause.isCallerDeadlineTimeout();
 			OAuthException mapped = OidcTransactionAccess.get().endpointExchangeFailure(cause);
 			Duration elapsed = Duration.ofNanos(this.nanoTime.getAsLong() - started);
 			ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(OAuthEndpoint.METADATA, safe, mapped, elapsed));
@@ -281,7 +294,7 @@ final class OidcProviderCache<T> {
 		byte[] bytes = response.body();
 		try {
 			if (response.status() != 200)
-				throw OidcTransactionAccess.get().metadataStatusFailure(response.status(), RetryAfter.parseWithClock(response.headers(), () -> OAuthClock.read(this.clock)).orElse(null));
+				throw OidcTransactionAccess.get().metadataStatusFailure(response.status(), OAuthClock.retryAfter(response, () -> OAuthClock.read(this.clock)).orElse(null));
 			OidcProviderMetadataParseResult parsed = OidcProviderMetadata.fromJsonResult(this.issuer.toString(), StrictUtf8.decode(bytes), this.issuerPolicy);
 			if (!(parsed instanceof OidcProviderMetadataParseResult.Succeeded success))
 				throw failure(((OidcProviderMetadataParseResult.Rejected) parsed).getReason());
@@ -316,6 +329,8 @@ final class OidcProviderCache<T> {
 		private final CompletableFuture<T> future = new CompletableFuture<>();
 		private final long startedNanos;
 		private final long overdueAfterNanos;
+		// Written and read only by this flight's leader.
+		private boolean callerDeadlineTimeout;
 		private Flight(long startedNanos, long overdueAfterNanos) {
 			this.startedNanos = startedNanos;
 			this.overdueAfterNanos = overdueAfterNanos;

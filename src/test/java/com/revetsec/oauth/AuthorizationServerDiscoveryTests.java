@@ -67,11 +67,17 @@ final class AuthorizationServerDiscoveryTests {
 			server.script("/token", TestHttpsServer.Script.fromResponse(json(200,
 					"{\"access_token\":\"issued\",\"token_type\":\"Bearer\"}")));
 			var options = TokenRequestOptions.builder().build();
-			for (var builder : List.of(OAuthClient.withAuthorizationServerMetadata(metadata), OAuthClient.withIssuer(issuer))) {
+			for (boolean discover : List.of(false, true)) {
+				var builder = discover ? OAuthClient.withIssuer(issuer) : OAuthClient.withAuthorizationServerMetadata(metadata);
 				var client = builder.clientId("service").clientAuthentication(ClientAuthentication.fromClientSecretBasic("fixture"))
 						.httpClient(TestTls.httpClient()).redirectUri(CALLBACK).build();
 				assertInstanceOf(OAuthTokenRequestResult.Succeeded.class, client.requestClientCredentialsResult(options));
-				assertThrows(IllegalStateException.class, client::beginAuthorization);
+				if (discover) {
+					assertEquals(OAuthException.Reason.METADATA_INVALID,
+							assertThrows(OAuthValidationException.class, client::beginAuthorization).getReason());
+				} else {
+					assertThrows(IllegalStateException.class, client::beginAuthorization);
+				}
 				assertThrows(IllegalStateException.class, () -> client.beginDeviceAuthorizationResult(options));
 			}
 			assertEquals(1, server.getHitCount(RFC_PATH));

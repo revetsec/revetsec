@@ -110,6 +110,17 @@ final class OidcRefreshTests {
 	}
 
 	@Test
+	void refreshCannotIntroduceASelectorIntoASessionCreatedWithoutOne() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var client = builder(server).build();
+			var login = login(server, client, CLOCK, claims -> claims.remove("sid"));
+			respond(server, response(sign(claims(server), false), null, "Bearer"));
+			assertEquals(OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,
+					assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(login.refresh(), login.reference())).getReason());
+		}
+	}
+
+	@Test
 	void audiencesCompareAsExactRecipientSetsAndOptionalNonceMatchesOriginalDigest() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			OidcClient client = builder(server).trustedAudiences(Set.of("trusted")).build(); Login login = login(server, client, CLOCK, c -> c.put("aud", "[\"client\",\"trusted\"]"));
@@ -131,6 +142,8 @@ final class OidcRefreshTests {
 			new Case("subject", OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,c->c.put("sub","\"other\"")),
 			new Case("audience", OidcValidationException.Reason.AUDIENCE_MISMATCH,c->c.put("aud","\"other\"")),
 			new Case("extra trusted audience", OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,c->c.put("aud","[\"client\",\"trusted\"]")),
+			new Case("sid changed", OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,c->c.put("sid",JsonText.string("other"))),
+			new Case("malformed sid", OidcValidationException.Reason.ID_TOKEN_MALFORMED,c->c.put("sid",JsonText.string("séance"))),
 			new Case("azp added", OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,c->c.put("azp","\"client\"")),
 			new Case("auth time changed", OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,c->c.put("auth_time",Long.toString(NOW.minusSeconds(1).getEpochSecond()))),
 			new Case("nonce changed", OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,c->c.put("nonce","\"other\"")),

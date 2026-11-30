@@ -207,8 +207,10 @@ public final class ClientCredentialsTokenSource {
 			this.lock.lock();
 			try {
 				if (this.flight == leader) {
-					if (failure instanceof OAuthErrorResponseException metadata && metadata.isMetadataResponse()) {
-						// Discovery owns this cooldown, including when it replays a cached response.
+					if (failure.getReason() == OAuthException.Reason.ATTEMPT_LIMIT
+							|| failure.getReason() == OAuthException.Reason.CLOCK_UNAVAILABLE
+							|| (failure instanceof OAuthErrorResponseException metadata && metadata.isMetadataResponse())) {
+						// Discovery admission and local clock failures have no token endpoint cooldown.
 						clearBackoff();
 					} else {
 						this.lastRejection = null;

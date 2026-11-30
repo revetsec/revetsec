@@ -16,6 +16,7 @@
 package com.revetsec.totp;
 
 import java.time.Duration;
+import com.revetsec.conformance.store.TotpControlledStoreConformanceTests;
 import java.time.Instant;
 import org.jspecify.annotations.NonNull;
 
@@ -36,10 +37,13 @@ final class ScriptedTotpStoreConformanceTests extends TotpControlledStoreConform
  @Override protected void setAuthorityTime(@NonNull TotpStore store,@NonNull Instant time){
   ((ScriptedTotpStore)store).setTime(time);
  }
- @Override protected void setAuthorityHealthy(@NonNull TotpStore store,boolean healthy){
+ @Override protected void setAuthorityHealthy(@NonNull TotpStore store,@NonNull Boolean healthy){
   ((ScriptedTotpStore)store).setHealthy(healthy);
  }
  @Override protected void rotateClockGeneration(@NonNull TotpStore store){
   ((ScriptedTotpStore)store).rotateClockGeneration();
+ }
+ @Override protected void rotateRecoveryGeneration(@NonNull TotpStore store) {
+  ((ScriptedTotpStore)store).rotateRecoveryGeneration();
  }
 }

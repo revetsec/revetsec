@@ -16,6 +16,7 @@
 package com.revetsec.webauthn;
 
 import com.revetsec.testing.ScriptedWebAuthnStore;
+import com.revetsec.conformance.store.WebAuthnControlledStoreConformanceTests;
 import java.time.Instant;
 import org.jspecify.annotations.NonNull;
 
@@ -33,7 +34,7 @@ final class ScriptedWebAuthnStoreConformanceTests extends WebAuthnControlledStor
  @Override protected void setAuthorityTime(@NonNull WebAuthnStore store,@NonNull Instant time){
   ((ScriptedWebAuthnStore)store).setTime(time);
  }
- @Override protected void setAuthorityHealthy(@NonNull WebAuthnStore store,boolean healthy){
+ @Override protected void setAuthorityHealthy(@NonNull WebAuthnStore store,@NonNull Boolean healthy){
   ((ScriptedWebAuthnStore)store).setHealthy(healthy);
  }
  @Override protected void rotateClockGeneration(@NonNull WebAuthnStore store){

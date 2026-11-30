@@ -118,7 +118,7 @@ The old-version checks inject `Runtime.Version` values on the test JVM; they do 
 
 ### `OAuthClient.Builder.googleDeviceAuthorizationCompatibility(true)`
 
-The 1.1.0 device client can use the conventions documented for Google's TVs and Limited Input devices. Enable the setting per client. The default, `false`, and `null` use RFC 8628. Building an enabled client requires `ClientAuthentication.fromClientSecretPost(...)` and calls `OAuthObserver.didEnableGoogleDeviceAuthorizationCompatibility()` once. Starting a Google device grant requires at least one effective scope. The initial device request identifies the client by ID. Only the token endpoint receives the client secret.
+The 1.1.0 device client can use the conventions documented for Google's TVs and Limited Input devices. Enable the setting per client. The default, `false`, and `null` select the standard device client, which also understands Auth0’s HTTP 403 pending and expiry responses and HTTP 429 slowdown. Building an enabled client requires `ClientAuthentication.fromClientSecretPost(...)` and calls `OAuthObserver.didEnableGoogleDeviceAuthorizationCompatibility()` once. Starting a Google device grant requires at least one effective scope. The initial device request identifies the client by ID. Only the token endpoint receives the client secret.
 
 | Provider response | Behavior with the setting enabled |
 | --- | --- |

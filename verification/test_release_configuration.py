@@ -98,13 +98,19 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertEqual(text(execution, "m:phase"), "verify")
         self.assertIn("sign", [text(goal, ".") for goal in execution.findall("m:goals/m:goal", NS)])
 
-    def test_release_build_defaults_to_local_bundle_only(self):
-        self.assertEqual(text(self.properties, "m:central.skipUpload"), "true")
-        central = plugin(self.release, "central-publishing-maven-plugin")
-        self.assertEqual(text(central, "m:extensions"), "true")
-        self.assertEqual(text(central, "m:configuration/m:publishingServerId"), "central-portal")
-        self.assertEqual(text(central, "m:configuration/m:autoPublish"), "false")
-        self.assertEqual(text(central, "m:configuration/m:skipUpload"), "${central.skipUpload}")
+    def test_release_deploy_uploads_for_manual_publication(self):
+        kit = ET.parse(POM.parent / "store-conformance" / "pom.xml").getroot()
+        for project in (self.project, kit):
+            with self.subTest(artifact=text(project, "m:artifactId")):
+                release = project.find("m:profiles/m:profile[m:id='release']", NS)
+                self.assertIsNotNone(release)
+                self.assertIsNone(release.find("m:activation", NS))
+                self.assertEqual(text(project, "m:properties/m:central.skipUpload"), "false")
+                central = plugin(release, "central-publishing-maven-plugin")
+                self.assertEqual(text(central, "m:extensions"), "true")
+                self.assertEqual(text(central, "m:configuration/m:publishingServerId"), "central-portal")
+                self.assertEqual(text(central, "m:configuration/m:autoPublish"), "false")
+                self.assertEqual(text(central, "m:configuration/m:skipUpload"), "${central.skipUpload}")
 
     def test_release_sbom_is_reproducible_and_runtime_focused(self):
         sbom = plugin(self.release, "cyclonedx-maven-plugin")
@@ -142,61 +148,6 @@ class ReleaseConfigurationTests(unittest.TestCase):
             self.assertNotIn("${", core_version)
             if not project_version.endswith("-SNAPSHOT"):
                 self.assertFalse(core_version.endswith("-SNAPSHOT"))
-
-
-    def test_release_evidence_workflow_is_tag_gated_and_non_publishing(self):
-        repository = POM.parent
-        workflow_path = repository / ".github" / "workflows" / "release-evidence.yml"
-        workflow = workflow_path.read_text(encoding="utf-8")
-        required = (
-            "artifact: revetsec-store-conformance",
-            "project: store-conformance",
-            'ET.parse(pathlib.Path(project) / "pom.xml")',
-            'cp "${PROJECT_DIR}/pom.xml"',
-            "name: Build and attest ${{ matrix.artifact }}",
-            'cp "${PROJECT_DIR}/target/${ARTIFACT_ID}-${VERSION}-cyclonedx.json"',
-            "tags: ['v*']",
-            "id-token: write",
-            "attestations: write",
-            "artifact-metadata: write",
-            ".verification.verified",
-            "git rev-parse HEAD",
-            "-Dgpg.skip=true",
-            "-Dcentral.skipUpload=true",
-            "clean verify",
-            "sbom-path:",
-            "id: provenance",
-            "id: sbom",
-            "ATTESTATIONS.json",
-            "outputs.attestation-id",
-            "outputs.attestation-url",
-            "steps.provenance.outputs.bundle-path",
-            "steps.sbom.outputs.bundle-path",
-            "release-evidence/provenance.sigstore.json",
-            "release-evidence/sbom.sigstore.json",
-        )
-        for value in required:
-            self.assertIn(value, workflow)
-        self.assertNotIn("workflow_dispatch:", workflow)
-        self.assertNotIn("central.skipUpload=false", workflow)
-        self.assertNotIn("secrets.", workflow)
-        self.assertEqual(
-            workflow.count(
-                "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
-            ),
-            2,
-        )
-        for line in workflow.splitlines():
-            if "uses:" not in line:
-                continue
-            action = line.split("uses:", 1)[1].strip().split()[0]
-            revision = action.rsplit("@", 1)[-1]
-            self.assertEqual(len(revision), 40, line)
-            self.assertTrue(all(character in "0123456789abcdef" for character in revision), line)
-        installer = repository / ".github" / "scripts" / "install-pinned-corretto-linux-x64.sh"
-        installer_text = installer.read_text(encoding="utf-8")
-        self.assertIn("archive_sha256=", installer_text)
-        self.assertIn("sha256sum --check --strict", installer_text)
 
 
 if __name__ == "__main__":

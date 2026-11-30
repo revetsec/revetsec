@@ -18,31 +18,14 @@ package com.revetsec.oauth;
 
 import org.jspecify.annotations.NonNull;
 import com.revetsec.internal.http.HttpExchangeException;
-import com.revetsec.internal.http.RawResponse;
-import com.revetsec.internal.http.RetryAfter;
 
 import javax.annotation.concurrent.ThreadSafe;
 import java.io.IOException;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.Optional;
-import java.util.function.Supplier;
 
 /** Maps checked HTTP failures to safe OAuth exceptions. */
 @ThreadSafe
 final class OAuthHttpErrors {
 	private OAuthHttpErrors() { }
-
-	/** Keep the received status when its optional HTTP-date retry hint cannot be timed. */
-	static @NonNull Optional<@NonNull Duration> retryAfter(@NonNull RawResponse response,
-			@NonNull Supplier<@NonNull Instant> dateReference) {
-		try {
-			return RetryAfter.parseWithClock(response.headers(), dateReference);
-		} catch (OAuthConfigurationException failure) {
-			if (failure.getReason() != OAuthException.Reason.CLOCK_UNAVAILABLE) throw failure;
-			return Optional.empty();
-		}
-	}
 
 	/** Copy only fixed failure data. Throwable diagnostics and transport causes belong to their original caller. */
 	static @NonNull OAuthException copyForCaller(@NonNull OAuthException failure) {

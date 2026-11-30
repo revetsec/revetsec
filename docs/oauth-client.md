@@ -59,7 +59,7 @@ After storing pending state or doing other work, call `redirect.getRemainingPush
 
 ## Replay and a shared store
 
-The callback checks application time before opening pending state and again before using it. Both readings must fall within the transaction lifetime. A clock reading before creation or a backward step during resolution reports `CLOCK_UNAVAILABLE`. If the failure occurs after a single-use record was consumed, start a fresh authorization.
+The callback checks application time before opening pending state and again before using it. When the callback is routed to another node, its opening clock may be up to five seconds behind the creation timestamp. Both readings must precede expiry. A larger creation-time discrepancy or a backward step between the callback’s own readings reports `CLOCK_UNAVAILABLE`. If the failure occurs after a single-use record was consumed, start a fresh authorization.
 
 A sealed cookie has no atomic replay memory. Two concurrent callbacks with the same valid cookie may each send a code-exchange POST, even if the application clears the cookie in its response. The authorization server should reject reuse of the same code, but cookie clearing alone does not ensure client-side single use.
 
@@ -159,10 +159,10 @@ The application supplies `useTokens` and handles interruption in its caller. Sch
 | Retry reason | What the caller can expect |
 | --- | --- |
 | `INTERVAL_NOT_ELAPSED`, `POLL_IN_PROGRESS` | An early or concurrent call returns a delay without sending another POST. The initial interval defaults to five seconds. |
-| `AUTHORIZATION_PENDING`, `SLOW_DOWN` | The provider is waiting for authorization or has requested slower polling. Each `slow_down` adds five seconds to subsequent intervals. A longer `Retry-After` delays the next attempt. HTTP dates are measured from receipt of the response. |
+| `AUTHORIZATION_PENDING`, `SLOW_DOWN` | The provider is waiting for authorization or has requested slower polling. The default client understands Auth0’s HTTP 403 `authorization_pending` and HTTP 429 `slow_down`. Each `slow_down` adds five seconds to the provider’s minimum interval. A longer `Retry-After` delays the next attempt. HTTP dates are measured from receipt of the response. |
 | `DISCOVERY_UNAVAILABLE`, `DISCOVERY_ATTEMPT_LIMIT`, `CLIENT_ASSERTION_KEY_UNAVAILABLE` | A temporary discovery or signing-key failure before token submission keeps the grant available after the current interval. Discovery also enforces its shared cooldown. |
 | `CLOCK_UNAVAILABLE` | A pre-submission clock failure preserves the grant and its current interval. If the clock is unavailable when interpreting an optional retry date, the provider outcome still applies and the client uses the polling interval. |
-| `NETWORK_FAILURE` | A transport failure doubles the minimum polling interval. The returned delay accounts for this backoff. |
+| `NETWORK_FAILURE` | A failure before the token request is submitted preserves the current interval. A network failure after submission doubles it. The next pending or slowdown response resumes the provider’s minimum interval, including any five-second increases. |
 
 Each request uses the client’s normal deadline and each poll also respects the grant’s remaining monotonic lifetime.
 

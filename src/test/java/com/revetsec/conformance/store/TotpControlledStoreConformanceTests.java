@@ -13,9 +13,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.revetsec.totp;
+package com.revetsec.conformance.store;
 
-import com.revetsec.conformance.store.TotpStoreConformanceTests;
+import com.revetsec.totp.TotpStore;
+import com.revetsec.totp.TotpStoreCommitResult;
+import com.revetsec.totp.TotpStoreEntry;
+import com.revetsec.totp.TotpStoreSnapshot;
+import com.revetsec.totp.TotpStoreWrite;
 
 import com.revetsec.StoreTemporalCondition;
 import com.revetsec.StoreTimeObservation;
@@ -29,14 +33,31 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Additional store checks for a backend with an independently controllable authority.
- * The controller must order samples; it is not a worker clock or a production SPI method. */
+ * The controller must order samples; it is not a worker clock or a production SPI method.
+ * @since 1.1.0
+ */
 @javax.annotation.concurrent.NotThreadSafe
 public abstract class TotpControlledStoreConformanceTests extends TotpStoreConformanceTests {
+ /** Set the independent authority to the exact supplied UTC instant.
+  * @since 1.1.0
+  */
  protected abstract void setAuthorityTime(@NonNull TotpStore store,@NonNull Instant time);
- protected abstract void setAuthorityHealthy(@NonNull TotpStore store,boolean healthy);
+ /** Change UTC availability while preserving data, operational admission and generations.
+  * @since 1.1.0
+  */
+ protected abstract void setAuthorityHealthy(@NonNull TotpStore store,@NonNull Boolean healthy);
+ /** Install a fresh clock generation while preserving recovery admission and stored records.
+  * @since 1.1.0
+  */
  protected abstract void rotateClockGeneration(@NonNull TotpStore store);
 
- @Test void lowerInclusiveAndUpperExclusiveAtExactNanosecondBoundaries(){
+ /** Install a fresh recovery generation while preserving the clock generation and stored records.
+  * @since 1.1.0
+  */
+ protected abstract void rotateRecoveryGeneration(@NonNull TotpStore store);
+
+ /** @since 1.1.0 */
+ @Test protected final void lowerInclusiveAndUpperExclusiveAtExactNanosecondBoundaries(){
   TotpStore store=initialized();
   TotpStoreSnapshot before=snapshot(store,Set.of(ROOT));
   StoreTimeObservation.Healthy observed=assertInstanceOf(StoreTimeObservation.Healthy.class,before.getTimeObservation());
@@ -56,7 +77,8 @@ public abstract class TotpControlledStoreConformanceTests extends TotpStoreConfo
   assertEquals(present(before,ROOT).getVersion(),present(snapshot(store,Set.of(ROOT)),ROOT).getVersion());
  }
 
- @Test void utcOutageKeepsFactsReadableButRefusesTimedMutation(){
+ /** @since 1.1.0 */
+ @Test protected final void utcOutageKeepsFactsReadableButRefusesTimedMutation(){
   TotpStore store=initialized();
   TotpStoreSnapshot before=snapshot(store,Set.of(ROOT,ACCOUNT));
   TotpStoreWrite attempted=update(before,List.of(TotpStoreWrite.Mutation.insert(record(ACCOUNT,7))));
@@ -71,11 +93,19 @@ public abstract class TotpControlledStoreConformanceTests extends TotpStoreConfo
   assertArrayEquals(new byte[]{7},present(snapshot(store,Set.of(ROOT,ACCOUNT)),ACCOUNT).getSealedBytes());
  }
 
- @Test void clockGenerationRotationFencesAnOldPreparedWrite(){
+ /** @since 1.1.0 */
+ @Test protected final void clockGenerationRotationFencesAnOldPreparedWrite(){
+  assertStaleWriteFenced(false);
+ }
+ /** @since 1.1.0 */
+ @Test protected final void recoveryGenerationRotationFencesAnOldPreparedWrite() {
+  assertStaleWriteFenced(true);
+ }
+ private void assertStaleWriteFenced(boolean rotateRecovery) {
   TotpStore store=initialized();
   TotpStoreSnapshot before=snapshot(store,Set.of(ROOT,ACCOUNT));
   TotpStoreWrite stale=update(before,List.of(TotpStoreWrite.Mutation.insert(record(ACCOUNT,8))));
-  rotateClockGeneration(store);
+  if (rotateRecovery) rotateRecoveryGeneration(store); else rotateClockGeneration(store);
   assertEquals(TotpStoreCommitResult.FENCED,commit(store,stale,BUDGET));
   assertInstanceOf(TotpStoreEntry.Absent.class,snapshot(store,Set.of(ROOT,ACCOUNT)).getEntry(ACCOUNT));
   TotpStoreSnapshot fresh=snapshot(store,Set.of(ROOT,ACCOUNT));
