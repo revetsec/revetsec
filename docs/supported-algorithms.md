@@ -1,6 +1,6 @@
 # Supported Algorithms
 
-This page covers the implemented JWS verification, bounded signing, JSON Web Key and OIDC ID-token profiles. The final section links the implemented access-token, OAuth client-assertion, SAML and standalone JWKS publication profiles. Dated provider observations retain their original source and environment scope. ML-DSA signing and verification work only on a Java runtime that provides it; publishing an ML-DSA public key does not need one. The JDK's built-in provider includes ML-DSA and SHAKE256-512 on Java 25 and later, and on other releases availability depends on the vendor and update. Revetsec checks for the algorithm, not the version.
+This page covers the implemented JWS verification, bounded signing, JSON Web Key and OIDC ID-token profiles. The final section links the implemented access-token, OAuth client-assertion, SAML and standalone JWKS publication profiles. Dated provider observations retain their original source and environment scope. ML-DSA signing and verification need a runtime that provides the requested parameter set. ML-DSA public key publication reads the supplied key encoding directly.
 
 Algorithms come from allowlists configured on the validating object, never from the message being validated. Names are compared exactly: JOSE `alg` values case-sensitively, and XML Signature and XML Encryption algorithms as exact URIs.
 
@@ -110,12 +110,12 @@ Known differences between Java runtimes:
 - JDK 17's EC provider rejects a valid ECDSA signature whose x-coordinate of R is at least the group order n, which Java 21 and later accept. An honest signer produces one with probability below 2^-129, so this affects availability only.
 - JDK 17's Ed25519 provider accepts a 65-octet signature. Revetsec's length check refuses it on every runtime.
 - ECDSA signatures are malleable: when (r, s) verifies, so does (r, n - s), on every runtime. Never key a cache or a replay check on a token's signature bytes.
-- The JDK's built-in provider includes ML-DSA and SHAKE256-512 on Java 25 and later. On other releases, availability depends on the vendor and update. Revetsec checks for the algorithm, not the version.
+- ML-DSA first shipped in JDK 24. The JDK added SHAKE256-512 for uses such as ML-DSA ID-token hashes in JDK 25. Backports depend on the vendor and update. Revetsec checks which algorithms the runtime provides. See the [post-quantum guide](post-quantum.md#sign-and-verify-jwts-with-ml-dsa).
 - Java releases differ in the PKCS #8 form they write for ML-DSA private keys. Check that each runtime you deploy can read back the key you store.
 
 Remote key sources refuse to build on a runtime older than Java 17.0.3 (18.0.1 on Java 18), whose TLS and certificate checks are exposed to CVE-2022-21449, unless the application acknowledges it (see [compatibility modes](compatibility-modes.md)). A static key source does no I/O and has no such floor, and the ECDSA range check above protects its tokens on every runtime.
 
-Revetsec sets no TLS named groups, so TLS key exchange follows the runtime's defaults; see [Protect traffic recorded today](post-quantum.md#protect-traffic-recorded-today).
+Revetsec leaves TLS named groups to the runtime's TLS configuration or to an injected HTTP client where one applies. See [Protect traffic recorded today](post-quantum.md#protect-traffic-recorded-today).
 
 ## Additional implemented profiles
 

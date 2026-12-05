@@ -38,7 +38,8 @@ provider (IdP) is the system it trusts for sign-in. Revetsec implements no JSON 
 
 | Area | Algorithms today | Recorded traffic | Future forgery | What you can do today |
 |---|---|---|---|---|
-| Outbound HTTPS from Revetsec: discovery, key sets, token, device, introspection, revocation, UserInfo and client metadata requests | The Java runtime's TLS key exchange; Revetsec sets no named groups | Exposed while a connection uses a classical group | Server certificates, checked by the runtime | Run on Java 27, which offers the hybrid group first |
+| Outbound HTTPS from Revetsec: discovery, key sets, token, device, introspection, revocation and UserInfo | TLS key exchange configured by the runtime or the application's HTTP client | Exposed while a connection uses a classical group | Server certificates, checked by the runtime | Use a runtime that offers hybrid TLS and verify the negotiated group |
+| OAuth issuer fetching a client ID metadata document (CIMD) | The Java TLS provider's named groups on an address-pinned connection | Exposed while a connection uses a classical group | Server certificates, checked against the original hostname | Verify the negotiated group on this connection separately |
 | Inbound HTTPS to your application | The TLS of your server or edge, not Revetsec | Exposed while a connection uses a classical group | Server certificates | Enable the hybrid group where TLS terminates |
 | SAML encrypted assertions and NameIDs | RSA-OAEP key transport with AES content encryption | Exposed: a recorded encrypted assertion could be decrypted once the SP's RSA private key can be derived | Not applicable | Release only the attributes you need, and keep responses out of logs |
 | JWT and ID-token verification | RS256 by default; other RSA, ECDSA and EdDSA algorithms, and ML-DSA, when allowed | Not applicable | Exposed for classical algorithms | Allow ML-DSA when your issuer signs with it |
@@ -51,32 +52,47 @@ provider (IdP) is the system it trusts for sign-in. Revetsec implements no JSON 
 
 ## Protect traffic recorded today
 
-Revetsec does not configure TLS. Its outbound requests use the runtime's TLS, through the default
+Most outbound requests use Revetsec's default
 [`HttpClient`](https://docs.oracle.com/en/java/javase/27/docs/api/java.net.http/java/net/http/HttpClient.html) or
-one you supply. Inbound TLS belongs to your application server or the edge in front of it.
+one you supply. Client ID metadata document fetches connect to a pinned IP address and use a separate
+[`SSLEngine`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/javax/net/ssl/SSLEngine.html) with the
+runtime's TLS named-group settings. Revetsec sets no named groups on either path. Inbound TLS belongs to your
+application server or the edge in front of it.
 
-- **Java 27.** The JDK's default TLS 1.3 key-exchange groups start with `X25519MLKEM768`. Java 27 offers it first;
-  whether a connection uses it depends on the server's support and group preference. In TLS 1.3 the server selects
-  the group from those the client offers ([RFC 8446](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.1.1)).
-- **Earlier releases.** On the Java 17, 21, 25 and 26 builds checked, the JDK's TLS offered classical groups only,
-  and the `jdk.tls.namedGroups` system property could not add the hybrid group. On Java 25, a value that names only
-  `X25519MLKEM768` stops TLS from initializing. To check your runtime, use a JSSE debug trace
-  (`-Djavax.net.debug=ssl:handshake`) in a test environment; it shows the offered and negotiated groups.
+- **Use a runtime with hybrid TLS.** JDK 27 and Oracle JDK 25.0.5 prefer `X25519MLKEM768` by default for TLS 1.3.
+  Check your vendor's release notes for support and defaults on your exact update. The `jdk.tls.namedGroups` property
+  can select only groups the runtime implements. See the
+  [JDK 27 release notes](https://www.oracle.com/java/technologies/javase/27all-relnotes.html),
+  [Oracle JDK 25.0.5 release notes](https://www.oracle.com/java/technologies/javase/25-0-5-relnotes.html) and
+  [IBM Semeru security guide](https://www.ibm.com/support/pages/semeru-runtimes-security-guide).
+- **Verify the negotiated group.** In TLS 1.3 the server selects from the groups the client offers. If both sides
+  allow classical groups, a connection can still negotiate one. Check the actual group in TLS provider logs or
+  with a JSSE handshake trace (`-Djavax.net.debug=ssl:handshake`) in a test environment. For a full handshake, look
+  for the selected group in the server hello's `key_share`. See
+  [RFC 9846, Section 4.2.8](https://www.rfc-editor.org/rfc/rfc9846.html#section-4.2.8).
 - **An `HttpClient` you supply.** If its
   [`SSLParameters`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/javax/net/ssl/SSLParameters.html)
-  set named groups, keep `X25519MLKEM768` first on Java 27. Revetsec does not report the negotiated group. Check it
-  in provider logs, or with a JSSE debug trace in a test environment.
-- **Inbound traffic.** Enable `X25519MLKEM768` on the load balancer, reverse proxy or server that terminates TLS for
-  your application. Passwords, TOTP enrollment secrets, recovery codes, session cookies, SAML responses and bearer
-  tokens travel between browsers and your application over that TLS, which Revetsec does not configure.
+  set named groups, include the hybrid group your deployment needs and verify it with the peer.
+- **Inbound traffic.** Enable an appropriate hybrid TLS group on the load balancer, reverse proxy or server that
+  terminates TLS for your application. Passwords, TOTP enrollment secrets, recovery codes, session cookies, SAML
+  responses and bearer tokens travel between browsers and your application over that TLS.
 - **Reduce what a recording would reveal.** A client secret recorded from a connection that used a classical group
   stays usable until it is rotated, so rotate client secrets once your token requests use hybrid key exchange. Keep
   refresh-token lifetimes bounded. For SAML, keep responses out of logs and long-term storage, and release only the
   attributes you need. A response reaches your assertion consumer service through the browser, so it also crosses
   the IdP's TLS, which only the IdP can move to hybrid key exchange.
 
-Some government profiles call for ML-KEM-1024 rather than the ML-KEM-768 in `X25519MLKEM768`. Check the requirements
-that apply to your deployment.
+On December 2, 2026, the NSA urged owners, operators and vendors of U.S. National Security Systems (NSS) to
+accelerate their transition and prioritize Commercial National Security Algorithm Suite 2.0 (CNSA 2.0).
+Where a hybrid exchange is needed, the advisory points to RFC 10024. See the
+[NSA announcement](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/)
+and the [advisory PDF, hosted by AHA](https://www.aha.org/system/files/media/file/2026/12/national-security-agency-cybersecurity-advisory-immediate-actions-to-push-toward-post-quantum-december-2026.pdf),
+as well as [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html).
+
+The draft CNSA 2.0 profile for TLS 1.3 specifies standalone ML-KEM-1024 for key establishment and ML-DSA-87 for
+TLS signatures. Revetsec's ML-DSA support applies to JWS signatures. For an NSS deployment, assess the TLS stack and
+the full system against the applicable requirements. See the
+[draft CNSA 2.0 TLS profile](https://datatracker.ietf.org/doc/html/draft-becker-cnsa2-tls-profile-06#section-4).
 
 ## Keep signature algorithms replaceable
 
@@ -111,9 +127,12 @@ ML-DSA standard define them: pure ML-DSA with an empty context. Name them with
 [`ML_DSA_87`](https://javadoc.revetsec.com/com/revetsec/jose/JwsAlgorithm.html#ML_DSA_87) in
 [`JwsAlgorithm`](https://javadoc.revetsec.com/com/revetsec/jose/JwsAlgorithm.html). ML-DSA is never a default.
 
-The JDK's built-in provider includes ML-DSA and SHAKE256-512 on Java 25 and later. On other releases, availability
-depends on the vendor and update. Revetsec checks for the algorithm, not the version. Building a
-[`JwtValidator`](https://javadoc.revetsec.com/com/revetsec/jose/JwtValidator.html), a
+The JDK first shipped ML-DSA in JDK 24 and added the SHAKE256-512 digest used for ML-DSA ID-token hashes in JDK 25.
+Backports depend on the vendor and update. Revetsec checks which algorithms the runtime provides. See
+[JDK 24 release notes](https://www.oracle.com/java/technologies/javase/24all-relnotes.html) and
+[JDK 25 security updates](https://docs.oracle.com/en/java/javase/25/migrate/security-updates.html).
+
+Building a [`JwtValidator`](https://javadoc.revetsec.com/com/revetsec/jose/JwtValidator.html), a
 [`JwtAccessTokenValidator`](https://javadoc.revetsec.com/com/revetsec/oauth/JwtAccessTokenValidator.html) or an
 [`OidcClient`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcClient.html) that allows an ML-DSA algorithm the
 runtime does not provide throws
@@ -196,7 +215,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.time.Duration;
 
-// The JDK's own provider generates ML-DSA key pairs on Java 25 and later.
+// This example needs a provider that generates ML-DSA key pairs.
 // In production, load the pair from your key store.
 KeyPair pair = KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();
 
@@ -326,7 +345,7 @@ and your TLS edge.
 ## Check your deployment
 
 - Which Java runtime runs Revetsec, and does anything you supply set TLS named groups?
-- Does the edge that terminates your TLS offer `X25519MLKEM768`?
+- Which key-exchange group do your inbound and outbound TLS connections negotiate?
 - Which algorithms does each validator allow, and which keys does each issuer publish?
 - Is any allowlist derived from `JwsAlgorithm.values()` or `EnumSet.allOf(...)`?
 - If you allow ML-DSA, are request-header, cookie, token-length and sealed-state limits large enough?
