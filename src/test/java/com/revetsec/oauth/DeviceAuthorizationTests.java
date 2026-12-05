@@ -26,9 +26,12 @@ import com.revetsec.testing.TestTls;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -246,8 +249,13 @@ final class DeviceAuthorizationTests {
 			advance(now, 15);
 			assertEquals(OAuthEndpointError.ACCESS_DENIED, assertInstanceOf(DeviceTokenPollResult.Rejected.class, authorization.pollResult()).getError());
 			assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, authorization.pollResult()).getReason());
+			// A later cancellation leaves a closed grant's reason unchanged.
+			authorization.cancel();
+			assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, authorization.pollResult()).getReason());
 			var expired = timed(server, now);
 			advance(now, 120);
+			assertEquals(DeviceTokenPollResult.Reason.EXPIRED, assertInstanceOf(DeviceTokenPollResult.Closed.class, expired.pollResult()).getReason());
+			expired.cancel();
 			assertEquals(DeviceTokenPollResult.Reason.EXPIRED, assertInstanceOf(DeviceTokenPollResult.Closed.class, expired.pollResult()).getReason());
 			assertEquals(4, server.getHitCount("/token"));
 		}
@@ -285,6 +293,35 @@ final class DeviceAuthorizationTests {
 			assertTrue(server.getRequests("/device").get(0).getHeader("Authorization").orElseThrow().startsWith("Basic "));
 			started.cancel();
 			assertEquals(DeviceTokenPollResult.Reason.CANCELLED, assertInstanceOf(DeviceTokenPollResult.Closed.class, started.pollResult()).getReason());
+			assertEquals(0, server.getHitCount("/token"));
+		}
+	}
+
+	@Test void deviceRequestReservesTheDeviceCodeAndSendsRequestResourcesWithUnencodedBasic() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			server.script("/device", TestHttpsServer.Script.fromResponse(json(200, INSTRUCTIONS)));
+			var notices = new AtomicLong();
+			var client = OAuthClient.withAuthorizationServerMetadata(metadata(server)).clientId("terminal")
+					.clientAuthentication(ClientAuthentication.fromClientSecretBasic("fixture+secret", ClientSecretBasicEncoding.UNENCODED))
+					.resources(List.of(URI.create("https://api.example/default")))
+					.observer(new OAuthObserver() {
+						@Override public void didUseUnencodedBasic() { notices.incrementAndGet(); }
+					}).httpClient(TestTls.httpClient()).build();
+			assertEquals(1, notices.get());
+			// The device code belongs to token polling, so an application cannot add one to the start request.
+			assertThrows(IllegalArgumentException.class, () -> client.beginDeviceAuthorizationResult(
+					TokenRequestOptions.builder().additionalParameters(Map.of("device_code", "application-value")).build()));
+			assertEquals(0, server.getHitCount("/device"));
+			assertEquals(1, notices.get());
+			// Request resources replace the client's; the secret is sent without form encoding, as configured.
+			var grant = assertInstanceOf(DeviceAuthorizationResult.Started.class, client.beginDeviceAuthorizationResult(
+					TokenRequestOptions.builder().resources(List.of(URI.create("https://api.example/other"))).build())).getAuthorization();
+			grant.cancel();
+			var request = server.getRequests("/device").get(0);
+			assertEquals(List.of("https://api.example/other"), QueryParameters.parse(request.getBodyAsString()).getValues("resource"));
+			assertEquals("Basic " + Base64.getEncoder().encodeToString("terminal:fixture+secret".getBytes(StandardCharsets.UTF_8)),
+					request.getHeader("Authorization").orElseThrow());
+			assertEquals(2, notices.get());
 			assertEquals(0, server.getHitCount("/token"));
 		}
 	}
@@ -452,11 +489,28 @@ final class DeviceAuthorizationTests {
 			for (String invalid : List.of(INSTRUCTIONS.replace("AB-C9", "u".repeat(257)),
 					INSTRUCTIONS.replace("device-credential", "d".repeat(16_385)),
 					INSTRUCTIONS.replace("verify.example/enter", "verify.example/" + "a".repeat(8_192)),
-					INSTRUCTIONS.replace("AB-C9", "A\\nB"))) {
+					INSTRUCTIONS.replace("AB-C9", "A\\nB"),
+					// Not an object, or a successful status carrying an error member.
+					"[]", INSTRUCTIONS.replace("{", "{\"error\":\"authorization_pending\","),
+					// An empty user code, or one with DEL, which is outside printable US-ASCII.
+					INSTRUCTIONS.replace("\"user_code\":\"AB-C9\"", "\"user_code\":\"\""),
+					INSTRUCTIONS.replace("\"user_code\":\"AB-C9\"", "\"user_code\":\"AB\\u007fC9\""),
+					// A lifetime written as a string, or an interval below one second.
+					INSTRUCTIONS.replace("\"expires_in\":600", "\"expires_in\":\"600\""),
+					INSTRUCTIONS.replace("\"interval\":1", "\"interval\":0"),
+					// A fragment does not exempt the rest of the complete URI from the https check.
+					INSTRUCTIONS.replace("https://verify.example/enter?code=AB-C9", "http://verify.example/enter?code=AB-C9#entry"))) {
 				server.script("/device", TestHttpsServer.Script.fromResponse(json(200, invalid)));
 				assertEquals(OAuthException.Reason.ENDPOINT_RESPONSE_MALFORMED,
 						assertThrows(OAuthResponseException.class, () -> client.beginDeviceAuthorizationResult(options)).getReason());
 			}
+			// A fragment in the complete URI is kept for the application's display.
+			server.script("/device", TestHttpsServer.Script.fromResponse(json(200,
+					INSTRUCTIONS.replace("enter?code=AB-C9", "enter?code=AB-C9#entry"))));
+			var display = assertInstanceOf(DeviceAuthorizationResult.Started.class, client.beginDeviceAuthorizationResult(options)).getAuthorization();
+			assertEquals(URI.create("https://verify.example/enter?code=AB-C9#entry"), display.getVerificationUriComplete().orElseThrow());
+			assertEquals(URI.create("https://verify.example/enter"), display.getVerificationUri());
+			display.cancel();
 			String longLived = INSTRUCTIONS.replace("600", "2147483647");
 			for (long interval : List.of(Duration.ofDays(1).toSeconds(), (long) Integer.MAX_VALUE)) {
 				server.script("/device", TestHttpsServer.Script.fromResponse(json(200,
@@ -534,6 +588,12 @@ final class DeviceAuthorizationTests {
 			String ambiguous = instructions.replace("\"verification_url\":", "\"verification_uri\":\"https://other.example/\",\"verification_url\":");
 			server.script("/device", TestHttpsServer.Script.fromResponse(json(200, ambiguous)));
 			assertThrows(OAuthResponseException.class, () -> client.beginDeviceAuthorizationResult(options));
+			// Both names may appear when they carry the same URI.
+			String agreeing = instructions.replace("\"verification_url\":", "\"verification_uri\":\"https://verify.example/enter\",\"verification_url\":");
+			server.script("/device", TestHttpsServer.Script.fromResponse(json(200, agreeing)));
+			var agreed = assertInstanceOf(DeviceAuthorizationResult.Started.class, client.beginDeviceAuthorizationResult(options)).getAuthorization();
+			assertEquals(URI.create("https://verify.example/enter"), agreed.getVerificationUri());
+			agreed.cancel();
 			assertEquals(1, enabled.get());
 			server.script("/device", TestHttpsServer.Script.fromResponse(json(403, "{\"error_code\":\"rate_limit_exceeded\"}")));
 			var quota = assertThrows(OAuthErrorResponseException.class, () -> client.beginDeviceAuthorizationResult(options));

@@ -126,9 +126,13 @@ final class WycheproofJoseTests {
 	private static final int MAXIMUM_TOKEN_LENGTH = Limits.COMPACT_JWT_SIZE.getDefaultIntValue();
 
 	/**
-	 * Every {@link JwsAlgorithm}: the effective set of a token whose {@code alg} names none.
+	 * The fourteen classical {@link JwsAlgorithm}s, named: the effective set of a token whose {@code alg} names none.
+	 * Wycheproof's JOSE vectors never exercise ML-DSA, so its scope stays the classical set.
 	 */
-	private static final Set<JwsAlgorithm> ALL_ALGORITHMS = Set.copyOf(EnumSet.allOf(JwsAlgorithm.class));
+	private static final Set<JwsAlgorithm> ALL_ALGORITHMS = Set.copyOf(EnumSet.of(JwsAlgorithm.RS256, JwsAlgorithm.RS384,
+			JwsAlgorithm.RS512, JwsAlgorithm.PS256, JwsAlgorithm.PS384, JwsAlgorithm.PS512, JwsAlgorithm.ES256,
+			JwsAlgorithm.ES384, JwsAlgorithm.ES512, JwsAlgorithm.ED25519, JwsAlgorithm.EDDSA, JwsAlgorithm.HS256,
+			JwsAlgorithm.HS384, JwsAlgorithm.HS512));
 
 	/**
 	 * The members that hold private or symmetric key material (RFC 7518 sections 6.2.2, 6.3.2 and 6.4.1).

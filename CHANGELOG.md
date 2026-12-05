@@ -14,6 +14,31 @@ Each release gets a `## X.Y.Z (YYYY-MM-DD)` heading with Added, Changed, Fixed, 
 - OIDC relying parties can verify [Back-Channel Logout](docs/oidc-logout.md#receive-a-provider-initiated-logout) and require a signed provider session ID at sign-in. The Soklet and Servlet adapters handle the HTTP request and acknowledgement. The [PostgreSQL example](examples/postgresql-backchannel-logout/README.md) coordinates logout deliveries with overlapping logins.
 - SAML service providers can require persistent subject NameIDs and [rotate approved IdP metadata](examples/saml-metadata-rollover/README.md) while running. Rollover enforces expiry and acquisition age and exposes the provider's refresh hint.
 - The [JUnit store conformance kit](store-conformance/README.md) tests WebAuthn, TOTP, OAuth issuer, and pending login stores on the classpath or module path. WebAuthn and TOTP coverage includes concurrent conditional writes and controlled-authority tests for outages and generation changes.
+- A [post-quantum guide](docs/post-quantum.md) explains which Revetsec features rely on public-key algorithms that a future quantum computer could break. It covers what applications can do now, including hybrid TLS key exchange, which Java 27 offers first and an application's own TLS edge can enable, and what is planned.
+- JWS signing and verification support [ML-DSA](docs/post-quantum.md#sign-and-verify-jwts-with-ml-dsa) (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`; RFC 9964) on Java runtimes that provide it.
+  - Validators accept ML-DSA only after the application names it in `allowedAlgorithms` or `idTokenSigningAlgorithms`.
+  - Building one on a runtime without the named parameter set, or an `OidcClient` whose `idTokenSigningAlgorithms` names an ML-DSA algorithm on a runtime without SHAKE256-512, throws `IllegalStateException`; Revetsec never substitutes another algorithm.
+  - Key sets load `AKP` keys that name their algorithm.
+  - A new factory, `JwsSigner.fromMlDsaKeyPair`, returns the same reusable signer type, with a checked public-key snapshot. Its signatures are hedged: each operation passes the provider the signer's own `SecureRandom`. With the JDK's or Bouncy Castle's provider, the two tested, signing the same claims twice gives different tokens; a provider that ignores the supplied randomness and has none of its own would still sign deterministically.
+  - Published keys (`PublishedJwk`) can be ML-DSA keys, with a required algorithm. Publishing needs no ML-DSA support in the runtime.
+  - ML-DSA ID-token `at_hash` and `c_hash` use SHAKE256.
+  - Defaults, client-assertion algorithms and the RS256 OAuth issuer are unchanged.
+
+  See [supported algorithms](docs/supported-algorithms.md).
+- A new skip reason, `JwkSkipReason.UNAVAILABLE_ALGORITHM`, reports a key whose algorithm Revetsec supports but the Java runtime cannot use.
+
+### Changed
+
+- On Java runtimes that provide ML-DSA, key sets keep valid `AKP` keys: `Jwks.getKeys()` can include them, and `Jwk.getKeyType()` can return `AKP`. They verify only tokens whose algorithm the application allows. Key sets no longer skip every `AKP` key as `UNSUPPORTED_KEY_TYPE`; any other `AKP` key is skipped by the first rule it breaks:
+
+  | Rule broken | Skip reason |
+  |---|---|
+  | A `priv` member | `PRIVATE_KEY_MEMBERS` |
+  | An `alg` that names an unknown algorithm | `UNSUPPORTED_ALGORITHM` |
+  | An `alg` that names an algorithm other than ML-DSA | `ALGORITHM_MISMATCH` |
+  | Missing `alg`, or a `pub` of the wrong length | `MALFORMED_KEY` |
+  | At least half of the packed `t1` coefficients within 63 of 0, 512 or 1,023 | `WEAK_KEY` |
+  | A runtime without the key's parameter set, or one that decodes the key differently | `UNAVAILABLE_ALGORITHM` |
 
 ### Fixed
 
@@ -39,6 +64,15 @@ Each release gets a `## X.Y.Z (YYYY-MM-DD)` heading with Added, Changed, Fixed, 
 - Check every SAML IdP signing key before upgrading. One unsupported key rejects the connection, even if it also contains valid keys. RSA requires a 2048–16384-bit modulus and an odd exponent of at least 65537. EC supports P-256, P-384 and P-521. Upgrade callback readers before enabling persistent NameIDs.
 - For individual SCIM resource-type discovery, look up the advertised ID. The name is the lookup key only when that type has no explicit ID. Registrations must have distinct effective lookup keys.
 - Token-only OAuth metadata is valid for client credentials. For an optional browser endpoint, use `getBrowserAuthorizationEndpoint()`. The legacy `getAuthorizationEndpoint()` accessor requires that endpoint to exist.
+- To accept ML-DSA-signed tokens, run on a Java runtime that provides ML-DSA, and add the algorithm to `allowedAlgorithms`, or to `idTokenSigningAlgorithms` for OIDC. Keep current algorithms allowed until every issuer you trust has moved.
+- An allowlist derived from every `JwsAlgorithm` constant, such as a filtered `JwsAlgorithm.values()` or `EnumSet.complementOf(...)` of the HMAC algorithms, now includes the ML-DSA algorithms. On a runtime without ML-DSA, building a validator from it throws `IllegalStateException`; on a runtime with it, ML-DSA tokens are accepted from `AKP` keys in the trusted key set. Name the algorithms your issuers use instead.
+- ML-DSA credentials are larger. An ML-DSA-65 signature is 3,309 bytes (4,412 base64url characters), and an ML-DSA-87 signature is 4,627 bytes (6,170). Check:
+  - proxy and servlet-container header limits for bearer tokens;
+  - cookies, which browsers limit to about 4 KB;
+  - any `maximumTokenLength` below its default;
+  - the `StateSealer` budget for sealed logout hints (default 3,800 characters).
+- An ML-DSA-87 public key adds about 3,500 characters to a key set. Raise `RemoteJwksSource.Builder.maximumResponseBytes` above its 256 KiB default if an issuer publishes many of them.
+- Observers that alerted on `UNSUPPORTED_KEY_TYPE` for a provider's `AKP` key now receive a more specific reason, or none once the key is usable. Code that switches over `JwsAlgorithm` or `JwkSkipReason` needs a default branch, as COMPATIBILITY.md already states.
 
 ## 1.0.0 (2026-11-16)
 

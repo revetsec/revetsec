@@ -25,12 +25,20 @@ import static java.util.Objects.requireNonNull;
 
 /**
  * A JWS signature algorithm, named by its {@code alg} header value (RFC 7515 section 4.1.1, RFC 7518 section 3.1,
- * RFC 8037 section 3.1 and RFC 9864).
+ * RFC 8037 section 3.1, RFC 9864 and RFC 9964 section 5).
  * <p>
  * Revetsec verifies RSASSA-PKCS1-v1_5 ({@code RS*}), RSASSA-PSS ({@code PS*}), ECDSA on P-256, P-384 and P-521
- * ({@code ES*}) and EdDSA over Ed25519, which RFC 9864 names {@code Ed25519} and the older RFC 8037 names
- * {@code EdDSA}. {@code EdDSA} is accepted for Ed25519 keys only. The HMAC algorithms ({@code HS*}) can be named here,
- * but {@link JwtValidator} refuses them: it verifies only with public keys. There is no constant for {@code none}.
+ * ({@code ES*}), EdDSA over Ed25519, which RFC 9864 names {@code Ed25519} and the older RFC 8037 names
+ * {@code EdDSA}, and ML-DSA with the ML-DSA-44, ML-DSA-65 and ML-DSA-87 parameter sets. {@code EdDSA} is accepted
+ * for Ed25519 keys only. The HMAC algorithms ({@code HS*}) can be named here, but {@link JwtValidator} refuses them:
+ * it verifies only with public keys. There is no constant for {@code none}.
+ * <p>
+ * ML-DSA is the signature algorithm of NIST's ML-DSA standard. It is used here in its pure form with an empty
+ * context, as RFC 9964 requires. Revetsec does not implement ML-DSA itself: it uses the Java runtime's
+ * implementation, so ML-DSA signing and verification work only on a runtime that provides the named parameter set;
+ * publishing a public key with {@link PublishedJwk} needs no such support. No validator, client or issuer allows
+ * ML-DSA by default. Building a validator or OIDC client that allows a parameter set the runtime does not provide
+ * throws {@link IllegalStateException}; Revetsec never substitutes another algorithm.
  * <p>
  * Wire values are compared exactly and case-sensitively, so {@code rs256} and {@code NONE} name no algorithm here.
  * <p>
@@ -100,7 +108,34 @@ public enum JwsAlgorithm {
 	/**
 	 * HMAC with SHA-512 ({@code HS512}, RFC 7518 section 3.2). {@link JwtValidator} refuses it.
 	 */
-	HS512("HS512");
+	HS512("HS512"),
+	/**
+	 * ML-DSA with the ML-DSA-44 parameter set ({@code ML-DSA-44}, RFC 9964 section 5): pure ML-DSA with an empty
+	 * context. Its keys have the {@code AKP} key type, must name this algorithm and hold a 1,312-byte public key, and
+	 * its signatures are exactly 2,420 bytes. A validator or signer that uses it needs a Java runtime that provides
+	 * this parameter set.
+	 *
+	 * @since 1.1.0
+	 */
+	ML_DSA_44("ML-DSA-44"),
+	/**
+	 * ML-DSA with the ML-DSA-65 parameter set ({@code ML-DSA-65}, RFC 9964 section 5): pure ML-DSA with an empty
+	 * context. Its keys have the {@code AKP} key type, must name this algorithm and hold a 1,952-byte public key, and
+	 * its signatures are exactly 3,309 bytes. A validator or signer that uses it needs a Java runtime that provides
+	 * this parameter set.
+	 *
+	 * @since 1.1.0
+	 */
+	ML_DSA_65("ML-DSA-65"),
+	/**
+	 * ML-DSA with the ML-DSA-87 parameter set ({@code ML-DSA-87}, RFC 9964 section 5): pure ML-DSA with an empty
+	 * context. Its keys have the {@code AKP} key type, must name this algorithm and hold a 2,592-byte public key, and
+	 * its signatures are exactly 4,627 bytes. A validator or signer that uses it needs a Java runtime that provides
+	 * this parameter set.
+	 *
+	 * @since 1.1.0
+	 */
+	ML_DSA_87("ML-DSA-87");
 
 	@NonNull
 	private final String wireValue;
@@ -136,6 +171,9 @@ public enum JwsAlgorithm {
 			case "HS256" -> Optional.of(HS256);
 			case "HS384" -> Optional.of(HS384);
 			case "HS512" -> Optional.of(HS512);
+			case "ML-DSA-44" -> Optional.of(ML_DSA_44);
+			case "ML-DSA-65" -> Optional.of(ML_DSA_65);
+			case "ML-DSA-87" -> Optional.of(ML_DSA_87);
 			default -> Optional.empty();
 		};
 	}

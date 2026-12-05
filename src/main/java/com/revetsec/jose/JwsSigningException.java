@@ -24,7 +24,7 @@ import javax.annotation.concurrent.NotThreadSafe;
 import static java.util.Objects.requireNonNull;
 
 /**
- * A failure to sign with an application-owned RSA key, or to verify the signature before releasing it.
+ * A failure to sign with an application-owned key, or to verify the signature before releasing it.
  * Every reason has a fixed message without key, provider or credential contents. No cause or suppressed
  * exception is retained. Applications catch these exceptions; only Revetsec constructs them.
  *
@@ -65,7 +65,10 @@ public final class JwsSigningException extends RevetsecException {
 	 */
 	@Immutable
 	public enum Reason {
-		/** The provider could not produce or verify a well-formed signature. */
+		/**
+		 * The provider could not produce or verify a well-formed signature, or the Java runtime does not provide the
+		 * selected algorithm or cannot use the private key with it.
+		 */
 		SIGNING_UNAVAILABLE(ErrorCategory.CONFIGURATION, "The JWS signing operation is unavailable."),
 		/** The generated signature did not verify against the checked public key. */
 		KEY_PAIR_MISMATCH(ErrorCategory.CONFIGURATION, "The JWS signing key pair does not match."),

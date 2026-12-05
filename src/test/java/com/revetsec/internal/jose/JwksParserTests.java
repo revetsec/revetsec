@@ -18,15 +18,19 @@ package com.revetsec.internal.jose;
 
 import org.jspecify.annotations.NonNull;
 
+import com.revetsec.internal.crypto.MlDsaParameterSet;
 import com.revetsec.jose.JoseException;
 import com.revetsec.jose.JwkSkipReason;
 import com.revetsec.testing.JsonText;
+import com.revetsec.testing.MlDsaTestKeys;
+import com.revetsec.testing.MlDsaTestProvider;
 import com.revetsec.testing.TestJwk;
 import com.revetsec.testing.TestJwk.Fixture;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -210,8 +214,12 @@ final class JwksParserTests {
 				MAXIMUM_KEYS));
 	}
 
-	// A set with every kind of skip reports each one in order, and the byte and text paths agree.
+	// A set with every kind of skip reports each one in order, and the byte and text paths agree. The AKP key is
+	// UNAVAILABLE_ALGORITHM on every runtime because the test provider at the head of the provider list decodes it to
+	// another encoding.
+	@SuppressWarnings("try") // The try scope installs a JCA provider for exactly its body; the handle is never read.
 	@Test
+	@ResourceLock("java.security.Security")
 	void everySkipReasonIsReportedInOrderOnBothPaths() throws JoseFailure {
 		List<String> keys = new ArrayList<>();
 		keys.add(TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).withoutMember("kty").toJson());
@@ -228,12 +236,18 @@ final class JwksParserTests {
 		keys.add(TestJwk.ed25519SmallOrder().toJson());
 		keys.add(TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).x5c(List.of(Fixture.SP_SIGNING_RSA_2048
 				.getCertificate().orElseThrow())).toJson());
+		keys.add(TestJwk.withMlDsaPublicKey(MlDsaParameterSet.ML_DSA_65, MlDsaTestKeys.publicKey(
+				MlDsaParameterSet.ML_DSA_65, MlDsaTestKeys.seed(0x41))).toJson());
 		keys.add(RSA);
 		String document = TestJwk.keySet(keys);
 
-		ParsedJwks fromText = JwksParser.parse(document, MAXIMUM_BYTES, MAXIMUM_KEYS);
-		ParsedJwks fromBytes = JwksParser.parse(document.getBytes(StandardCharsets.UTF_8), MAXIMUM_BYTES,
-				MAXIMUM_KEYS);
+		ParsedJwks fromText;
+		ParsedJwks fromBytes;
+		try (MlDsaTestProvider.Installation ignored = MlDsaTestProvider.installFirst(
+				MlDsaTestProvider.Behavior.OTHER_ENCODING)) {
+			fromText = JwksParser.parse(document, MAXIMUM_BYTES, MAXIMUM_KEYS);
+			fromBytes = JwksParser.parse(document.getBytes(StandardCharsets.UTF_8), MAXIMUM_BYTES, MAXIMUM_KEYS);
+		}
 
 		List<JwkSkipReason> reasons = fromText.skips().stream().map(ParsedJwks.Skip::reason).toList();
 		Assertions.assertEquals(List.of(JwkSkipReason.MALFORMED_KEY, JwkSkipReason.UNSUPPORTED_KEY_TYPE,
@@ -242,9 +256,9 @@ final class JwksParserTests {
 				JwkSkipReason.ALGORITHM_MISMATCH, JwkSkipReason.UNSUPPORTED_CURVE,
 				JwkSkipReason.RSA_KEY_SIZE, JwkSkipReason.RSA_EXPONENT,
 				JwkSkipReason.EC_POINT_NOT_ON_CURVE, JwkSkipReason.WEAK_KEY,
-				JwkSkipReason.CERTIFICATE_MISMATCH), reasons);
+				JwkSkipReason.CERTIFICATE_MISMATCH, JwkSkipReason.UNAVAILABLE_ALGORITHM), reasons);
 		Assertions.assertEquals(List.of(JwkSkipReason.values()), reasons, "every reason, in declaration order");
-		Assertions.assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
+		Assertions.assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13),
 				fromText.skips().stream().map(ParsedJwks.Skip::index).toList());
 		Assertions.assertEquals(fromText, fromBytes);
 		Assertions.assertEquals(1, fromText.keys().size());

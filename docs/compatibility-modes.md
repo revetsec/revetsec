@@ -170,7 +170,7 @@ The [`ScimCompatibility`](https://javadoc.revetsec.com/com/revetsec/scim/ScimCom
 
 ### Settings that are not compatibility modes
 
-- **[`JwtValidator.Builder`](https://javadoc.revetsec.com/com/revetsec/jose/JwtValidator.Builder.html)`.allowedAlgorithms`** chooses among Revetsec's own algorithms (see [supported algorithms](supported-algorithms.md)); it cannot add `none` or an HMAC algorithm.
+- **[`JwtValidator.Builder`](https://javadoc.revetsec.com/com/revetsec/jose/JwtValidator.Builder.html)`.allowedAlgorithms`** chooses among Revetsec's own algorithms (see [supported algorithms](supported-algorithms.md)); it cannot add `none` or an HMAC algorithm. An allowlist that names an ML-DSA algorithm also needs a Java runtime that provides it; otherwise `build()` throws `IllegalStateException`.
 - **[`RemoteJwksSource.Builder`](https://javadoc.revetsec.com/com/revetsec/jose/RemoteJwksSource.Builder.html)`.allowInsecureLoopback(true)`** is for tests. It allows plain `http` only to a loopback address or exactly `localhost`, and never changes how a token or a key is validated.
 - **[`OAuthAuthorizationServer.Builder`](https://javadoc.revetsec.com/com/revetsec/oauth/server/OAuthAuthorizationServer.Builder.html)`.allowInsecureLoopback(true)`** permits a numeric HTTP loopback issuer only for local development. `allowNativeLoopbackRedirects(true)` separately permits the native IP-literal redirect port exception, and `allowLocalhostRedirects(true)` separately admits the configured exact-port localhost redirect profile. All three default off; no one flag implies another. See `oauth.server.OAuthServerApplicationContractsTests` and `oauth.server.OAuthServerWireContractTests`.
 

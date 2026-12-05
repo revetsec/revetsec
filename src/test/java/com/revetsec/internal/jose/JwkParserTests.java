@@ -485,7 +485,7 @@ final class JwkParserTests {
 		return tests.stream();
 	}
 
-	// Rule 12 (RFC 7517 section 4.7): the first x5c element is standard base64 of a certificate that parses strictly and
+	// Rule 13 (RFC 7517 section 4.7): the first x5c element is standard base64 of a certificate that parses strictly and
 	// holds the same key; the rest of the chain is not examined.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> x5cMustHoldTheSameKey() {
@@ -502,7 +502,7 @@ final class JwkParserTests {
 						.toJson(), null),
 				row("another RSA key's certificate", rsa().x5c(List.of(otherRsaCertificate)).toJson(),
 						JwkSkipReason.CERTIFICATE_MISMATCH),
-				// e = 65539 passes the exponent rule, so only rule 12 tells this key from the certificate's (e = 65537).
+				// e = 65539 passes the exponent rule, so only rule 13 tells this key from the certificate's (e = 65537).
 				row("its modulus with another exponent", rsa().member("e", "\"AQAD\"").x5c(List.of(rsaCertificate)).toJson(),
 						JwkSkipReason.CERTIFICATE_MISMATCH),
 				row("its modulus with another exponent, without x5c", rsa().member("e", "\"AQAD\"").toJson(), null),
@@ -554,7 +554,7 @@ final class JwkParserTests {
 		Assertions.assertFalse(JwkParser.isSameKey(rsa, new ThrowingRsaKey()));
 
 		// Each part of each key's value counts: the RSA exponent with the same modulus, the EC point on the same curve,
-		// and the sign of the Ed25519 x coordinate with the same y (the point -A).
+		// the sign of the Ed25519 x coordinate with the same y (the point -A), and the y coordinate with the same sign.
 		PublicKey otherExponent = KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(
 				((RSAPublicKey) rsa).getModulus(), BigInteger.valueOf(3)));
 		Assertions.assertFalse(JwkParser.isSameKey(rsa, otherExponent));
@@ -563,6 +563,13 @@ final class JwkParserTests {
 		PublicKey negated = KeyFactory.getInstance("Ed25519").generatePublic(new EdECPublicKeySpec(
 				NamedParameterSpec.ED25519, new EdECPoint(!point.isXOdd(), point.getY())));
 		Assertions.assertFalse(JwkParser.isSameKey(ed, negated));
+		// The RFC 8037 key's y with this key's sign. Unlike the random key above, a fixed key always reaches the y
+		// comparison.
+		EdECPoint published = ((EdECPublicKey) parse(RFC_8037_OKP_JWK).publicKey()).getPoint();
+		Assertions.assertNotEquals(point.getY(), published.getY());
+		PublicKey otherY = KeyFactory.getInstance("Ed25519").generatePublic(new EdECPublicKeySpec(
+				NamedParameterSpec.ED25519, new EdECPoint(point.isXOdd(), published.getY())));
+		Assertions.assertFalse(JwkParser.isSameKey(ed, otherY));
 	}
 
 	// Rules run in order: each pair below breaks two rules, and the earlier one names the reason.

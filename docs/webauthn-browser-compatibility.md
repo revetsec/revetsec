@@ -41,6 +41,11 @@ Synthetic negative cases verify that rejection leaves the original ceremony usab
 credential/counter state unchanged. The table concerns extension objects and consumed binary
 structures; it is not a new universal allowlist for every JSON member.
 
+Registration requests the COSE algorithms -7 (ES256), -8 (EdDSA with Ed25519) and -257
+(RS256), in that order, and verification accepts only those three. All three are classical
+signature algorithms; an ML-DSA credential is refused. See the
+[post-quantum guide](post-quantum.md).
+
 The `credProps.authenticatorDisplayName` member came from an older draft:
 the working group [removed it in November 2024](https://github.com/w3c/webauthn/pull/2194).
 The [Level 3 Recommendation's credential-properties definition](https://www.w3.org/TR/webauthn-3/#sctn-authenticator-credential-properties-extension)

@@ -36,9 +36,10 @@ import static java.util.Objects.requireNonNull;
  * order.
  * <p>
  * <strong>Keys that are not usable are skipped</strong>, never used in part, and never fail the set: a symmetric or
- * private key, a key for encryption, a curve or key type Revetsec does not support, a weak or malformed key, and the
- * rest of the cases {@link JwkSkipReason} lists. Only the document itself can fail: text that is not strict
- * JSON, not an object, without a {@code keys} array of objects, or over the size and key-count limits.
+ * private key, a key for encryption, a curve or key type Revetsec does not support, an ML-DSA key the Java runtime
+ * cannot use, a weak or malformed key, and the rest of the cases {@link JwkSkipReason} lists. Only the document
+ * itself can fail: text that is not strict JSON, not an object, without a {@code keys} array of objects, or over the
+ * size and key-count limits.
  * <p>
  * The {@link #fromJsonResult(String)} operation applies the default limits of {@link RemoteJwksSource}: 256 KiB and 100 keys, every
  * element of {@code keys} counted. So at the default limits a document is accepted the same way from a string as from

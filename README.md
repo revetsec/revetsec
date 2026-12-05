@@ -23,6 +23,8 @@ for optional verification fixtures.
 - OIDC applications can receive [Back-Channel Logout](docs/oidc-logout.md#receive-a-provider-initiated-logout). The [PostgreSQL session example](examples/postgresql-backchannel-logout/README.md) shows how to handle retries and overlapping sign-ins.
 - SAML service providers can [rotate approved IdP metadata](examples/saml-metadata-rollover/README.md) in a running process.
 - Application store implementations can run the [JUnit conformance kit](store-conformance/README.md) on the classpath or module path.
+- A [post-quantum guide](docs/post-quantum.md) explains which features rely on public-key algorithms that a future quantum computer could break, and what applications can do now.
+- JWT validation, signing and JWKS publication support [ML-DSA](docs/post-quantum.md#sign-and-verify-jwts-with-ml-dsa) as an opt-in. Validation and signing need a Java runtime that provides it.
 
 See the [changelog](CHANGELOG.md) for fixes and migration notes.
 
@@ -115,7 +117,7 @@ Attributions are kept in [`NOTICE`](NOTICE).
 
 ### Installation
 
-Revetsec is a single JAR. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3.
+Revetsec is a single JAR. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3. ML-DSA signing and verification need a Java runtime that provides it; everything else, including publishing ML-DSA public keys, keeps the Java 17.0.3 floor. See the [post-quantum guide](docs/post-quantum.md#sign-and-verify-jwts-with-ml-dsa).
 
 The examples below use `com.revetsec:revetsec:1.1.0`. See the [available versions on Maven Central](https://central.sonatype.com/artifact/com.revetsec/revetsec/versions).
 
@@ -157,7 +159,7 @@ Revetsec includes:
 - App-integrated OAuth token issuance, with application-owned users, auth decisions and durable storage
 - OAuth 2.0 resource server
 - OpenID Connect relying party, including explicit [RP-Initiated Logout](docs/oidc-logout.md)
-- JOSE: JWS verification, bounded RSA/EC/Ed25519 signing, JWK and JWK Sets, and JWT validation
+- JOSE: JWS verification, bounded RSA/EC/Ed25519/ML-DSA signing, JWK and JWK Sets, and JWT validation
 - SAML 2.0 SP for Web Browser SSO, including encrypted assertions and front-channel Single Logout
 - SCIM 2.0 server primitives
 - WebAuthn relying-party registration, sign-in and account management
@@ -176,7 +178,7 @@ The sections below link API usage to runnable application source and detailed co
 
 ### JOSE
 
-`PublishedJwk` and `JwksPublisher` publish application-owned public verification keys without an OAuth authorization server. RSA (RS*/PS*), EC and Ed25519 keys, certificate chains, HTTP caching and Soklet/Servlet adapters are covered in the [standalone JWKS publication guide](docs/jwks-publication.md).
+`PublishedJwk` and `JwksPublisher` publish application-owned public verification keys without an OAuth authorization server. RSA (RS*/PS*), EC and Ed25519 keys, ML-DSA (`AKP`, algorithm required), certificate chains, HTTP caching and Soklet/Servlet adapters are covered in the [standalone JWKS publication guide](docs/jwks-publication.md).
 
 The [`JwtValidator`](https://javadoc.revetsec.com/com/revetsec/jose/JwtValidator.html) API validates a JWT signed with a public key, for one issuer, against a JSON Web Key Set. A [`RemoteJwksSource`](https://javadoc.revetsec.com/com/revetsec/jose/RemoteJwksSource.html) fetches your IdP's key set on the first validation that needs it, on the calling thread, and caches it. Building either does no I/O.
 
@@ -203,7 +205,7 @@ if (result instanceof JwtValidationResult.Succeeded success) {
 }
 ```
 
-Only the success variant releases the checked JWT. A rejection carries a fixed reason; remote key-source unavailability remains a [`JwksUnavailableException`](https://javadoc.revetsec.com/com/revetsec/jose/JwksUnavailableException.html) for the application error handler. Share one validator, and one key source, across threads. By default a token must be signed with RS256 and carry `iss`, `exp` and an expected audience, and its times are checked with 60 seconds of clock skew. `allowedAlgorithms` widens the algorithms (see [supported algorithms](docs/supported-algorithms.md)), and a [`JoseObserver`](https://javadoc.revetsec.com/com/revetsec/jose/JoseObserver.html) receives each validation, key-set fetch and skipped key. When key-set URLs come from your tenants, see "JSON Web Key Sets" in [SECURITY.md](SECURITY.md).
+Only the success variant releases the checked JWT. A rejection carries a fixed reason; remote key-source unavailability remains a [`JwksUnavailableException`](https://javadoc.revetsec.com/com/revetsec/jose/JwksUnavailableException.html) for the application error handler. Share one validator, and one key source, across threads. By default a token must be signed with RS256 and carry `iss`, `exp` and an expected audience, and its times are checked with 60 seconds of clock skew. `allowedAlgorithms` widens the algorithms (see [supported algorithms](docs/supported-algorithms.md)). ML-DSA is never a default, and `build()` throws `IllegalStateException` on a runtime that does not provide an allowed ML-DSA algorithm. A [`JoseObserver`](https://javadoc.revetsec.com/com/revetsec/jose/JoseObserver.html) receives each validation, key-set fetch and skipped key. When key-set URLs come from your tenants, see "JSON Web Key Sets" in [SECURITY.md](SECURITY.md).
 
 ### OAuth client
 
@@ -261,7 +263,7 @@ replaces application session, action-token and CSRF controls.
 
 The [runnable passkey example](examples/passkeys-soklet/README.md) and its [application handlers](examples/passkeys-soklet/src/main/java/example/passkeys/PasskeyApp.java) show the complete browser flow, reauthentication and removal. Its default store and keys are disposable and vanish at restart. For an established service, follow the [store/time/recovery contract](docs/shared-clock-stores.md) and [durable storage recipe](examples/postgresql-pending-store/README.md). Check the [browser/extension policy](docs/webauthn-browser-compatibility.md) for accepted JSON shapes and compatibility limits; a local or virtual-authenticator example does not establish physical-key or synced-credential compatibility.
 
-### RSA signing
+### JWS signing
 
 The [`JwsSigner`](https://javadoc.revetsec.com/com/revetsec/jose/JwsSigner.html)`.fromRsaKeyPair(privateKey, publicKey, `[`JwsAlgorithm`](https://javadoc.revetsec.com/com/revetsec/jose/JwsAlgorithm.html)`.PS256)` creates a reusable signer with a checked public-key snapshot. It retains an application-owned private key without exporting it. Call `warmUp(remainingBudget)` for an explicit noncredential pair probe. Supply a typed [`JwtSigningHeader`](https://javadoc.revetsec.com/com/revetsec/jose/JwtSigningHeader.html) and [`JwtClaimsSet`](https://javadoc.revetsec.com/com/revetsec/jose/JwtClaimsSet.html) to sign a compact JWT without manual JSON serialization:
 
@@ -287,7 +289,7 @@ var jwt = signer.fromHeaderAndClaims(header, claims);
 
 The [`JwtType`](https://javadoc.revetsec.com/com/revetsec/jose/JwtType.html) enum supplies the protected header's `typ`; `alg` comes from the signer. The convenience method signs immediately with a two-second operation budget. Use `signer.withHeaderAndClaims(header, claims).remainingBudget(budget).build()` to override that budget; constructing the builder does not sign. The terminal `build()` signs and verifies the output before releasing the compact credential. The existing `toCompactSerialization(type, keyId, certificateSha256Thumbprint, claimsUtf8, remainingBudget)` remains available to sign an exact, bounded JSON object supplied as bytes.
 
-PS256, PS384, PS512, RS256, RS384 and RS512 are supported. The optional 32-byte thumbprint is the SHA-256 digest of a DER certificate. The application supplies claims and remains responsible for their meaning. A checked JCA exception or provider [`RuntimeException`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/RuntimeException.html), mismatched pair or exhausted budget produces a fixed [`JwsSigningException`](https://javadoc.revetsec.com/com/revetsec/jose/JwsSigningException.html); it emits no partial credential. Provider [`Error`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Error.html) values propagate after buffer cleanup, following the library’s unexpected-error boundary. JCA providers must cooperate with synchronous time budgets. See [algorithms and bounds](docs/supported-algorithms.md#bounded-signing-jwssigner). OAuth clients support private_key_jwt, and the issuer implements token issuance.
+PS256, PS384, PS512, RS256, RS384 and RS512 are supported through `fromRsaKeyPair`; the EC, Ed25519 and ML-DSA factories add ES256, ES384, Ed25519, ML-DSA-44, ML-DSA-65 and ML-DSA-87. The optional 32-byte thumbprint is the SHA-256 digest of a DER certificate. The application supplies claims and remains responsible for their meaning. A checked JCA exception or provider [`RuntimeException`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/RuntimeException.html), mismatched pair or exhausted budget produces a fixed [`JwsSigningException`](https://javadoc.revetsec.com/com/revetsec/jose/JwsSigningException.html); it emits no partial credential. Provider [`Error`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Error.html) values propagate after buffer cleanup, following the library’s unexpected-error boundary. JCA providers must cooperate with synchronous time budgets. See [algorithms and bounds](docs/supported-algorithms.md#bounded-signing-jwssigner). OAuth clients support private_key_jwt, and the issuer implements token issuance.
 
 ### Status
 
@@ -295,7 +297,7 @@ Version 1.0.0 establishes Revetsec's first public compatibility baseline; see [C
 
 The application supplies users, permissions, sessions, routes and durable storage. The Soklet, Jakarta Servlet and javax Servlet adapters provide transport helpers across OAuth, bearer admission, issuer endpoints, SAML, SCIM and WebAuthn as documented in each adapter. Applications choose validators and make permission decisions.
 
-Revetsec has not been independently audited. The [threat model](docs/threat-model.md) describes protocol and storage trust boundaries.
+Revetsec has not been independently audited. The [threat model](docs/threat-model.md) describes protocol and storage trust boundaries. For post-quantum planning, see the [post-quantum guide](docs/post-quantum.md).
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

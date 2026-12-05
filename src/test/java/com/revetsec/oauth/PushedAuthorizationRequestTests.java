@@ -354,7 +354,10 @@ final class PushedAuthorizationRequestTests {
 			for (String json : List.of("{}", "{\"request_uri\":\"/relative\",\"expires_in\":1}", "{\"request_uri\":\"urn:a b\",\"expires_in\":1}",
 					"{\"request_uri\":\"urn:x\",\"request_uri\":\"urn:y\",\"expires_in\":1}", "{\"request_uri\":\"urn:x\",\"expires_in\":\"20\"}",
 					"{\"request_uri\":\"urn:x\",\"expires_in\":1.5}", "{\"request_uri\":\"urn:x\",\"expires_in\":0}",
-					"{\"request_uri\":\"urn:x\",\"expires_in\":1,\"error\":\"failure\"}")) {
+					"{\"request_uri\":\"urn:x\",\"expires_in\":1,\"error\":\"failure\"}",
+					// Not an object, a reference longer than 8192 characters, or one with a character outside US-ASCII.
+					"[]", "{\"request_uri\":\"urn:" + "x".repeat(8_189) + "\",\"expires_in\":1}",
+					"{\"request_uri\":\"urn:\\u00e9\",\"expires_in\":1}")) {
 				json(server, "/par", 201, json);
 				assertEquals(OAuthException.Reason.ENDPOINT_RESPONSE_MALFORMED, assertThrows(OAuthResponseException.class, client::beginAuthorization).getReason());
 			}

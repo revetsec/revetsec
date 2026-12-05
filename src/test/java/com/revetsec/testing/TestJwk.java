@@ -16,6 +16,7 @@
 
 package com.revetsec.testing;
 
+import com.revetsec.internal.crypto.MlDsaParameterSet;
 import org.jspecify.annotations.NonNull;
 
 import org.jspecify.annotations.Nullable;
@@ -194,6 +195,32 @@ public final class TestJwk {
 		Map<String, String> members = new LinkedHashMap<>();
 		members.put("kty", JsonText.string("oct"));
 		members.put("k", JsonText.string(requireNonNull(k)));
+		return new Builder(members, null);
+	}
+
+	/**
+	 * Starts an ML-DSA JWK ({@code kty} AKP, RFC 9964 section 3) for a raw public key of {@code set}, with {@code alg}
+	 * set to the parameter set's name, as RFC 9964 requires.
+	 *
+	 * @param set the parameter set
+	 * @param raw the raw public key, which need not have the set's length
+	 * @return a new builder
+	 */
+	public static @NonNull Builder withMlDsaPublicKey(@NonNull MlDsaParameterSet set, byte @NonNull [] raw) {
+		return akpWithPub(Base64.getUrlEncoder().withoutPadding().encodeToString(raw)).alg(set.getStandardName());
+	}
+
+	/**
+	 * Starts an algorithm key pair JWK ({@code kty} AKP, RFC 9964 section 3) with an arbitrary {@code pub} and no
+	 * {@code alg}, which Revetsec requires on such a key.
+	 *
+	 * @param pub the {@code pub} member's text
+	 * @return a new builder
+	 */
+	public static @NonNull Builder akpWithPub(@NonNull String pub) {
+		Map<String, String> members = new LinkedHashMap<>();
+		members.put("kty", JsonText.string("AKP"));
+		members.put("pub", JsonText.string(requireNonNull(pub)));
 		return new Builder(members, null);
 	}
 

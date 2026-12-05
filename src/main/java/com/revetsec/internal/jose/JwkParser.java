@@ -21,6 +21,8 @@ import com.revetsec.internal.crypto.EcPublicKeys;
 import com.revetsec.internal.crypto.Ed25519PublicKeys;
 import com.revetsec.internal.crypto.HashAlgorithm;
 import com.revetsec.internal.crypto.KeyRejectedException;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
+import com.revetsec.internal.crypto.MlDsaPublicKeys;
 import com.revetsec.internal.crypto.RsaPublicKeys;
 import com.revetsec.internal.encoding.Base64Url;
 import com.revetsec.internal.encoding.EncodingException;
@@ -61,39 +63,44 @@ import static java.util.Objects.requireNonNull;
  * <strong>The rules, in order:</strong>
  * <ol>
  *   <li>{@code kty} is present and a string, else {@code MALFORMED_KEY};</li>
- *   <li>{@code kty} is {@code RSA}, {@code EC} or {@code OKP}; {@code oct} is {@code SYMMETRIC_KEY}, and anything
- *   else {@code UNSUPPORTED_KEY_TYPE};</li>
+ *   <li>{@code kty} is {@code RSA}, {@code EC}, {@code OKP} or {@code AKP}; {@code oct} is {@code SYMMETRIC_KEY}, and
+ *   anything else {@code UNSUPPORTED_KEY_TYPE};</li>
  *   <li>none of {@code d}, {@code p}, {@code q}, {@code dp}, {@code dq}, {@code qi}, {@code oth} and {@code k} is
- *   present, whatever its value, else {@code PRIVATE_KEY_MEMBERS};</li>
+ *   present, nor {@code priv} on an {@code AKP} key, whatever its value, else {@code PRIVATE_KEY_MEMBERS};</li>
  *   <li>{@code use}, when present, is exactly the string {@code sig}; {@code key_ops}, when present, is an array of
  *   strings that contains {@code verify}, and, when {@code use} is present too, holds only {@code sign} and
  *   {@code verify} (RFC 7517 section 4.3: the two must agree). Otherwise {@code NOT_A_VERIFICATION_KEY};</li>
  *   <li>{@code alg}, when present, is a string that names a {@link JwsAlgorithm}, else {@code UNSUPPORTED_ALGORITHM};
  *   and that algorithm is for this key type and, when {@code crv} names another supported curve, for that curve:
- *   {@code ES384} on a P-256 key and any {@code HS*} are {@code ALGORITHM_MISMATCH}. A curve Revetsec does not
- *   support is left to the next rule;</li>
- *   <li>a string {@code crv} is P-256, P-384 or P-521 for {@code EC}, and Ed25519 for {@code OKP}, else
- *   {@code UNSUPPORTED_CURVE};</li>
+ *   {@code ES384} on a P-256 key, any {@code HS*}, any ML-DSA algorithm on an RSA, EC or OKP key, and any algorithm
+ *   but ML-DSA on an {@code AKP} key are {@code ALGORITHM_MISMATCH}. A curve Revetsec does not support is left to the
+ *   next rule;</li>
+ *   <li>on an {@code EC} or {@code OKP} key, a string {@code crv} is P-256, P-384 or P-521 for {@code EC}, and
+ *   Ed25519 for {@code OKP}, else {@code UNSUPPORTED_CURVE}; {@code crv} on an {@code AKP} key is ignored;</li>
  *   <li>{@code kid}, when present, is a string of 1 to {@value #MAXIMUM_KEY_ID_LENGTH} characters; {@code issuer},
  *   when present, is a non-empty string (JSON {@code null} included, so an unusable issuer never counts as absent:
  *   INV-C6); the key members are present, strings and canonical unpadded base64url: {@code n} and {@code e} minimal
- *   with an odd {@code n}, EC coordinates exactly the curve's length, and an Ed25519 {@code x} of 32 octets that
- *   decodes to a curve point (RFC 8032 section 5.1.3). Otherwise {@code MALFORMED_KEY};</li>
+ *   with an odd {@code n}, EC coordinates exactly the curve's length, an Ed25519 {@code x} of 32 octets that decodes
+ *   to a curve point (RFC 8032 section 5.1.3), and for {@code AKP} an {@code alg} (RFC 9964 section 3) with a
+ *   {@code pub} of exactly that parameter set's length, checked in characters before it is decoded. Otherwise
+ *   {@code MALFORMED_KEY};</li>
  *   <li>the RSA modulus has 2048 to 16384 bits, else {@code RSA_KEY_SIZE};</li>
  *   <li>the RSA public exponent is odd, from 65537 to below 2<sup>32</sup>, else {@code RSA_EXPONENT};</li>
  *   <li>the EC point is on its curve, with coordinates below the field prime, else {@code EC_POINT_NOT_ON_CURVE};</li>
- *   <li>the RSA modulus has no ROCA fingerprint and the Ed25519 point does not have small order, else
- *   {@code WEAK_KEY};</li>
+ *   <li>the RSA modulus has no ROCA fingerprint, the Ed25519 point does not have small order, and fewer than half of
+ *   an ML-DSA key's {@code t1} coefficients lie within 63 of 0, 512 or 1,023, else {@code WEAK_KEY};</li>
+ *   <li>for {@code AKP}, the Java runtime decodes the key with its parameter set's own {@code KeyFactory} to exactly
+ *   the same encoding, else {@code UNAVAILABLE_ALGORITHM};</li>
  *   <li>{@code x5c}, when present, is an array whose first element is standard padded base64 of a certificate that
  *   {@code Pem.parseCertificateDer} accepts, and that certificate holds exactly this key; else
  *   {@code CERTIFICATE_MISMATCH}. Nothing else about the certificate is checked, and the rest of the chain is
- *   ignored.</li>
+ *   ignored. For ML-DSA, the certificate's key has exactly the same encoding.</li>
  * </ol>
- * Other members, such as {@code x5t}, {@code x5u} and {@code cloud_instance_name}, are ignored. Rules 8 to 11 are
- * {@code internal.crypto}'s key policy, in its own order, and every check of rule 7 runs before them, so a malformed
- * member always wins over a weak key. The RFC 7638 thumbprint is computed
- * last, over members that are then known to be canonical, because a leading zero octet or a short EC coordinate would
- * give the same key another thumbprint.
+ * Other members, such as {@code x5t}, {@code x5u}, {@code cloud_instance_name}, and {@code crv} on an RSA or
+ * {@code AKP} key, are ignored. Rules 8 to 12 are {@code internal.crypto}'s key policy, in its own order, and every
+ * check of rule 7 runs before them, so a malformed member always wins over a weak key or an unavailable algorithm. The
+ * RFC 7638 thumbprint is computed last, over members that are then known to be canonical, because a leading zero
+ * octet or a short EC coordinate would give the same key another thumbprint.
  * <p>
  * An unexpected {@link RuntimeException} while parsing refuses the key as {@code MALFORMED_KEY} (INV-G1); the JCA's
  * own unchecked exceptions are already contained by {@code internal.crypto}.
@@ -113,6 +120,12 @@ public final class JwkParser {
 	 */
 	@NonNull
 	private static final List<@NonNull String> PRIVATE_MEMBERS = List.of("d", "p", "q", "dp", "dq", "qi", "oth", "k");
+
+	/**
+	 * The private member of an algorithm key pair (RFC 9964 section 3), refused only on an {@code AKP} key: other key
+	 * types keep their own member list, and a stray {@code priv} on one stays an ignored unknown member.
+	 */
+	private static final @NonNull String AKP_PRIVATE_MEMBER = "priv";
 	private static final String SIGNATURE_USE = "sig";
 	private static final String VERIFY_OPERATION = "verify";
 	private static final String SIGN_OPERATION = "sign";
@@ -147,7 +160,7 @@ public final class JwkParser {
 		// Rules 1 and 2.
 		String keyType = requiredString(members, "kty");
 		switch (keyType) {
-			case Algorithms.RSA_KEY_TYPE, Algorithms.EC_KEY_TYPE, Algorithms.OKP_KEY_TYPE -> {
+			case Algorithms.RSA_KEY_TYPE, Algorithms.EC_KEY_TYPE, Algorithms.OKP_KEY_TYPE, Algorithms.AKP_KEY_TYPE -> {
 				// Supported.
 			}
 			case Algorithms.OCT_KEY_TYPE -> throw skip(JwkSkipReason.SYMMETRIC_KEY);
@@ -159,12 +172,15 @@ public final class JwkParser {
 			if (members.containsKey(name))
 				throw skip(JwkSkipReason.PRIVATE_KEY_MEMBERS);
 
+		if (keyType.equals(Algorithms.AKP_KEY_TYPE) && members.containsKey(AKP_PRIVATE_MEMBER))
+			throw skip(JwkSkipReason.PRIVATE_KEY_MEMBERS);
+
 		// Rules 4 to 6.
 		String use = checkUse(members);
 		JwsAlgorithm algorithm = checkAlgorithm(members, keyType);
 		checkCurve(members, keyType);
 
-		// Rule 7, for the members that are not key material, then rules 7 to 11 for the key.
+		// Rule 7, for the members that are not key material, then rules 7 to 12 for the key.
 		String keyId = optionalKeyId(members);
 		String issuer = optionalIssuer(members);
 		String curve;
@@ -182,6 +198,16 @@ public final class JwkParser {
 				curve = curveName;
 				publicKey = EcPublicKeys.fromCoordinates(ecCurve, requiredBase64Url(members, "x"),
 						requiredBase64Url(members, "y"));
+			} else if (keyType.equals(Algorithms.AKP_KEY_TYPE)) {
+				// Rule 7: RFC 9964 section 3 requires alg on every AKP key, and alg alone fixes pub's length.
+				if (algorithm == null)
+					throw skip(JwkSkipReason.MALFORMED_KEY);
+
+				// Rule 5 has bound alg to the AKP key type, so the parameter set is always present.
+				MlDsaParameterSet set = Algorithms.findMlDsaParameterSet(algorithm).orElseThrow();
+				curve = null;
+				// Rule 7 bounds the text before decoding; rules 11 and 12 run inside fromRaw, in that order.
+				publicKey = MlDsaPublicKeys.fromRaw(set, requiredBase64Url(members, "pub", set.getPublicKeyTextLength()));
 			} else {
 				String curveName = requiredString(members, "crv");
 				if (!isSupportedCurve(Algorithms.OKP_KEY_TYPE, curveName))
@@ -193,7 +219,7 @@ public final class JwkParser {
 			throw skip(reasonFor(e.getKind()));
 		}
 
-		// Rule 12, then the thumbprint over members now known to be canonical.
+		// Rule 13, then the thumbprint over members now known to be canonical.
 		checkCertificate(members, publicKey);
 
 		return new VerificationKey(keyId, keyType, curve, algorithm, use, issuer, thumbprint(jwk), publicKey);
@@ -259,18 +285,19 @@ public final class JwkParser {
 	}
 
 	/**
-	 * Rule 6. A {@code crv} that is absent or not a string is rule 7's.
+	 * Rule 6, for {@code EC} and {@code OKP} keys only: an RSA or {@code AKP} key has no curve, so its {@code crv} is
+	 * ignored. A {@code crv} that is absent or not a string is rule 7's.
 	 */
 	private static void checkCurve(@NonNull Map<@NonNull String, @NonNull JsonValue> members,
 																 @NonNull String keyType) throws SkippedKeyException {
-		if (!keyType.equals(Algorithms.RSA_KEY_TYPE) && members.get("crv") instanceof JsonString curve
-				&& !isSupportedCurve(keyType, curve.getValue()))
+		if ((keyType.equals(Algorithms.EC_KEY_TYPE) || keyType.equals(Algorithms.OKP_KEY_TYPE))
+				&& members.get("crv") instanceof JsonString curve && !isSupportedCurve(keyType, curve.getValue()))
 			throw skip(JwkSkipReason.UNSUPPORTED_CURVE);
 	}
 
 	/**
 	 * Whether {@code curve} is a curve Revetsec supports for {@code keyType}: P-256, P-384 and P-521 for {@code EC},
-	 * Ed25519 for {@code OKP}, and none for {@code RSA}.
+	 * Ed25519 for {@code OKP}, and none for {@code RSA} or {@code AKP}.
 	 */
 	private static boolean isSupportedCurve(@NonNull String keyType,
 																					@NonNull String curve) {
@@ -329,7 +356,26 @@ public final class JwkParser {
 	}
 
 	/**
-	 * Rule 12.
+	 * Rule 7 for a member whose canonical text has exactly {@code exactTextLength} characters, such as an ML-DSA
+	 * {@code pub}. The length is checked before any decoding, so it bounds the work.
+	 */
+	private static byte @NonNull [] requiredBase64Url(@NonNull Map<@NonNull String, @NonNull JsonValue> members,
+																										@NonNull String name,
+																										int exactTextLength) throws SkippedKeyException {
+		String text = requiredString(members, name);
+
+		if (text.length() != exactTextLength)
+			throw skip(JwkSkipReason.MALFORMED_KEY);
+
+		try {
+			return Base64Url.decode(text);
+		} catch (EncodingException e) {
+			throw skip(JwkSkipReason.MALFORMED_KEY);
+		}
+	}
+
+	/**
+	 * Rule 13.
 	 */
 	private static void checkCertificate(@NonNull Map<@NonNull String, @NonNull JsonValue> members,
 																			 @NonNull PublicKey publicKey) throws SkippedKeyException {
@@ -355,7 +401,8 @@ public final class JwkParser {
 
 	/**
 	 * Whether {@code certificateKey} is the same key as {@code publicKey}, by value: the RSA modulus and exponent, the
-	 * EC curve and point, or the Ed25519 point. The certificate's key need not come from the same provider.
+	 * EC curve and point, the Ed25519 point, or the exact ML-DSA SubjectPublicKeyInfo. The certificate's key need not
+	 * come from the same provider.
 	 */
 	static boolean isSameKey(@NonNull PublicKey publicKey,
 													 @Nullable PublicKey certificateKey) {
@@ -377,7 +424,8 @@ public final class JwkParser {
 						&& point.isXOdd() == otherPoint.isXOdd() && point.getY().equals(otherPoint.getY());
 			}
 
-			return false;
+			// Both keys must be exact ML-DSA encodings with the same bytes; any other key is false.
+			return MlDsaPublicKeys.isSameKey(publicKey, certificateKey);
 		} catch (RuntimeException e) {
 			// A key implementation outside the JDK may throw from its accessors.
 			return false;
@@ -398,14 +446,19 @@ public final class JwkParser {
 		}
 	}
 
+	/**
+	 * The skip reason for a key-policy refusal. Package-private so that a test can pin every kind's reason, including
+	 * kinds that no key type reaches yet.
+	 */
 	@NonNull
-	private static JwkSkipReason reasonFor(KeyRejectedException.@NonNull Kind kind) {
+	static JwkSkipReason reasonFor(KeyRejectedException.@NonNull Kind kind) {
 		return switch (kind) {
 			case MALFORMED, SECRET_TOO_SHORT -> JwkSkipReason.MALFORMED_KEY;
 			case RSA_KEY_SIZE -> JwkSkipReason.RSA_KEY_SIZE;
 			case RSA_EXPONENT -> JwkSkipReason.RSA_EXPONENT;
 			case NOT_ON_CURVE -> JwkSkipReason.EC_POINT_NOT_ON_CURVE;
 			case WEAK -> JwkSkipReason.WEAK_KEY;
+			case UNAVAILABLE -> JwkSkipReason.UNAVAILABLE_ALGORITHM;
 		};
 	}
 

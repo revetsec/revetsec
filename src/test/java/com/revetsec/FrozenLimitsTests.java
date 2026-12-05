@@ -26,6 +26,7 @@ import com.revetsec.internal.crypto.Ed25519PublicKeys;
 import com.revetsec.internal.crypto.HashAlgorithm;
 import com.revetsec.internal.crypto.Hmac;
 import com.revetsec.internal.crypto.KeyRejectedException;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
 import com.revetsec.internal.crypto.RsaPublicKeys;
 import com.revetsec.internal.http.HttpExchangeRequest;
 import com.revetsec.internal.http.ResponseProfile;
@@ -45,6 +46,7 @@ import com.revetsec.jose.JwtValidator;
 import com.revetsec.jose.RemoteJwksSource;
 import com.revetsec.jose.StaticJwksSource;
 import com.revetsec.testing.JsonText;
+import com.revetsec.testing.MlDsaRuntime;
 import com.revetsec.testing.RecordingObserver;
 import com.revetsec.testing.TestClock;
 import com.revetsec.testing.TestHttpsServer;
@@ -62,6 +64,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.TestReporter;
 import org.junit.jupiter.api.function.Executable;
 
 import java.io.IOException;
@@ -173,6 +176,13 @@ final class FrozenLimitsTests {
 			List.of(48, 96), "P-521", List.of(66, 132));
 	private static final int ED25519_KEY_OCTETS = 32;
 	private static final int ED25519_SIGNATURE_OCTETS = 64;
+	/**
+	 * Each ML-DSA algorithm's public key and signature lengths, in octets (RFC 9964 section 5; NIST's ML-DSA standard,
+	 * table 2).
+	 */
+	private static final Map<JwsAlgorithm, List<Integer>> ML_DSA_OCTETS = Map.of(JwsAlgorithm.ML_DSA_44,
+			List.of(1_312, 2_420), JwsAlgorithm.ML_DSA_65, List.of(1_952, 3_309), JwsAlgorithm.ML_DSA_87,
+			List.of(2_592, 4_627));
 	/**
 	 * The shortest HMAC secret for each HS* algorithm, in octets: the hash length (RFC 7518 section 3.2).
 	 */
@@ -758,6 +768,13 @@ final class FrozenLimitsTests {
 					Assertions.assertEquals(ED25519_KEY_OCTETS, Ed25519PublicKeys.KEY_LENGTH);
 					Assertions.assertEquals(ED25519_SIGNATURE_OCTETS, Ed25519PublicKeys.SIGNATURE_LENGTH);
 				}),
+				DynamicTest.dynamicTest("ML-DSA key and signature octets (RFC 9964 section 5)", () -> {
+					Assertions.assertEquals(ML_DSA_OCTETS.keySet(), Arrays.stream(MlDsaParameterSet.values()).map(set ->
+							JwsAlgorithm.findByWireValue(set.getStandardName()).orElseThrow()).collect(Collectors.toSet()));
+					for (MlDsaParameterSet set : MlDsaParameterSet.values())
+						Assertions.assertEquals(ML_DSA_OCTETS.get(JwsAlgorithm.findByWireValue(set.getStandardName())
+								.orElseThrow()), List.of(set.getPublicKeyLength(), set.getSignatureLength()), set::name);
+				}),
 				DynamicTest.dynamicTest("HMAC secret octets (RFC 7518 section 3.2)", () -> {
 					Map<HashAlgorithm, String> algorithms = Map.of(HashAlgorithm.SHA_256, "HS256", HashAlgorithm.SHA_384,
 							"HS384", HashAlgorithm.SHA_512, "HS512");
@@ -1064,10 +1081,12 @@ final class FrozenLimitsTests {
 	}
 
 	// M2-6 and INV-J5: each algorithm's signature length is checked before a key is looked up: ECDSA 64, 96 or 132
-	// octets, Ed25519 64, and RS* or PS* 256 to 2,048. A signature of the right shape reaches key selection (an
-	// unknown kid, so UNKNOWN_KEY), and any other length is SIGNATURE_MALFORMED.
+	// octets, Ed25519 64, RS* or PS* 256 to 2,048, and ML-DSA exactly 2,420, 3,309 or 4,627. A signature of the right
+	// shape reaches key selection (an unknown kid, so UNKNOWN_KEY), and any other length, another ML-DSA parameter
+	// set's included, is SIGNATURE_MALFORMED. A runtime without ML-DSA refuses to build an ML-DSA validator instead.
 	@TestFactory
-	@NonNull Stream<@NonNull DynamicTest> signatureLengthsAreCheckedBeforeKeySelection() {
+	@NonNull Stream<@NonNull DynamicTest> signatureLengthsAreCheckedBeforeKeySelection(@NonNull TestReporter reporter) {
+		boolean mlDsaProvided = MlDsaRuntime.publish(reporter);
 		Map<JwsAlgorithm, String> ecdsaCurves = Map.of(JwsAlgorithm.ES256, "P-256", JwsAlgorithm.ES384, "P-384",
 				JwsAlgorithm.ES512, "P-521");
 		return Arrays.stream(JwsAlgorithm.values())
@@ -1087,6 +1106,22 @@ final class FrozenLimitsTests {
 						wellShaped.add(new byte[ED25519_SIGNATURE_OCTETS]);
 						malformed.add(new byte[ED25519_SIGNATURE_OCTETS - 1]);
 						malformed.add(new byte[ED25519_SIGNATURE_OCTETS + 1]);
+					} else if (ML_DSA_OCTETS.containsKey(algorithm)) {
+						int signature = Objects.requireNonNull(ML_DSA_OCTETS.get(algorithm)).get(1);
+						wellShaped.add(new byte[signature]);
+						malformed.add(new byte[0]);
+						malformed.add(new byte[signature - 1]);
+						malformed.add(new byte[signature + 1]);
+						for (List<Integer> other : ML_DSA_OCTETS.values())
+							if (other.get(1) != signature)
+								malformed.add(new byte[other.get(1)]);
+
+						if (!mlDsaProvided) {
+							JwtValidator.Builder builder = validatorBuilder(rsaKey()).allowedAlgorithms(Set.of(algorithm));
+							Assertions.assertEquals("The Java runtime does not provide " + algorithm.getWireValue() + ".",
+									Assertions.assertThrows(IllegalStateException.class, builder::build).getMessage());
+							return;
+						}
 					} else {
 						wellShaped.add(new byte[RSA_MINIMUM_SIGNATURE_OCTETS]);
 						wellShaped.add(new byte[RSA_MAXIMUM_SIGNATURE_OCTETS]);

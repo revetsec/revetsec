@@ -33,15 +33,19 @@ import java.util.Arrays;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Verifies RSASSA-PKCS1-v1_5, RSASSA-PSS, ECDSA and Ed25519 signatures through the JDK's JCA, in hash and curve
- * terms, with every shape check the JCA does not make done first.
+ * Verifies RSASSA-PKCS1-v1_5, RSASSA-PSS, ECDSA, Ed25519 and pure ML-DSA signatures through the JDK's JCA, in hash,
+ * curve and parameter-set terms, with every shape check the JCA does not make done first.
  * <p>
- * Each method first checks what the signature's shape decides without the key: the exact length for ECDSA and
- * Ed25519 (and, for ECDSA, the range of {@code r} and {@code s}), and for RSA the bounds that every allowed modulus
+ * Each method first checks what the signature's shape decides without the key: the exact length for ECDSA, Ed25519
+ * and ML-DSA (and, for ECDSA, the range of {@code r} and {@code s}), and for RSA the bounds that every allowed modulus
  * length lies within ({@link RsaPublicKeys#isWithinSignatureLengthBounds(int)}). Then it checks that the key fits the
  * algorithm, and for RSA that the signature is exactly as long as the key's modulus. Only then does it call the JCA.
  * So a malformed signature is {@link VerifyResult#WRONG_LENGTH} or {@link VerifyResult#OUT_OF_RANGE} whatever the
  * key, and an RSA key of 2,040 bits or fewer never verifies, even one that bypassed the key policy.
+ * <p>
+ * An ML-DSA key fits only when its encoding is exactly its parameter set's SubjectPublicKeyInfo
+ * ({@link MlDsaPublicKeys#isEncodedAs(MlDsaParameterSet, PublicKey)}), and the engine is looked up by that parameter
+ * set's own name, never by the family name, with no parameters, so the signature is pure ML-DSA with an empty context.
  * <p>
  * The verification is tri-state safe: the JCA's {@code false} is {@link VerifyResult#MISMATCH}, and any
  * {@code GeneralSecurityException} or {@code RuntimeException} from the key or provider is
@@ -190,6 +194,46 @@ public final class SignatureVerifier {
 		}
 
 		return verify(Ed25519PublicKeys.ALGORITHM, null, key, message, signature);
+	}
+
+	/**
+	 * Verifies a pure ML-DSA signature with an empty context (RFC 9964 section 5), with the engine of the parameter
+	 * set's own JCA name. The signature must be exactly the parameter set's length, and the key's encoding exactly its
+	 * SubjectPublicKeyInfo; both are checked before any JCA call, so a malformed signature is
+	 * {@link VerifyResult#WRONG_LENGTH} and a key of another parameter set is {@link VerifyResult#MISMATCH} whatever the
+	 * provider does. The key's reported algorithm name is not consulted here.
+	 *
+	 * @param set       the parameter set, which fixes the engine, the signature length and the key's encoding
+	 * @param key       an ML-DSA public key of {@code set}
+	 * @param message   the signed bytes; not modified
+	 * @param signature the signature; not modified
+	 * @return {@link VerifyResult#VALID}; {@link VerifyResult#WRONG_LENGTH} before any key access or JCA call;
+	 * {@link VerifyResult#MISMATCH} for a key that is not exactly an encoding of {@code set} or a signature that does not
+	 * verify; or {@link VerifyResult#PROVIDER_FAILURE}, including a key whose format or encoding cannot be read and a
+	 * provider that throws on a malformed signature
+	 */
+	@NonNull
+	public static VerifyResult verifyMlDsa(@NonNull MlDsaParameterSet set,
+																				 @NonNull PublicKey key,
+																				 byte @NonNull [] message,
+																				 byte @NonNull [] signature) {
+		requireNonNull(set);
+		requireNonNull(key);
+		requireNonNull(message);
+		requireNonNull(signature);
+
+		if (signature.length != set.getSignatureLength())
+			return VerifyResult.WRONG_LENGTH;
+
+		try {
+			if (!MlDsaPublicKeys.isEncodedAs(set, key))
+				return VerifyResult.MISMATCH;
+		} catch (RuntimeException accessorFailure) {
+			return VerifyResult.PROVIDER_FAILURE;
+		}
+
+		// No parameters, so setParameter is never called: pure ML-DSA with an empty context.
+		return verify(set.getStandardName(), null, key, message, signature);
 	}
 
 	@NonNull

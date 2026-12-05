@@ -79,7 +79,7 @@ final class FuzzSeedProvenanceTests {
         }
         for (String root : List.of("com/revetsec/KeyImportsFuzzTestsInputs", "com/revetsec/jose/SigningProfilesFuzzTestsInputs", "com/revetsec/webauthn/WebAuthnCeremonyFuzzTestsInputs/checkedReauthenticationPreservesEntryContextAndEffectClasses", "fixtures/key-import-profile"))
             try (Stream<Path> files = Files.walk(resources.resolve(root))) { actual.addAll(files.filter(Files::isRegularFile).map(fuzz::relativize).map(Path::toString).collect(Collectors.toSet())); }
-        Assertions.assertEquals(expected, actual); Assertions.assertEquals(106, actual.size());
+        Assertions.assertEquals(expected, actual); Assertions.assertEquals(112, actual.size());
     }
 
 	@Test
@@ -211,7 +211,7 @@ final class FuzzSeedProvenanceTests {
 				actual.addAll(files.filter(Files::isRegularFile).map(resources::relativize).map(Path::toString).collect(Collectors.toSet()));
 			}
 		}
-		Assertions.assertEquals(expected, actual); Assertions.assertEquals(126, actual.size());
+		Assertions.assertEquals(expected, actual); Assertions.assertEquals(138, actual.size());
 	}
 
 	@Test

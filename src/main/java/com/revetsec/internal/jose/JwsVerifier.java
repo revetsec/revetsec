@@ -22,6 +22,7 @@ import com.revetsec.internal.crypto.Ed25519PublicKeys;
 import com.revetsec.internal.crypto.HashAlgorithm;
 import com.revetsec.internal.crypto.Hmac;
 import com.revetsec.internal.crypto.KeyRejectedException;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
 import com.revetsec.internal.crypto.RsaPublicKeys;
 import com.revetsec.internal.crypto.SignatureVerifier;
 import com.revetsec.internal.crypto.VerifyResult;
@@ -37,11 +38,12 @@ import static java.util.Objects.requireNonNull;
 
 /**
  * Maps a {@link JwsAlgorithm} onto the signature engines in {@code internal.crypto} (RFC 7518 section 3, RFC 8037
- * section 3.1; plan "JOSE semantics", steps 5 and 7).
+ * section 3.1, RFC 9964 section 5; plan "JOSE semantics", steps 5 and 7).
  * <p>
  * {@link #findShapeFailure(JwsAlgorithm, byte[])} is step 5: what the signature's shape decides with no key.
  * {@code ES256}, {@code ES384} and {@code ES512} need exactly 64, 96 or 132 octets and {@code r} and {@code s} in
  * {@code [1, n - 1]} (RFC 7518 section 3.4; CVE-2022-21449); {@code Ed25519} and {@code EdDSA} need 64 octets;
+ * {@code ML-DSA-44}, {@code ML-DSA-65} and {@code ML-DSA-87} need exactly 2,420, 3,309 or 4,627 octets;
  * {@code RS*} and {@code PS*} need 256 to 2,048 octets, the modulus lengths the 2,048 to 16,384-bit key policy allows;
  * {@code HS*} needs the hash length. It runs before any key is looked up, so no malformed signature can make a remote
  * key source fetch.
@@ -49,8 +51,10 @@ import static java.util.Objects.requireNonNull;
  * {@link #verify(JwsAlgorithm, PublicKey, byte[], byte[])} is step 7. The RSA engines also check that the signature is
  * exactly as long as the key's modulus. ECDSA signatures are re-encoded as DER and verified with the standard JCA
  * names, so this works with any JCA provider, including hardware-backed and approved-mode ones (G8-3). RSASSA-PSS runs
- * with the parameters RFC 7518 section 3.5 fixes for the algorithm, never ones taken from the input. The engines never
- * return {@link VerifyResult#VALID} for a {@code false} from the JCA or an exception.
+ * with the parameters RFC 7518 section 3.5 fixes for the algorithm, never ones taken from the input. ML-DSA verifies
+ * only with a key whose encoding is exactly the algorithm's parameter set's, through the engine of that parameter
+ * set's own name, pure and with an empty context. The engines never return {@link VerifyResult#VALID} for a
+ * {@code false} from the JCA or an exception.
  * <p>
  * {@link #verifyWithSecret(JwsAlgorithm, byte[], byte[], byte[])} verifies an {@code HS*} tag over a configured secret,
  * in constant time. No public key reaches it and no key from a key set fits an {@code HS*} algorithm, so an HMAC tag
@@ -87,6 +91,8 @@ public final class JwsVerifier {
 					: Optional.of(VerifyResult.WRONG_LENGTH);
 			case HMAC -> signature.length == hash(algorithm).getLength() ? Optional.empty()
 					: Optional.of(VerifyResult.WRONG_LENGTH);
+			case ML_DSA -> signature.length == mlDsa(algorithm).getSignatureLength() ? Optional.empty()
+					: Optional.of(VerifyResult.WRONG_LENGTH);
 		};
 	}
 
@@ -119,6 +125,7 @@ public final class JwsVerifier {
 			case ECDSA -> SignatureVerifier.verifyEcdsa(ecCurve(algorithm), hash(algorithm), key, signingInput, signature);
 			case EDDSA -> SignatureVerifier.verifyEd25519(key, signingInput, signature);
 			case HMAC -> VerifyResult.MISMATCH;
+			case ML_DSA -> SignatureVerifier.verifyMlDsa(mlDsa(algorithm), key, signingInput, signature);
 		};
 	}
 
@@ -179,7 +186,7 @@ public final class JwsVerifier {
 	}
 
 	/**
-	 * The hash of an algorithm that has one: every algorithm but {@code Ed25519} and {@code EdDSA}.
+	 * The hash of an algorithm that has one: every algorithm but {@code Ed25519}, {@code EdDSA} and ML-DSA.
 	 */
 	@NonNull
 	private static HashAlgorithm hash(@NonNull JwsAlgorithm algorithm) {
@@ -192,5 +199,13 @@ public final class JwsVerifier {
 	@NonNull
 	private static EcCurve ecCurve(@NonNull JwsAlgorithm algorithm) {
 		return Algorithms.findEcCurve(algorithm).orElseThrow();
+	}
+
+	/**
+	 * The parameter set of an {@code ML-DSA-*} algorithm.
+	 */
+	@NonNull
+	private static MlDsaParameterSet mlDsa(@NonNull JwsAlgorithm algorithm) {
+		return Algorithms.findMlDsaParameterSet(algorithm).orElseThrow();
 	}
 }

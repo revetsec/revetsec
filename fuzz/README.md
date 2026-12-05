@@ -54,7 +54,7 @@ means `com.revetsec` itself.
 | | `scimAcceptsOnlyWhatTheExactNameProfileAccepts` | JSON bytes | SCIM accepts exactly what its exact-name twin accepts without ASCII case-variant names (see below). Up to eight accepted objects are also retried, each with one added near-miss of the first member name that holds an ASCII letter: that letter with its case flipped, which SCIM must reject, and `ı`, `İ`, the Kelvin sign or the long s in its place, which SCIM must keep apart. |
 | `JsonModelFuzzTests` (`json`) | `factoriesAcceptExactlyTheValuesInsideTheModelInvariants` | `FuzzedDataProvider` | Drives the public factories and `JsonObject.Builder` with unpaired surrogates, oversized numbers, lying `BigDecimal` subclasses, repeated builder names and nesting past 64. Each call succeeds exactly when an oracle for the model's invariants says so, and otherwise throws `IllegalArgumentException` with the fixed message of the first failed check. Accepted values keep their invariants, equal a rebuilt copy with members reversed and numbers rescaled (with an equal hash), and round-trip through the codec unless a canonical number is over 4,096 characters, which is then `NUMBER_LENGTH`. |
 | | `parsedValuesKeepEqualityUnderReorderingAndRescaling` | JSON bytes | For what the maximum-cap profile parses: equality and hashing ignore member order and number scale, a changed leaf breaks equality, arrays are ordered, `toString()` is redacted, and `find`, `findString`, `findLong`, `findBoolean` and `findStringList` agree with `getMembers()`. |
-| `Rfc7638FuzzTests` (`internal.json`) | `canonicalJwkAgreesWithAnIndependentEncoder` | JSON bytes | For every object in the document, `canonicalJwk` gives exactly the bytes, or exactly the `JsonFieldException` Kind, of an encoder written from RFC 7638 section 3. The result ignores member order and is a fixed point. |
+| `Rfc7638FuzzTests` (`internal.json`) | `canonicalJwkAgreesWithAnIndependentEncoder` | JSON bytes | For every object in the document, `canonicalJwk` gives exactly the bytes, or exactly the `JsonFieldException` Kind, of an encoder written from RFC 7638 section 3, with RFC 9964 section 6's `alg`, `kty` and `pub` for an `AKP` key. The result ignores member order and is a fixed point. |
 | `StateSealerFuzzTests` (root) | `unsealRejectsEverythingButAuthenticValuesWithOneFixedException` | sealed text | `StateSealer.unsealResult` returns only the one `StateUnsealResult.Rejected`, rendered the same whichever step failed, and `SealedStateAccess` only `UnsealException`, `INVALID`, or `EXPIRED` for a value that opens at an earlier time. Nothing longer than the 3,800-character maximum opens. A value that opens is bound to its label, context, key and expiry, and one changed character makes it fail. It also opens, to the same plaintext, under an implementation of the v1 construction written in the target (see below). |
 | | `sealedValuesOpenOnlyUnchangedUnderTheirOwnLabelContextAndTime` | `FuzzedDataProvider` | Seals fuzzed plaintexts under fuzzed contexts, labels, lifetimes and expiry instants. Each value has the v1 length and opens with the same plaintext until its notAfter, then reports `EXPIRED`, and the target's own v1 implementation opens it to the same plaintext and notAfter. It fails under every other label, under a longer context and under a different context of the same length, and after any edit, and it opens after the next rotation step only while its key is held. An invalid `seal` throws `IllegalArgumentException` with the first failed check's message, never the plaintext or context. |
 | `PemFuzzTests` (`internal.pem`) | `pemParsersRejectOnlyWithPemExceptionAndAcceptAtMostOneLabel` | PEM text | The three parsers throw only `PemException` with its Kind's message. At most one of them accepts a text, and the other two reject it with `UNSUPPORTED_LABEL`. Accepted values re-parse from the JDK's own encoding. An accepted body is exactly one DER `SEQUENCE`, and a PKCS#8 body's `privateKey` octets hold exactly one element, both checked with a DER reader written in the target. |
@@ -66,17 +66,18 @@ means `com.revetsec` itself.
 
 | Class (package) | Method | Input | What it checks |
 |---|---|---|---|
-| `CompactJwsFuzzTests` (`internal.jose`) | `compactSerializationsSplitIntoThreeCanonicalSegmentsOrFailInStepOrder` | token text | `CompactJwsParser.parse` under two maximum lengths, then `JwtProcessor.prepare` under three header policies (the first five processing steps): the oracle's decoded segments and the received signing input, or the reason of the first failed step, from `TOKEN_TOO_LARGE` through `JSON_SERIALIZATION`, `TOKEN_SYNTAX`, `ENCRYPTED_TOKEN` and the header reasons to `SIGNATURE_MALFORMED`. An empty payload or signature passes the split. Every `JoseFailure` names only its reason, with no cause and no stack trace. |
-| | `headerChecksAgreeWithAnIndependentOracleForP3ToP8` | JSON bytes | `JoseHeaderPolicy.check` under three policies against an oracle for header rules P3 to P8 (listed on `JoseHeaderPolicy`), with its own table of `alg` wire values and its own `typ` normalization: `HEADER`, `ALGORITHM_NOT_ALLOWED` (every spelling of `none`), `CRITICAL_HEADER`, `UNENCODED_PAYLOAD`, `COMPRESSED_PAYLOAD`, `UNTRUSTED_KEY_REFERENCE`, `INVALID_TYPE` and `NESTED_TOKEN`, in that order, or the header's algorithm, `kid` and raw `typ`. For every string in the header, `normalizeType`, `allowsType` and `JwsAlgorithm.findByWireValue` agree with the oracle. |
-| `JwkFuzzTests` (`internal.jose`) | `keySetDocumentsSkipExactlyTheKeysAnIndependentOracleRefuses` | JSON bytes | `JwksParser` under the default and tight limits: `KEY_SET` exactly for the oracle's document failures, and otherwise every key kept or skipped with the reason of the first of the twelve key rules it breaks, at its index. Every object in the document also goes through `JwkParser` alone. A kept key has the oracle's `kid`, `kty`, `crv`, `alg`, `use`, JWK `issuer`, RFC 7638 thumbprint and JCA key values. `Jwks.fromJsonResult` agrees on the same text, escapes the `kid` in `toString`, and a `StaticJwksSource` needs one usable key. |
+| `CompactJwsFuzzTests` (`internal.jose`) | `compactSerializationsSplitIntoThreeCanonicalSegmentsOrFailInStepOrder` | token text | `CompactJwsParser.parse` under two maximum lengths, then `JwtProcessor.prepare` under four header policies, one of which allows only the ML-DSA algorithms because no ML-DSA token fits the 512-character policy (the first five processing steps): the oracle's decoded segments and the received signing input, or the reason of the first failed step, from `TOKEN_TOO_LARGE` through `JSON_SERIALIZATION`, `TOKEN_SYNTAX`, `ENCRYPTED_TOKEN` and the header reasons to `SIGNATURE_MALFORMED`. An empty payload or signature passes the split. Every `JoseFailure` names only its reason, with no cause and no stack trace. |
+| | `headerChecksAgreeWithAnIndependentOracleForP3ToP8` | JSON bytes | `JoseHeaderPolicy.check` under the same four policies against an oracle for header rules P3 to P8 (listed on `JoseHeaderPolicy`), with its own table of `alg` wire values and its own `typ` normalization: `HEADER`, `ALGORITHM_NOT_ALLOWED` (every spelling of `none`), `CRITICAL_HEADER`, `UNENCODED_PAYLOAD`, `COMPRESSED_PAYLOAD`, `UNTRUSTED_KEY_REFERENCE`, `INVALID_TYPE` and `NESTED_TOKEN`, in that order, or the header's algorithm, `kid` and raw `typ`. For every string in the header, `normalizeType`, `allowsType` and `JwsAlgorithm.findByWireValue` agree with the oracle. |
+| `JwkFuzzTests` (`internal.jose`) | `keySetDocumentsSkipExactlyTheKeysAnIndependentOracleRefuses` | JSON bytes | `JwksParser` under the default and tight limits: `KEY_SET` exactly for the oracle's document failures, and otherwise every key kept or skipped with the reason of the first of the thirteen key rules it breaks, at its index. For an ML-DSA (`AKP`) key the oracle requires `alg`, checks `pub` in characters and then octets, ignores `crv`, refuses `priv`, refuses as `WEAK_KEY` a key with at least half of its `t1` coefficients within 63 of 0, 512 or 1,023 (read with its own `BigInteger` unpacking) before the runtime is consulted, and decodes the key with the runtime's own `KeyFactory` to exactly its DER, else `UNAVAILABLE_ALGORITHM`. Every object in the document also goes through `JwkParser` alone. A kept key has the oracle's `kid`, `kty`, `crv`, `alg`, `use`, JWK `issuer`, RFC 7638 thumbprint and JCA key values. `Jwks.fromJsonResult` agrees on the same text, escapes the `kid` in `toString`, and a `StaticJwksSource` needs one usable key. |
 | | `keysBuiltFromFuzzedIntegersAgreeWithTheCurveAndThumbprintOracle` | `FuzzedDataProvider` | Builds the JWKs that byte mutation seldom reaches: RSA moduli of chosen sizes and parity, some built to carry the ROCA fingerprint for every prime or for all but one; exponents at their bounds; EC points computed on the curve, moved off it, or past the field prime; Ed25519 small-order points, `y` at or past the field prime, and `x = 0` with the sign bit; encodings that are not minimal or not the curve's length; every optional member, valid and invalid. `JwkParser`, and a one-key document through `JwksParser`, give the oracle's verdict. |
 | `JwtValidatorFuzzTests` (`jose`) | `validateAcceptsOnlyWhatTheJdkVerifiersAccept` | token text | Three validators over the TEST ONLY fixture keys' public halves (see below). A token is accepted only if the JDK's own verifier for its algorithm accepts its signature with the one key the selection rules pick, and every header and claim rule passes; then it carries exactly the oracle's claims. A rejection has the reason of the oracle's first failed step, in that reason's exception class, with its fixed message, no cause, never transient, and `didFailToValidateJwt` gets the same instance. |
 | | `signedTokensAreJudgedLikeTheOracleWhateverTheirHeaderAndClaims` | signing program | The same validators and oracle over fuzz-only keys. The input spells a header and a payload, which the target signs and may then damage (a flipped bit, a byte cut or added, a zeroed or emptied signature, the high-S twin, `r` of 0 or `n`, another key's signature, a changed payload, padding), so fuzzed headers and claims reach the checks after the signature. |
+| `MlDsaPublicKeysFuzzTests` (`internal.crypto`) | `publicKeyChecksAgreeWithAnIndependentOracle` | selector octet and key octets | The first octet picks a parameter set; the rest is read as its raw public key and as a candidate SubjectPublicKeyInfo. `MlDsaPublicKeys.isDegenerate` and `requireNotDegenerate` agree with the target's own reading of the packed `t1` coefficients (in band within 63 of 0, 512 or 1,023, degenerate when at least half are) or refuse a wrong length; `encode`, `findByEncoded`, `isEncoding` and `rawPublicKey` agree with the target's own DER of RFC 9881 section 4; `fromRaw` refuses a degenerate key as `WEAK` before the runtime is consulted, and otherwise returns a key with exactly that encoding where the runtime's own `KeyFactory` gives one, and `UNAVAILABLE` where it does not; `findEncoded`, `isEncodedAs` and `isSameKey` accept a key only with format `X.509` and exactly some set's encoding. No call modifies its input. |
 | `EcdsaFuzzTests` (`internal.crypto`) | `shapeCheckAndDerEncodingAgreeWithTheRangeRuleAndAnX690Reader` | signature octets | For each curve, `EcdsaSignatures.findShapeFailure` gives RFC 7518 section 3.4's verdict (the exact length, then `1 <= r, s <= n - 1` over the curve orders the JDK names). `toDer` refuses a signature of the wrong length and otherwise gives a minimal DER `SEQUENCE` that an X.690 reader written here reads back to `r` and `s`. `SignatureVerifier.verifyEcdsa` decides the shape before it looks at the key (CVE-2022-21449). |
 | | `verdictsAgreeWithTheJdksFixedLengthEngine` | `FuzzedDataProvider` | `SignatureVerifier.verifyEcdsa` is `VALID` exactly when the JDK's fixed-length engine (`SHAxxxwithECDSAinP1363Format`, which the main code never uses) accepts a signature of the exact length with `r` and `s` in range, under a key on the curve. Signatures come from the fuzzer, or are signed here and damaged: `r` or `s` set to 0, 1, `n - 1`, `n`, `n + 1`, the field prime or all ones, the high-S twin (which is valid), swapped halves, a byte cut or added, halves padded to another curve's length, or the DER form. Curve and hash are chosen separately. |
 | `CacheLifetimeFuzzTests` (`internal.http`) | `timeToLiveIsTotalClampedAndAgreesWithAnRfc9111Oracle` | header lines | `CacheLifetime.timeToLive` never throws, stays within its bounds, and equals an oracle for its RFC 9111 subset (list splitting with quoted strings, the `cache-directive` grammar, `no-store`, `no-cache`, `max-age` and its 2<sup>31</sup> cap, `Expires` minus `Date`, `Age`) for three receipt times and three sets of bounds. `HttpDate.parse` and `parseSingleField` agree with a regular-expression reading of RFC 9110 section 5.6.7's three forms and its two-digit-year rule. |
-| `JwsSignerFuzzTests` (`jose`) | `signingMatchesIndependentGrammarAndSignature` | control bytes and data | Control bytes select the RSA signing algorithm, invalid grammar, a key-pair mismatch or an exhausted budget; the tail supplies bounded Latin-1 data. Accepted output follows the compact grammar, keeps the payload bytes unchanged, and verifies with the original JCA key. |
-| `SigningProfilesFuzzTests` (`jose`) | `allSelectedAlgorithmsMatchIndependentJcaAndPreservePayload` | control bytes and data | Reaches all nine selected signing algorithms. Exact compact bytes are checked by a raw JCA oracle; EC verification uses the JDK's fixed-length engine without calling the product's converter. Same-family key mismatches and zero budgets release no credential. |
+| `JwsSignerFuzzTests` (`jose`) | `signingMatchesIndependentGrammarAndSignature` | control bytes and data | Control bytes select an RSA or ML-DSA signing algorithm, invalid grammar, a key-pair mismatch or an exhausted budget; the tail supplies bounded Latin-1 data. Accepted output follows the compact grammar, keeps the payload bytes unchanged, and verifies with the original JCA key; an ML-DSA signature also has its parameter set's exact length. Where the Java runtime lacks ML-DSA, an ML-DSA signer is still built, and every grammar-valid operation within its budget fails with `SIGNING_UNAVAILABLE`, whether or not the pair matches. |
+| `SigningProfilesFuzzTests` (`jose`) | `allSelectedAlgorithmsMatchIndependentJcaAndPreservePayload` | control bytes and data | Reaches all twelve selected signing algorithms, ML-DSA-44, ML-DSA-65 and ML-DSA-87 included. Exact compact bytes are checked by a raw JCA oracle; EC verification uses the JDK's fixed-length engine without calling the product's converter, and ML-DSA verification uses the runtime's own engine for the parameter set. Same-family key mismatches and zero budgets release no credential. Where the Java runtime lacks ML-DSA, every ML-DSA operation within its budget fails with `SIGNING_UNAVAILABLE`. |
 | `KeyImportsFuzzTests` (root) | `publicImportPathsAreBoundedAndAgreeWithArmor` | DER or PEM bytes | Arbitrary bounded DER and armor through the public import methods either yield a selected key profile, checked separately with JCA, or one fixed failure. Certificate parsing does not establish trust. |
 | | `ordinaryFixturePairsAgreeWithIndependentJca` | control bytes | Ordinary OpenSSL fixtures supply RSA, P-256, P-384 and Ed25519 keys for the public pair methods; a key mismatch or a zero budget cannot pass a pair check. |
 
@@ -116,7 +117,9 @@ backoff/races and opaque-token revocation stay with the core regression and inte
 
 `JwsSignerFuzzTests`, `ClientAssertionFuzzTests` and `EntraIssuerFuzzTests` read unsigned control
 bytes first (missing bytes are zero), and the remaining bytes supply bounded Latin-1 text. Their
-keys are generated once per JVM and never saved, and they use no network.
+keys are generated once per JVM and never saved, and they use no network. The ML-DSA keys of
+`JwsSignerFuzzTests` and `SigningProfilesFuzzTests` come from the runtime's own generator where it
+provides ML-DSA, and elsewhere from a Bouncy Castle provider instance that is never installed.
 
 ### Authorization server
 
@@ -255,7 +258,7 @@ These follow the threat model's invariant rows in [docs/threat-model.md](../docs
   under test to decide what that code should do.
   - The JOSE targets parse JSON text with `JsonCodec` and certificates with `Pem`, which have
     targets of their own, and decide everything after those parses themselves: the compact split,
-    base64url, the header rules, the twelve key rules in `BigInteger` arithmetic over the curve
+    base64url, the header rules, the thirteen key rules in `BigInteger` arithmetic over the curve
     parameters the JDK names, RFC 7638, key selection, the claim rules and NumericDates.
   - Signature verdicts come from the JDK's own engines, never from `internal.crypto`, and a
     fixed-length ECDSA verdict from the JDK's `inP1363Format` engines, which the main code is
@@ -275,31 +278,42 @@ label, where `SealerV1Tests` pins four known-answer vectors.
 
 `JwtValidatorFuzzTests` checks every token with three validators over one key set:
 
-- one for `https://issuer.example.com` that allows the eleven asymmetric algorithms, expects
-  `https://api.example.com`, requires `sub` and `client_id`, and allows the default 60 seconds of
-  skew;
+- one for `https://issuer.example.com` that allows the eleven classical asymmetric algorithms and
+  `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`, expects `https://api.example.com`, requires `sub` and
+  `client_id`, and allows the default 60 seconds of skew;
 - one for a made-up Entra tenant that allows `RS256`, `ES256` and `EdDSA`, accepts any audience,
   requires `typ` from `JWT` and `at+jwt`, allows no skew and caps tokens at 8,192 characters;
 - one for the same tenant spelled in upper case, with the defaults and any audience. The Entra
   `{tenantid}` template stands only for a lowercase `tid`, so it must never serve this issuer.
 
-All three read the time from a clock fixed at 2026-09-27T12:00:00Z. The key set has twenty-one
+All three read the time from a clock fixed at 2026-09-27T12:00:00Z. The key set has twenty-four
 slots (`JwtValidatorFuzzSupport.KEY_SLOTS`): the RSA-2048 key once per RSA algorithm, the
 RSA-3072 key without `alg`, the three EC keys (two with an `x5c` certificate), the Ed25519 key
 without `alg`, with `EdDSA` and with `Ed25519`, RSA keys whose JWK `issuer` is another issuer, the
 Entra template or the exact Entra issuer, an EC key bound to the first validator's issuer, one key
 without `kid`, and three keys that share one `kid` (the P-521 key with `ES512` and without `alg`,
-and an RSA key with `RS384`). So the selection rules all apply: one RSA algorithm per key without
-`alg` (INV-J3), each direction of the `EdDSA`/`Ed25519` alias between a key's `alg` and the
-token's, ambiguity with and without `kid`, a shared `kid` that only one key fits,
-`KEY_ISSUER_MISMATCH`, and the template.
+and an RSA key with `RS384`), and last one ML-DSA (`AKP`) key per parameter set, each with its
+`alg`. So the selection rules all apply: one RSA algorithm per key without `alg` (INV-J3), each
+direction of the `EdDSA`/`Ed25519` alias between a key's `alg` and the token's, an `AKP` key that
+fits only its own parameter set, ambiguity with and without `kid`, a shared `kid` that only one key
+fits, `KEY_ISSUER_MISMATCH`, and the template.
+
+Whether the Java runtime provides ML-DSA decides two branches. Where it does, the `AKP` keys are
+usable and the oracle verifies ML-DSA signatures with the runtime's own engines. Where it does not
+(JDK 17 and 21), the first validator's public build must fail with its fixed message, checked once
+per key set, and is then built through the internal path that skips that probe; the parser must
+skip exactly the three `AKP` keys as `UNAVAILABLE_ALGORITHM`, and an ML-DSA token meets only an
+unknown or mismatched key.
 
 - The first target verifies with the TEST ONLY fixture keys' public halves, which this module's
   `src/test/resources/com/revetsec/jose/fixture-key-set.json` holds as written by the seed
   generator (below).
 - The second target signs its tokens itself, so it holds fuzz-only key pairs for the same slots,
   generated when the class loads from fixed `SHA1PRNG` seeds; no private key is committed.
-  `EcdsaFuzzTests` generates its fuzz-only keys the same way.
+  `EcdsaFuzzTests` generates its fuzz-only keys the same way. The ML-DSA key pairs and signatures
+  come from Bouncy Castle (a test dependency of this module), named by instance and never
+  installed as a provider, so they exist on every runtime and neither Revetsec nor the oracle
+  reaches them.
 
 ### "Exact" name comparison and the SCIM profile
 
@@ -379,7 +393,10 @@ Renaming or moving a target therefore fails the replay, and the ClusterFuzzLite 
 
 **Generated seeds** (`generated-*`), and the fixture key set, come from
 `com.revetsec.FuzzSeedGenerator` in this module, which reads the TEST ONLY fixture keys from the
-core checkout (its `src/test/resources/fixtures/keys/` and `fixtures/pem/ed25519-*.pem`):
+core checkout (its `src/test/resources/fixtures/keys/` and `fixtures/pem/ed25519-*.pem`). Its
+ML-DSA keys are not files: Bouncy Castle derives each from a fixed seed (SHA-256 of
+`Revetsec fuzz TEST ONLY ` and the key's name) and signs with its deterministic variant, so every
+ML-DSA seed is reproduced byte for byte on every JDK, those without ML-DSA included:
 
 - tokens for the JwtValidator target, and some of them for the compact target: every algorithm
   with its key, the selection cases (each direction of the `EdDSA`/`Ed25519` alias, a shared
@@ -388,7 +405,12 @@ core checkout (its `src/test/resources/fixtures/keys/` and `fixtures/pem/ed25519
   a string, damaged signatures (DER, `r = 0`, `r = n`, the high-S twin, 63, 65, 255 and 257
   octets, empty, another key's, a flipped bit, a changed payload, a padded segment, an HMAC keyed
   with the RSA public key's DER encoding), and the Entra cases, including tokens of exactly 8,192
-  and 8,193 characters for the Entra validator's cap;
+  and 8,193 characters for the Entra validator's cap. ML-DSA tokens for each parameter set: valid,
+  a signature one octet short or long, empty or of another set's length, an `alg` in lower case, a
+  padded segment and a flipped bit; and once each, no `kid`, `typ` `JWT`, a `kid` that names
+  another set's key or an RSA key (and an `RS256` token naming an ML-DSA key), a signature one
+  octet short with a `kid` that names no key, hints past the limit, a changed payload, an
+  untrusted key, a composite `alg` name, an expired token and another issuer;
 - key sets for the JWK Set target: the fixture key set, every fixture key with its certificate,
   certificates of other keys, and damaged copies (a leading zero octet, an even modulus,
   exponents 3, 65,535, 65,536 and 2<sup>32</sup> + 1, the RSA-1024 key, a coordinate one octet
@@ -398,18 +420,35 @@ core checkout (its `src/test/resources/fixtures/keys/` and `fixtures/pem/ed25519
   16,384 and 16,385 bits drawn from SHA-256, moduli that carry the ROCA fingerprint for every prime
   or for all but the first or the last, a point on each NIST curve whose `x` is written as the
   field prime, and Ed25519's four points of order 8. A seed that needs a private member carries a
-  placeholder value, never a fixture's private key;
+  placeholder value, never a fixture's private key. The `generated-akp-*` key sets cover every
+  `AKP` rule: the three keys alone and beside an RSA key, `kty` in other cases, `priv` (refused on
+  `AKP`, ignored elsewhere) and `d`, `alg` absent (once beside an `x5c`), not a string, a near
+  miss, composite or of another family, an ML-DSA `alg` on other key types, an ignored `crv`, a
+  `pub` absent, not a string, one character off, padded, with nonzero trailing bits, in the
+  standard alphabet or of another set's length, an `x5c` that is no certificate, another key's, the
+  key's own self-signed certificate or another ML-DSA key's, and keys whose `t1` coefficients sit
+  on each side of the degenerate-key rule's boundaries, with the in-band coefficients first, last
+  (the last half), spread (every second one) or completed by the last coefficient;
+- the ML-DSA public-key target's inputs: for each parameter set, its key, `t1` at the
+  degenerate-key rule's boundaries (every coefficient 0, 1,023, 63, 64, 960, 959, 512, 449,
+  448, 575 or 576; half the coefficients near zero or at 512, the last half at 1,023, every
+  second coefficient at 512, or half less one near zero completed by the last coefficient; or
+  one fewer of each) and lengths one octet off; then a selector alone or past 2,
+  a key under another set's selector, and SubjectPublicKeyInfo encodings that are exact, short or
+  long by an octet, or carry another set's object identifier, NULL parameters or an unused bit;
 - `com/revetsec/jose/fixture-key-set.json`, the JwtValidator target's key set.
 
-Generate them from the repository root, after `test-compile` (see "Running locally"):
+Generate them from the repository root, after `test-compile` (see "Running locally"); the
+classpath file lists the module's test dependencies, Bouncy Castle among them:
 
 ```sh
-java -cp "fuzz/target/test-classes:fuzz/target/classes" com.revetsec.FuzzSeedGenerator .
+mvn -B -ntp -f fuzz/pom.xml dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+java -cp "fuzz/target/test-classes:fuzz/target/classes:$(cat fuzz/target/classpath.txt)" com.revetsec.FuzzSeedGenerator .
 ```
 
-RSASSA-PKCS1-v1_5, Ed25519 and HMAC signatures are deterministic. RSASSA-PSS and ECDSA signing
-draw from a `SHA1PRNG` seeded with a constant, which repeats on one JDK but not necessarily across
-JDKs.
+RSASSA-PKCS1-v1_5, Ed25519, HMAC and the generator's ML-DSA signatures are deterministic.
+RSASSA-PSS and ECDSA signing draw from a `SHA1PRNG` seeded with a constant, which repeats on one
+JDK but not necessarily across JDKs.
 
 **Wycheproof-derived seeds** (`wycheproof-<file>-tc<tcId>-<field>`) each hold one field of the
 vendored Wycheproof files (the core tree's `src/test/resources/vectors/wycheproof/testvectors_v1/`;
@@ -645,8 +684,8 @@ selection, regenerate the generated seeds and commit the result (see "Seeds"); t
 one, so remove a `generated-*` or `wycheproof-*` seed it no longer makes by hand:
 
 ```sh
-mvn -B -ntp -f fuzz/pom.xml test-compile
-java -cp "fuzz/target/test-classes:fuzz/target/classes" com.revetsec.FuzzSeedGenerator .
+mvn -B -ntp -f fuzz/pom.xml test-compile dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+java -cp "fuzz/target/test-classes:fuzz/target/classes:$(cat fuzz/target/classpath.txt)" com.revetsec.FuzzSeedGenerator .
 ```
 
 ## Corpus policy

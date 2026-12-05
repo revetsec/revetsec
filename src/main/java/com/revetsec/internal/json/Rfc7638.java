@@ -38,11 +38,13 @@ import static java.util.Objects.requireNonNull;
  *   <li>{@code RSA}: {@code e}, {@code kty}, {@code n} (RFC 7518 section 6.3.1);</li>
  *   <li>{@code EC}: {@code crv}, {@code kty}, {@code x}, {@code y} (RFC 7518 section 6.2.1);</li>
  *   <li>{@code OKP}: {@code crv}, {@code kty}, {@code x} (RFC 8037 section 2);</li>
+ *   <li>{@code AKP}: {@code alg}, {@code kty}, {@code pub} (RFC 9964 section 6);</li>
  *   <li>{@code oct}: {@code k}, {@code kty} (RFC 7518 section 6.4.1).</li>
  * </ul>
- * Every other member ({@code alg}, {@code kid}, {@code use}, private members and so on) is ignored. The key type is
- * matched exactly, so {@code rsa} is not {@code RSA}. Values are copied as they are, not decoded or validated: that
- * is the key parser's job. The result is the UTF-8 encoding; the caller hashes it (SHA-256 for the usual thumbprint).
+ * Every other member ({@code kid}, {@code use}, private members, {@code alg} on any other key type, and so on) is
+ * ignored. The key type is matched exactly, so {@code rsa} is not {@code RSA}. Values are copied as they are, not
+ * decoded or validated: that is the key parser's job. The result is the UTF-8 encoding; the caller hashes it (SHA-256
+ * for the usual thumbprint).
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
@@ -54,6 +56,8 @@ public final class Rfc7638 {
 	private static final List<@NonNull String> EC_MEMBERS = List.of("crv", "kty", "x", "y");
 	@NonNull
 	private static final List<@NonNull String> OKP_MEMBERS = List.of("crv", "kty", "x");
+	@NonNull
+	private static final List<@NonNull String> AKP_MEMBERS = List.of("alg", "kty", "pub");
 	@NonNull
 	private static final List<@NonNull String> OCT_MEMBERS = List.of("k", "kty");
 
@@ -68,9 +72,10 @@ public final class Rfc7638 {
 	 * @throws NullPointerException if {@code jwk} is {@code null}
 	 * @throws JsonFieldException   {@link Kind#MISSING} if {@code kty} or a required member is absent;
 	 *                              {@link Kind#WRONG_TYPE} if one is not a string; {@link Kind#UNSUPPORTED} if
-	 *                              {@code kty} is not {@code RSA}, {@code EC}, {@code OKP} or {@code oct}, or a
-	 *                              required value contains a character JSON must escape ({@code "}, {@code \} or a
-	 *                              control character), for which RFC 7638 section 3.3 defines no thumbprint
+	 *                              {@code kty} is not {@code RSA}, {@code EC}, {@code OKP}, {@code AKP} or
+	 *                              {@code oct}, or a required value contains a character JSON must escape ({@code "},
+	 *                              {@code \} or a control character), for which RFC 7638 section 3.3 defines no
+	 *                              thumbprint
 	 */
 	public static byte @NonNull [] canonicalJwk(@NonNull JsonObject jwk) throws JsonFieldException {
 		requireNonNull(jwk);
@@ -80,6 +85,7 @@ public final class Rfc7638 {
 			case "RSA" -> RSA_MEMBERS;
 			case "EC" -> EC_MEMBERS;
 			case "OKP" -> OKP_MEMBERS;
+			case "AKP" -> AKP_MEMBERS;
 			case "oct" -> OCT_MEMBERS;
 			default -> throw new JsonFieldException(Kind.UNSUPPORTED);
 		};

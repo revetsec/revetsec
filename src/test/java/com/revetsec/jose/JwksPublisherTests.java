@@ -16,11 +16,16 @@
 
 package com.revetsec.jose;
 
+import com.revetsec.internal.Limits;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
 import com.revetsec.internal.crypto.RsaPublicKeys;
+import com.revetsec.internal.jose.JwksParser;
+import com.revetsec.internal.jose.ParsedJwks;
 import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
+import com.revetsec.testing.MlDsaTestKeys;
 import com.revetsec.testing.TestJwk.Fixture;
 import com.revetsec.testing.TestJws;
 import org.jspecify.annotations.NonNull;
@@ -41,8 +46,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -149,6 +156,50 @@ final class JwksPublisherTests {
 		PublishedJwk large = PublishedJwk.withPublicKey(largePublicKey).build();
 		assertThrows(IllegalArgumentException.class,
 				() -> JwksPublisher.fromKeys(Collections.nCopies(100, large)));
+	}
+
+	// R-PUB-4 and F9: ML-DSA keys meet the existing limits unchanged. With a 20-character key ID an ML-DSA-87 JWK is
+	// 3,537 bytes, so 74 distinct keys make a 261,822-byte document, within the 262,144-byte cap, which the parser's
+	// default limits accept on every runtime, as usable keys where the runtime provides ML-DSA and as skipped keys
+	// elsewhere. A 75th key fails with the existing error.
+	@Test
+	void mlDsa87KeysFitTheExistingDocumentLimit() throws Exception {
+		List<PublishedJwk> keys = mlDsaKeys(MlDsaParameterSet.ML_DSA_87, 75);
+		JwksPublisher publisher = JwksPublisher.fromKeys(keys.subList(0, 74));
+		JwksResponse response = publisher.responseFor("GET");
+
+		assertEquals(74, publisher.getKeys().size());
+		assertEquals(3_537, keys.get(73).toJson().getBytes(StandardCharsets.UTF_8).length);
+		assertEquals(261_822, publisher.toJson().getBytes(StandardCharsets.UTF_8).length);
+		assertEquals(publisher.toJson(), text(response));
+		assertEquals("261822", header(response, "Content-Length"));
+		ParsedJwks parsed = JwksParser.parse(response.toHttpBody(), Limits.JWKS_RESPONSE_BODY_SIZE.getDefaultIntValue(),
+				Limits.JWKS_KEY_COUNT.getDefaultIntValue());
+		assertEquals(74, parsed.elementCount());
+
+		IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+				() -> JwksPublisher.fromKeys(keys));
+		assertEquals("The published key set exceeds 256 KiB.", failure.getMessage());
+	}
+
+	// R-PUB-4: with 20-character key IDs, 97 ML-DSA-65 keys (2,684 bytes each) make a 260,455-byte document and a 98th
+	// exceeds the byte cap; ML-DSA-44 keys (1,831 bytes each) reach the 100-key limit first, at 183,210 bytes, and a
+	// 101st key fails with that limit's existing error.
+	@Test
+	void smallerMlDsaKeySetsReachTheByteCapOrTheKeyLimit() {
+		List<PublishedJwk> mlDsa65 = mlDsaKeys(MlDsaParameterSet.ML_DSA_65, 98);
+		JwksPublisher publisher65 = JwksPublisher.fromKeys(mlDsa65.subList(0, 97));
+		assertEquals(2_684, mlDsa65.get(96).toJson().getBytes(StandardCharsets.UTF_8).length);
+		assertEquals(260_455, publisher65.toJson().getBytes(StandardCharsets.UTF_8).length);
+		assertEquals("The published key set exceeds 256 KiB.", assertThrows(IllegalArgumentException.class,
+				() -> JwksPublisher.fromKeys(mlDsa65)).getMessage());
+
+		List<PublishedJwk> mlDsa44 = mlDsaKeys(MlDsaParameterSet.ML_DSA_44, 101);
+		JwksPublisher publisher44 = JwksPublisher.fromKeys(mlDsa44.subList(0, 100));
+		assertEquals(1_831, mlDsa44.get(99).toJson().getBytes(StandardCharsets.UTF_8).length);
+		assertEquals(183_210, publisher44.toJson().getBytes(StandardCharsets.UTF_8).length);
+		assertEquals("A published key set may contain at most 100 keys.", assertThrows(IllegalArgumentException.class,
+				() -> JwksPublisher.fromKeys(mlDsa44)).getMessage());
 	}
 
 	@Test
@@ -342,6 +393,25 @@ final class JwksPublisherTests {
 	private static @NonNull PublishedJwk key(@NonNull Fixture fixture, @NonNull String kid,
 			@NonNull JwsAlgorithm algorithm) {
 		return PublishedJwk.withPublicKey(fixture.getPublicKey()).keyId(kid).algorithm(algorithm).build();
+	}
+
+	/**
+	 * Returns {@code count} published keys of {@code set} with distinct public keys, each from its own seed, and
+	 * distinct 20-character key IDs.
+	 */
+	private static @NonNull List<@NonNull PublishedJwk> mlDsaKeys(@NonNull MlDsaParameterSet set, int count) {
+		JwsAlgorithm algorithm = JwsAlgorithm.findByWireValue(set.getStandardName()).orElseThrow();
+		List<PublishedJwk> keys = new ArrayList<>();
+		Set<JsonValue> publicKeys = new HashSet<>();
+		for (int index = 0; index < count; index++) {
+			PublishedJwk key = PublishedJwk.withPublicKey(MlDsaTestKeys.encodedKey(set,
+					MlDsaTestKeys.publicKey(set, MlDsaTestKeys.seed(index))))
+					.keyId(String.format(Locale.ROOT, "capacity-key-%07d", index)).algorithm(algorithm).build();
+			assertEquals(20, key.getKeyId().orElseThrow().length());
+			assertTrue(publicKeys.add(requireNonNull(key.toJsonObject().getMembers().get("pub"))));
+			keys.add(key);
+		}
+		return keys;
 	}
 
 	private static @NonNull String header(@NonNull JwksResponse response, @NonNull String name) {

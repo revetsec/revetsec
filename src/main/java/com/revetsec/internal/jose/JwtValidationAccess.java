@@ -47,6 +47,11 @@ public final class JwtValidationAccess {
 		@NonNull Jwt validateMicrosoftEntraUserInfo(@NonNull JwtValidator validator, @NonNull String compact,
 				@NonNull String verifiedTenantIssuer, @NonNull LongSupplier remainingNanos);
 		void warmUp(@NonNull RemoteJwksSource source, @NonNull LongSupplier remainingNanos);
+		/**
+		 * Builds a validator without the runtime check for allowed ML-DSA algorithms, for internal lazy builds whose
+		 * algorithms a public builder already checked.
+		 */
+		@NonNull JwtValidator buildWithoutRuntimeProbe(JwtValidator.@NonNull Builder builder);
 	}
 	public static void set(@NonNull Operations value) {
 		requireNonNull(value);

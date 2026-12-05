@@ -19,23 +19,28 @@ package com.revetsec.internal.jose;
 import com.revetsec.internal.crypto.EcCurve;
 import com.revetsec.internal.crypto.Ed25519PublicKeys;
 import com.revetsec.internal.crypto.HashAlgorithm;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
+import com.revetsec.internal.json.AsciiCase;
 import com.revetsec.jose.JwsAlgorithm;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 import javax.annotation.concurrent.Immutable;
 import javax.annotation.concurrent.ThreadSafe;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
 import static java.util.Objects.requireNonNull;
 
 /**
- * What each {@link JwsAlgorithm} means to the verifier (RFC 7518 section 3.1, RFC 8037 section 3.1, RFC 9864): its
- * family, the key type and curve it needs, its hash, and the fixed length of its signatures where it has one.
+ * What each {@link JwsAlgorithm} means to the verifier (RFC 7518 section 3.1, RFC 8037 section 3.1, RFC 9864,
+ * RFC 9964): its family, the key type and curve or parameter set it needs, its hash, and the fixed length of its
+ * signatures where it has one.
  * <p>
  * Everything is decided by {@code switch}, never by comparing names. The one alias is between {@code EdDSA} and
  * {@code Ed25519}, and only on an Ed25519 key ({@link #isAlias(JwsAlgorithm, JwsAlgorithm)}); the allowlist never
- * applies it.
+ * applies it. ML-DSA keys always name their algorithm, so no alias applies.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
@@ -58,9 +63,18 @@ public final class Algorithms {
 	 */
 	public static final String OCT_KEY_TYPE = "oct";
 	/**
+	 * The JWK {@code kty} of algorithm key pairs, ML-DSA among them (RFC 9964 section 3).
+	 */
+	public static final String AKP_KEY_TYPE = "AKP";
+	/**
 	 * The JWK {@code crv} of Ed25519 keys (RFC 8037 section 2).
 	 */
 	public static final String ED25519_CURVE = "Ed25519";
+	/**
+	 * The ML-DSA algorithms, in the order {@code ML-DSA-44}, {@code ML-DSA-65}, {@code ML-DSA-87}.
+	 */
+	public static final List<@NonNull JwsAlgorithm> ML_DSA_ALGORITHMS = List.of(JwsAlgorithm.ML_DSA_44,
+			JwsAlgorithm.ML_DSA_65, JwsAlgorithm.ML_DSA_87);
 
 	private Algorithms() {
 		// Static helpers only.
@@ -80,6 +94,7 @@ public final class Algorithms {
 			case ES256, ES384, ES512 -> Family.ECDSA;
 			case ED25519, EDDSA -> Family.EDDSA;
 			case HS256, HS384, HS512 -> Family.HMAC;
+			case ML_DSA_44, ML_DSA_65, ML_DSA_87 -> Family.ML_DSA;
 		};
 	}
 
@@ -121,7 +136,7 @@ public final class Algorithms {
 	 * Returns the JWK {@code kty} of the keys {@code algorithm} verifies with.
 	 *
 	 * @param algorithm the algorithm
-	 * @return {@code RSA}, {@code EC}, {@code OKP} or {@code oct}
+	 * @return {@code RSA}, {@code EC}, {@code OKP}, {@code oct} or {@code AKP}
 	 */
 	@NonNull
 	public static String keyTypeOf(@NonNull JwsAlgorithm algorithm) {
@@ -130,6 +145,7 @@ public final class Algorithms {
 			case ECDSA -> EC_KEY_TYPE;
 			case EDDSA -> OKP_KEY_TYPE;
 			case HMAC -> OCT_KEY_TYPE;
+			case ML_DSA -> AKP_KEY_TYPE;
 		};
 	}
 
@@ -138,7 +154,7 @@ public final class Algorithms {
 	 * {@code P-521} for ECDSA, and {@code Ed25519} for EdDSA.
 	 *
 	 * @param algorithm the algorithm
-	 * @return the curve name, or empty for RSA and HMAC algorithms
+	 * @return the curve name, or empty for RSA, HMAC and ML-DSA algorithms
 	 */
 	@NonNull
 	public static Optional<@NonNull String> findCurveName(@NonNull JwsAlgorithm algorithm) {
@@ -171,7 +187,7 @@ public final class Algorithms {
 	 * Returns the hash of {@code algorithm}.
 	 *
 	 * @param algorithm the algorithm
-	 * @return the hash, or empty for EdDSA, whose hash is part of the signature scheme
+	 * @return the hash, or empty for EdDSA and ML-DSA, whose hash is part of the signature scheme
 	 */
 	@NonNull
 	public static Optional<@NonNull HashAlgorithm> findHash(@NonNull JwsAlgorithm algorithm) {
@@ -179,13 +195,14 @@ public final class Algorithms {
 			case RS256, PS256, ES256, HS256 -> Optional.of(HashAlgorithm.SHA_256);
 			case RS384, PS384, ES384, HS384 -> Optional.of(HashAlgorithm.SHA_384);
 			case RS512, PS512, ES512, HS512 -> Optional.of(HashAlgorithm.SHA_512);
-			case ED25519, EDDSA -> Optional.empty();
+			case ED25519, EDDSA, ML_DSA_44, ML_DSA_65, ML_DSA_87 -> Optional.empty();
 		};
 	}
 
 	/**
 	 * Returns the fixed signature length of {@code algorithm}, in octets: 64, 96 or 132 for ECDSA (R and S, each the
-	 * curve's coordinate length), 64 for EdDSA, and the hash length for HMAC.
+	 * curve's coordinate length), 64 for EdDSA, 2,420, 3,309 or 4,627 for ML-DSA (the parameter set's), and the hash
+	 * length for HMAC.
 	 *
 	 * @param algorithm the algorithm
 	 * @return the length, or empty for RSA algorithms, whose signatures are as long as the key's modulus
@@ -196,8 +213,42 @@ public final class Algorithms {
 			case ECDSA -> findEcCurve(algorithm).map(EcCurve::getSignatureLength);
 			case EDDSA -> Optional.of(Ed25519PublicKeys.SIGNATURE_LENGTH);
 			case HMAC -> findHash(algorithm).map(HashAlgorithm::getLength);
+			case ML_DSA -> findMlDsaParameterSet(algorithm).map(MlDsaParameterSet::getSignatureLength);
 			case RSA_PKCS1, RSA_PSS -> Optional.empty();
 		};
+	}
+
+	/**
+	 * Returns the ML-DSA parameter set of {@code algorithm}.
+	 *
+	 * @param algorithm the algorithm
+	 * @return the parameter set, or empty for every algorithm but {@code ML-DSA-44}, {@code ML-DSA-65} and
+	 * {@code ML-DSA-87}
+	 */
+	@NonNull
+	public static Optional<@NonNull MlDsaParameterSet> findMlDsaParameterSet(@NonNull JwsAlgorithm algorithm) {
+		return switch (requireNonNull(algorithm)) {
+			case ML_DSA_44 -> Optional.of(MlDsaParameterSet.ML_DSA_44);
+			case ML_DSA_65 -> Optional.of(MlDsaParameterSet.ML_DSA_65);
+			case ML_DSA_87 -> Optional.of(MlDsaParameterSet.ML_DSA_87);
+			default -> Optional.empty();
+		};
+	}
+
+	/**
+	 * Returns whether a Java key's algorithm name is acceptable for {@code set}: the family name {@code ML-DSA}, which
+	 * the JDK's keys report, or the parameter set's own name, which other providers' keys report, compared without
+	 * regard to ASCII case. The name never selects the parameter set; the key's encoding does.
+	 *
+	 * @param name the name a key reports, or {@code null}
+	 * @param set  the parameter set the key must have
+	 * @return {@code true} for {@code ML-DSA} or the set's name in any ASCII case
+	 */
+	public static boolean isMlDsaKeyName(@Nullable String name,
+																			 @NonNull MlDsaParameterSet set) {
+		requireNonNull(set);
+		return name != null && (AsciiCase.equalsIgnoringAsciiCase(name, MlDsaParameterSet.FAMILY_NAME)
+				|| AsciiCase.equalsIgnoringAsciiCase(name, set.getStandardName()));
 	}
 
 	/**
@@ -244,6 +295,10 @@ public final class Algorithms {
 		/**
 		 * HMAC ({@code HS*}), only ever over a configured secret.
 		 */
-		HMAC
+		HMAC,
+		/**
+		 * Pure ML-DSA ({@code ML-DSA-*}, RFC 9964), only over an {@code AKP} key.
+		 */
+		ML_DSA
 	}
 }

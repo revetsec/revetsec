@@ -19,6 +19,7 @@ package com.revetsec.oauth;
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.revetsec.internal.encoding.EncodingException;
 import com.revetsec.internal.encoding.StrictUtf8;
+import com.revetsec.internal.jose.Algorithms;
 import com.revetsec.jose.JwsSigner;
 import java.util.Arrays;
 import java.util.Optional;
@@ -46,9 +47,11 @@ public final class ClientAssertionSigningKey {
 		this.thumbprint = builder.thumbprint == null ? null : builder.thumbprint.clone();
 	}
 	/**
-	 * Starts a snapshot builder. A key ID or certificate digest must also be supplied.
+	 * Starts a snapshot builder. A key ID or certificate digest must also be supplied. Client assertions accept the
+	 * RSA, ES256, ES384 and Ed25519 signers; an ML-DSA signer is refused.
 	 * @param signer the required signer
 	 * @return the builder
+	 * @throws IllegalArgumentException if the signer uses an ML-DSA algorithm
 	 * @since 1.0.0
 	 */
 	@CheckReturnValue
@@ -85,7 +88,13 @@ public final class ClientAssertionSigningKey {
 		private final @NonNull JwsSigner signer;
 		private @Nullable String keyId;
 		private byte @Nullable [] thumbprint;
-		private Builder(@NonNull JwsSigner signer) { this.signer = requireNonNull(signer); }
+		private Builder(@NonNull JwsSigner signer) {
+			requireNonNull(signer);
+			// Servers need not advertise their algorithms, so an ML-DSA assertion could reach one that never offered it.
+			if (Algorithms.familyOf(signer.getAlgorithm()) == Algorithms.Family.ML_DSA)
+				throw new IllegalArgumentException("Client assertions do not support ML-DSA signers.");
+			this.signer = signer;
+		}
 		/**
 		 * Replaces the optional key identifier. Text must contain 1–256 UTF-16 code units and valid Unicode.
 		 * @param value identifier, or null to clear

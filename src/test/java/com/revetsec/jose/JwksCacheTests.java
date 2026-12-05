@@ -19,10 +19,13 @@ package com.revetsec.jose;
 import org.jspecify.annotations.NonNull;
 
 import com.revetsec.ErrorCategory;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
 import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.jose.KeyQuery;
 import com.revetsec.internal.jose.KeySelection;
 import com.revetsec.jose.RemoteJwksSourceConcurrencyTests.InjectedError;
+import com.revetsec.testing.MlDsaTestKeys;
+import com.revetsec.testing.MlDsaTestProvider;
 import com.revetsec.testing.RecordingObserver;
 import com.revetsec.testing.RewindableClock;
 import com.revetsec.testing.TestClock;
@@ -34,6 +37,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import javax.annotation.concurrent.Immutable;
 import javax.annotation.concurrent.ThreadSafe;
@@ -474,9 +478,12 @@ final class JwksCacheTests {
 	}
 
 	// Exit criterion 7's remote half and M2-3: a key set with one key for every skip reason reports each skip to
-	// didSkipJwk with its index in keys and its reason, never its kid, on every fetch and not only the first,
-	// then the fetch with its usable and skipped counts; the one usable key verifies.
+	// didSkipJwk with its index in keys and its reason, never its kid, on every fetch and not only the first, then the
+	// fetch with its usable and skipped counts; the one usable key verifies. The AKP key is UNAVAILABLE_ALGORITHM on
+	// every runtime because the test provider at the head of the provider list decodes it to another encoding.
+	@SuppressWarnings("try") // The try scope installs a JCA provider for exactly its body; the handle is never read.
 	@Test
+	@ResourceLock("java.security.Security")
 	void everySkipReasonReachesTheObserverOnEveryFetch() {
 		List<String> keys = List.of(
 				TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).kid("no-kty").withoutMember("kty").toJson(),
@@ -495,6 +502,8 @@ final class JwksCacheTests {
 				TestJwk.ed25519SmallOrder().kid("small-order").toJson(),
 				TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).kid("x5c").x5c(List.of(Fixture.SP_SIGNING_RSA_2048
 						.getCertificate().orElseThrow())).toJson(),
+				TestJwk.withMlDsaPublicKey(MlDsaParameterSet.ML_DSA_65, MlDsaTestKeys.publicKey(
+						MlDsaParameterSet.ML_DSA_65, MlDsaTestKeys.seed(0x41))).kid("unavailable").toJson(),
 				TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).kid("a").toJson());
 		TestClock clock = TestClock.fromInstant(START);
 		MemoryHttpClient client = MemoryHttpClient.answering(Answer.fromJson(200, "no-store",
@@ -505,9 +514,12 @@ final class JwksCacheTests {
 		for (JwkSkipReason reason : JwkSkipReason.values())
 			onePass.add(List.of(JwksCache.cut(JWKS_URI), onePass.size(), reason));
 
-		Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "a").getKind());
-		clock.advance(Duration.ofMinutes(1));
-		Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "a").getKind());
+		try (MlDsaTestProvider.Installation ignored = MlDsaTestProvider.installFirst(
+				MlDsaTestProvider.Behavior.OTHER_ENCODING)) {
+			Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "a").getKind());
+			clock.advance(Duration.ofMinutes(1));
+			Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "a").getKind());
+		}
 		Assertions.assertEquals(2, client.getSendCount());
 
 		List<List<@Nullable Object>> expected = new ArrayList<>(onePass);
@@ -515,9 +527,9 @@ final class JwksCacheTests {
 		Assertions.assertEquals(expected, observer.getCalls("didSkipJwk").stream()
 				.map(RecordingObserver.Call::getArguments).toList());
 		for (RecordingObserver.Call fetched : observer.getCalls("didFetchJwks"))
-			Assertions.assertEquals(List.of(1, 13), fetched.getArguments().subList(1, 3));
+			Assertions.assertEquals(List.of(1, 14), fetched.getArguments().subList(1, 3));
 		List<String> oneFetch = new ArrayList<>(List.of("willFetchJwks"));
-		for (int skip = 0; skip < 13; ++skip)
+		for (int skip = 0; skip < 14; ++skip)
 			oneFetch.add("didSkipJwk");
 		oneFetch.add("didFetchJwks");
 		List<String> hooks = new ArrayList<>(oneFetch);

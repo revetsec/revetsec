@@ -81,7 +81,9 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 			required.addAll(Set.of("exp", "iat", "sub"));
 			if (this.settings.compatibility == null)
 				required.addAll(Set.of("client_id", "jti"));
-			JwtValidator validator = JwtValidator.withIssuer(this.settings.issuer).jwksSource(source).expectedAudiences(this.settings.expectedAudiences).allowedAlgorithms(this.settings.allowedAlgorithms).allowedTypes(this.header.getAllowedTypes()).typeRequired(this.header.isTypeRequired()).requiredClaims(required).clockSkew(this.settings.clockSkew).clock(this.settings.clock).maximumTokenLength(this.settings.maximumTokenLength).observer(this.settings.observer).build();
+			// The public build checked the allowed ML-DSA algorithms; a provider removed since then fails closed at
+			// verification.
+			JwtValidator validator = JwtValidationAccess.get().buildWithoutRuntimeProbe(JwtValidator.withIssuer(this.settings.issuer).jwksSource(source).expectedAudiences(this.settings.expectedAudiences).allowedAlgorithms(this.settings.allowedAlgorithms).allowedTypes(this.header.getAllowedTypes()).typeRequired(this.header.isTypeRequired()).requiredClaims(required).clockSkew(this.settings.clockSkew).clock(this.settings.clock).maximumTokenLength(this.settings.maximumTokenLength).observer(this.settings.observer));
 			return new State(metadata == null ? null : metadata.endpoint(), source, validator);
 		} finally {
 			this.stateLock.unlock();
@@ -312,7 +314,9 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 		}
 
 		/**
-		 * Sets public-key algorithm set.
+		 * Sets the public-key algorithm set; the default is RS256 alone. ML-DSA is never in the default, and allowing it
+		 * requires a Java runtime that provides each allowed parameter set (see {@link #build()}). ML-DSA access tokens
+		 * can exceed common 8 KiB request-header limits.
 		 * @param value setting, or null to restore its default or absence
 		 * @return this builder
 		 * @since 1.0.0
@@ -544,8 +548,14 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 		}
 
 		/**
-		 * Builds without I/O or new threads.
+		 * Builds without I/O or new threads. It checks that the Java runtime provides every allowed ML-DSA parameter
+		 * set and never substitutes another algorithm.
 		 * @return validator
+		 * @throws IllegalStateException    if expected audiences are missing; unless a static key source is set, if
+		 *                                  the Java runtime is below Revetsec's minimum for network I/O and that was
+		 *                                  not acknowledged; or if this Java runtime does not provide the parameter
+		 *                                  set of an allowed ML-DSA algorithm
+		 * @throws IllegalArgumentException if a setting is invalid
 		 * @since 1.0.0
 		 */
 		@NonNull
@@ -571,6 +581,7 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 					UriChecks.requirePermitted(issuerUri, this.outboundUriPolicy, this.allowInsecureLoopback);
 				}
 			}
+			AlgorithmAvailability.requireMlDsa(this.allowedAlgorithms);
 			JwtAccessTokenValidator validator = new JwtAccessTokenValidator(new Builder(this));
 			AccessTokenCompatibilityMode mode = this.compatibility;
 			if (mode != null)

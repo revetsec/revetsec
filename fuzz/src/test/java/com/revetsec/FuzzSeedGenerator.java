@@ -20,6 +20,7 @@ import org.jspecify.annotations.Nullable;
 
 import org.jspecify.annotations.NonNull;
 
+import com.revetsec.internal.crypto.MlDsaParameterSet;
 import com.revetsec.internal.json.JsonCodec;
 import com.revetsec.internal.json.JsonLimits;
 import com.revetsec.internal.json.JsonParseException;
@@ -31,22 +32,31 @@ import com.revetsec.json.JsonNumber;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
+import org.bouncycastle.crypto.CryptoException;
+import org.bouncycastle.crypto.params.MLDSAParameters;
+import org.bouncycastle.crypto.params.MLDSAPrivateKeyParameters;
+import org.bouncycastle.crypto.signers.MLDSASigner;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 
 import javax.annotation.concurrent.Immutable;
 import javax.annotation.concurrent.ThreadSafe;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.PrivateKey;
+import java.security.Provider;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
+import java.security.SignatureException;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.EdECPublicKey;
@@ -56,6 +66,7 @@ import java.security.spec.ECParameterSpec;
 import java.security.spec.EdECPoint;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PSSParameterSpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -66,13 +77,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.function.IntUnaryOperator;
 import java.util.stream.IntStream;
 
 /**
  * Writes the fuzz module's generated seeds: the {@code generated-*} and {@code wycheproof-*} files in the JOSE and
  * ECDSA targets' inputs directories, and {@code com/revetsec/jose/fixture-key-set.json}, which
- * {@code JwtValidatorFuzzTests} verifies with. It is not a test and has no {@code FuzzTests} suffix, so neither
- * Surefire nor {@code .clusterfuzzlite/build.sh} runs it. Like the targets, it uses only the main sources and the JDK.
+ * {@code JwtValidatorFuzzTests} verifies with, and the {@code generated-*} files in the ML-DSA public-key target's
+ * inputs directory. It is not a test and has no {@code FuzzTests} suffix, so neither Surefire nor
+ * {@code .clusterfuzzlite/build.sh} runs it. Like the targets, it uses only the main sources, the JDK and, for ML-DSA,
+ * Bouncy Castle, a test dependency of this module that is never installed as a JCA provider, so the main code's
+ * provider-less lookups never reach it.
  * <p>
  * <strong>Inputs.</strong> The TEST ONLY fixture keys ({@code src/test/resources/fixtures/keys/} and
  * {@code src/test/resources/fixtures/pem/ed25519-*.pem}) and the vendored Wycheproof files
@@ -90,15 +105,23 @@ import java.util.stream.IntStream;
  *   the ROCA fingerprint for every prime or for all but the first or the last, points whose {@code x} is a curve's
  *   field prime, and Ed25519's points of order 1, 2, 4 and 8. No private key member is ever copied: a seed that needs
  *   a private member carries a placeholder value.</li>
+ *   <li>ML-DSA seeds (RFC 9964) use keys that Bouncy Castle derives from fixed seeds (SHA-256 of
+ *   {@code "Revetsec fuzz TEST ONLY "} and the key's name), and its deterministic signatures, which need no randomness,
+ *   so every ML-DSA token, key set, self-signed certificate and raw key is reproduced byte for byte on every JDK,
+ *   including those without ML-DSA. Key sets hold every {@code AKP} rule's cases, and keys whose packed {@code t1}
+ *   coefficients sit on each side of the degenerate-key rule's boundaries.</li>
  *   <li>{@code wycheproof-<file>-tc<tcId>-<field>} seeds copy one field out of a vendored file: a test's {@code jws}
  *   string, a test's {@code sig} octets (from its hex), or its group's {@code public} or {@code private} key or key
  *   set (as canonical JSON). {@code FuzzSeedProvenanceTests} re-derives each from its name.</li>
  * </ul>
- * <strong>Running it</strong> (from the repository root, after {@code mvn -f fuzz/pom.xml test-compile}):
+ * <strong>Running it</strong> (from the repository root, after
+ * {@code mvn -f fuzz/pom.xml test-compile dependency:build-classpath -Dmdep.outputFile=target/classpath.txt}, which
+ * lists the module's test classpath, Bouncy Castle included):
  * <pre>
- * java -cp "fuzz/target/test-classes:fuzz/target/classes" com.revetsec.FuzzSeedGenerator .
+ * java -cp "fuzz/target/test-classes:fuzz/target/classes:$(cat fuzz/target/classpath.txt)" com.revetsec.FuzzSeedGenerator .
  * </pre>
- * The seeds in the tree were written on 2026-09-28 with Corretto 21.0.11.
+ * The seeds in the tree were written on 2026-09-28 with Corretto 21.0.11, and the ML-DSA seeds and the two fixture key
+ * sets that gained ML-DSA keys on 2026-12-04 with the same JDK.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
@@ -122,6 +145,18 @@ public final class FuzzSeedGenerator {
 			+ "keySetDocumentsSkipExactlyTheKeysAnIndependentOracleRefuses/";
 	private static final String ECDSA_SEEDS = "com/revetsec/internal/crypto/EcdsaFuzzTestsInputs/"
 			+ "shapeCheckAndDerEncodingAgreeWithTheRangeRuleAndAnX690Reader/";
+	private static final String ML_DSA_KEY_SEEDS = "com/revetsec/internal/crypto/MlDsaPublicKeysFuzzTestsInputs/"
+			+ "publicKeyChecksAgreeWithAnIndependentOracle/";
+
+	/**
+	 * Bouncy Castle's JCA provider, named only by instance and never installed.
+	 */
+	private static final Provider BOUNCY_CASTLE = new BouncyCastleProvider();
+
+	/**
+	 * The length of the DER prefix that every ML-DSA SubjectPublicKeyInfo puts before its raw key (RFC 9881 section 4).
+	 */
+	private static final int ML_DSA_PREFIX_LENGTH = 22;
 	private static final String KEY_SET_RESOURCE = "com/revetsec/jose/"
 			+ JwtValidatorFuzzSupport.FIXTURE_KEY_SET_RESOURCE;
 
@@ -211,6 +246,8 @@ public final class FuzzSeedGenerator {
 		seeds.add(Seed.exact(KEY_SET_RESOURCE, utf8(fixtureKeySet(fixtures))));
 		tokenSeeds(fixtures, seeds);
 		keySetSeeds(fixtures, seeds);
+		mlDsaKeySetSeeds(fixtures, seeds);
+		mlDsaPublicKeySeeds(fixtures, seeds);
 		wycheproofSeeds(core, seeds);
 
 		return List.copyOf(seeds);
@@ -400,6 +437,50 @@ public final class FuzzSeedGenerator {
 			tokens.one("entra-" + (length == 8_192 ? "accepted" : "rejected") + "-" + length + "-characters", header, padded,
 					"sp-signing-rsa-2048");
 		}
+
+		// ML-DSA (RFC 9964): each parameter set's token, its signature one octet off, empty, or of another set's length
+		// (step 5, which needs no key), an alg in lower case and a padded signature segment; these also go to the compact
+		// target. Then selection, verification and claims, which reach the key only where the runtime provides ML-DSA.
+		for (MlDsaParameterSet set : MlDsaParameterSet.values()) {
+			String name = set.getStandardName().toLowerCase(Locale.ROOT);
+			String mlDsa = header(set.getStandardName(), name, null);
+			tokens.both("accepted-" + name, mlDsa, claims, name);
+			tokens.both("rejected-" + name + "-signature-one-octet-short", mlDsa, claims, name, Damage.TRUNCATE);
+			tokens.both("rejected-" + name + "-signature-one-octet-long", mlDsa, claims, name, Damage.EXTEND);
+			tokens.both("rejected-" + name + "-empty-signature", mlDsa, claims, name, Damage.EMPTY);
+
+			for (MlDsaParameterSet other : MlDsaParameterSet.values())
+				if (other != set)
+					tokens.resized("rejected-" + name + "-signature-of-the-" + other.getStandardName().toLowerCase(Locale.ROOT)
+							+ "-length", mlDsa, claims, name, other.getSignatureLength());
+
+			tokens.both("rejected-" + name + "-alg-in-lower-case", header(name, name, null), claims, name);
+			tokens.both("rejected-" + name + "-padded-signature-segment", mlDsa, claims, name, Damage.PADDED);
+			tokens.one("rejected-" + name + "-flipped-bit", mlDsa, claims, name, Damage.FLIP_BIT);
+		}
+
+		String mlDsa44 = header("ML-DSA-44", "ml-dsa-44", null);
+		String mlDsa65 = header("ML-DSA-65", "ml-dsa-65", null);
+		String mlDsa87 = header("ML-DSA-87", "ml-dsa-87", null);
+		tokens.one("accepted-ml-dsa-65-without-kid", header("ML-DSA-65", null, null), claims, "ml-dsa-65");
+		tokens.one("accepted-ml-dsa-87-with-typ-jwt", header("ML-DSA-87", "ml-dsa-87", "JWT"), claims, "ml-dsa-87");
+		tokens.one("rejected-ml-dsa-44-kid-names-the-ml-dsa-65-key", header("ML-DSA-44", "ml-dsa-65", null), claims,
+				"ml-dsa-44");
+		tokens.one("rejected-ml-dsa-65-kid-names-an-rsa-key", header("ML-DSA-65", "rsa-2048-rs256", null), claims,
+				"ml-dsa-65");
+		// Step 5 comes before key selection: a signature of the wrong length is malformed even when no key has the kid.
+		tokens.one("rejected-ml-dsa-65-signature-one-octet-short-unknown-kid", header("ML-DSA-65", "no-such-key", null),
+				claims, "ml-dsa-65", Damage.TRUNCATE);
+		tokens.one("rejected-rs256-kid-names-the-ml-dsa-44-key", header("RS256", "ml-dsa-44", null), claims,
+				"idp-signing-rsa-2048");
+		tokens.one("rejected-ml-dsa-87-malformed-hints", mlDsa87, claims, "ml-dsa-87", Damage.HINTS);
+		tokens.one("rejected-ml-dsa-65-payload-changed-after-signing", mlDsa65, claims, "ml-dsa-65",
+				Damage.PAYLOAD_CHANGED);
+		tokens.one("rejected-ml-dsa-44-signed-by-an-untrusted-key", mlDsa44, claims, "negative-ml-dsa-44");
+		tokens.one("rejected-composite-alg-name", header("ML-DSA-44-ES256", "ml-dsa-44", null), claims, "ml-dsa-44");
+		tokens.one("rejected-ml-dsa-65-expired", mlDsa65, claims(base, "\"exp\":" + (NOW - 60)), "ml-dsa-65");
+		tokens.one("rejected-ml-dsa-87-other-issuer", mlDsa87, claims("\"iss\":\"https://attacker.example.com\"",
+				"\"sub\":\"s\"", audience, CLIENT, times), "ml-dsa-87");
 	}
 
 	/**
@@ -523,6 +604,333 @@ public final class FuzzSeedGenerator {
 				"{\"kty\":\"EC\",\"alg\":\"ES521\"," + fixtureEc + "}",
 				"{\"kty\":\"EC\",\"alg\":\"HS256\"," + fixtureEc + "}",
 				"{\"kty\":\"EC\",\"x5c\":[\"not base64\"]," + fixtureEc + "}")))));
+	}
+
+	/**
+	 * {@code AKP} key sets (RFC 9964 section 3; the {@code JwkParser} rules): the three keys, alone and beside an RSA
+	 * key; {@code kty} in other cases; {@code priv} on an {@code AKP} key and on other key types; {@code alg} absent
+	 * (once beside an {@code x5c}), not a string, a near miss, a composite name, of another family, and an ML-DSA name on
+	 * other key types; {@code crv}, which an {@code AKP} key ignores; {@code pub} absent, not a string, one character
+	 * off, padded, with nonzero trailing bits, in the standard alphabet, or another parameter set's; {@code x5c} that is
+	 * no certificate, another key's, the key's own self-signed certificate, and another ML-DSA key's; and keys whose
+	 * {@code t1} sits on each side of the degenerate-key rule's boundaries, whose refusal (rule 11) precedes the runtime.
+	 */
+	private static void mlDsaKeySetSeeds(@NonNull Fixtures fixtures, @NonNull List<@NonNull Seed> seeds) throws GeneralSecurityException {
+		String pub44 = base64Url(fixtures.mlDsaRawPublicKey("ml-dsa-44"));
+		String pub65 = base64Url(fixtures.mlDsaRawPublicKey("ml-dsa-65"));
+		String pub87 = base64Url(fixtures.mlDsaRawPublicKey("ml-dsa-87"));
+		String key44 = "\"alg\":\"ML-DSA-44\",\"pub\":\"" + pub44 + "\"";
+		String key65 = "\"alg\":\"ML-DSA-65\",\"pub\":\"" + pub65 + "\"";
+		String key87 = "\"alg\":\"ML-DSA-87\",\"pub\":\"" + pub87 + "\"";
+		PublicKey rsa = fixtures.publicKey("idp-signing-rsa-2048");
+		PublicKey ec = fixtures.publicKey("idp-signing-ec-p256");
+		PublicKey ed25519 = fixtures.publicKey("ed25519");
+		String certificate44 = base64(mlDsaCertificate(fixtures, "ml-dsa-44"));
+
+		akpKeySet(seeds, "ml-dsa-44", "{\"kty\":\"AKP\",\"kid\":\"ml-dsa-44\",\"use\":\"sig\"," + key44 + "}");
+		akpKeySet(seeds, "ml-dsa-65", "{\"kty\":\"AKP\",\"kid\":\"ml-dsa-65\",\"key_ops\":[\"verify\"]," + key65 + "}");
+		akpKeySet(seeds, "ml-dsa-87", "{\"kty\":\"AKP\",\"kid\":\"ml-dsa-87\"," + key87 + "}");
+		akpKeySet(seeds, "every-parameter-set-and-an-rsa-key", "{\"kty\":\"AKP\",\"kid\":\"a\"," + key44 + "}",
+				"{\"kty\":\"AKP\",\"kid\":\"b\"," + key65 + "}", "{\"kty\":\"AKP\",\"kid\":\"c\"," + key87 + "}",
+				jwk(rsa, "\"kid\":\"d\",\"alg\":\"RS256\""));
+
+		// kty (rule 2) and the private members (rule 3).
+		akpKeySet(seeds, "kty-in-other-cases", "{\"kty\":\"akp\"," + key44 + "}", "{\"kty\":\"Akp\"," + key44 + "}");
+		akpKeySet(seeds, "priv-string", "{\"kty\":\"AKP\"," + key44 + ",\"priv\":\"AQID\"}");
+		akpKeySet(seeds, "priv-null-and-object", "{\"kty\":\"AKP\"," + key65 + ",\"priv\":null}",
+				"{\"kty\":\"AKP\",\"priv\":{}," + key87 + "}");
+		akpKeySet(seeds, "d-member", "{\"kty\":\"AKP\",\"d\":\"AQAB\"," + key44 + "}");
+		akpKeySet(seeds, "priv-on-okp-and-rsa-keys-is-ignored", jwk(ed25519, "\"kid\":\"okp\",\"priv\":\"AQID\""),
+				jwk(rsa, "\"kid\":\"rsa\",\"alg\":\"PS256\",\"priv\":\"AQID\""));
+
+		// alg (rules 5 and 7). Without alg the thumbprint fails too, so the second key's x5c (rule 13) is what shows a
+		// parser that guesses a parameter set for a key without alg.
+		akpKeySet(seeds, "alg-absent", "{\"kty\":\"AKP\",\"kid\":\"no-alg\",\"pub\":\"" + pub44 + "\"}",
+				"{\"kty\":\"AKP\",\"kid\":\"no-alg-x5c\",\"pub\":\"" + pub44 + "\",\"x5c\":[\"AAAA\"]}");
+		akpKeySet(seeds, "alg-composite", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-44-ES256\",\"pub\":\"" + pub44 + "\"}");
+		akpKeySet(seeds, "alg-near-misses", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA\",\"pub\":\"" + pub44 + "\"}",
+				"{\"kty\":\"AKP\",\"alg\":\"ml-dsa-44\",\"pub\":\"" + pub44 + "\"}");
+		akpKeySet(seeds, "alg-not-a-string", "{\"kty\":\"AKP\",\"alg\":44,\"pub\":\"" + pub44 + "\"}",
+				"{\"kty\":\"AKP\",\"alg\":null,\"pub\":\"" + pub44 + "\"}");
+		akpKeySet(seeds, "alg-of-another-family", "{\"kty\":\"AKP\",\"alg\":\"ES256\",\"pub\":\"" + pub44 + "\"}",
+				"{\"kty\":\"AKP\",\"alg\":\"HS256\",\"pub\":\"" + pub44 + "\"}",
+				"{\"kty\":\"AKP\",\"alg\":\"EdDSA\",\"pub\":\"" + pub44 + "\"}",
+				"{\"kty\":\"AKP\",\"alg\":\"RS256\",\"pub\":\"" + pub44 + "\"}");
+		akpKeySet(seeds, "ml-dsa-alg-on-other-key-types", jwk(rsa, "\"alg\":\"ML-DSA-44\""),
+				jwk(ec, "\"alg\":\"ML-DSA-65\""), jwk(ed25519, "\"alg\":\"ML-DSA-87\""));
+
+		// crv, which an AKP key ignores (rule 6).
+		akpKeySet(seeds, "crv-ed25519", "{\"kty\":\"AKP\",\"crv\":\"Ed25519\"," + key44 + "}");
+		akpKeySet(seeds, "crv-p-256-and-a-number", "{\"kty\":\"AKP\",\"crv\":\"P-256\"," + key65 + "}",
+				"{\"kty\":\"AKP\",\"crv\":7," + key87 + "}");
+
+		// pub (rule 7): characters first, then the strict decoder and the octet length.
+		akpKeySet(seeds, "pub-absent-or-not-a-string", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-44\"}",
+				"{\"kty\":\"AKP\",\"alg\":\"ML-DSA-65\",\"pub\":1952}", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-87\",\"pub\":null}",
+				"{\"kty\":\"AKP\",\"alg\":\"ML-DSA-44\",\"pub\":[\"" + pub44 + "\"]}");
+		akpKeySet(seeds, "pub-one-character-short", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-44\",\"pub\":\""
+				+ pub44.substring(0, pub44.length() - 1) + "\"}");
+		akpKeySet(seeds, "pub-one-character-long", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-65\",\"pub\":\"" + pub65 + "A\"}");
+		akpKeySet(seeds, "pub-padded", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-44\",\"pub\":\"" + pub44 + "==\"}");
+		akpKeySet(seeds, "pub-noncanonical-last-character", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-44\",\"pub\":\""
+				+ withTrailingBits(pub44) + "\"}");
+		akpKeySet(seeds, "pub-standard-alphabet", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-87\",\"pub\":\""
+				+ inStandardAlphabet(pub87) + "\"}");
+		akpKeySet(seeds, "ml-dsa-44-pub-under-ml-dsa-65", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-65\",\"pub\":\"" + pub44
+				+ "\"}");
+		akpKeySet(seeds, "ml-dsa-87-pub-under-ml-dsa-44", "{\"kty\":\"AKP\",\"alg\":\"ML-DSA-44\",\"pub\":\"" + pub87
+				+ "\"}");
+
+		// x5c (rule 13): the certificate's key must have exactly the parsed key's encoding.
+		akpKeySet(seeds, "x5c-not-a-certificate", "{\"kty\":\"AKP\"," + key44 + ",\"x5c\":[\"AAAA\"]}");
+		akpKeySet(seeds, "x5c-rsa-certificate", "{\"kty\":\"AKP\"," + key44 + ",\"x5c\":[\""
+				+ base64(fixtures.certificate("idp-signing-rsa-2048").getEncoded()) + "\"]}");
+		akpKeySet(seeds, "x5c-own-certificate", "{\"kty\":\"AKP\",\"kid\":\"ml-dsa-44\"," + key44 + ",\"x5c\":[\""
+				+ certificate44 + "\"]}");
+		akpKeySet(seeds, "x5c-certificate-of-another-ml-dsa-key", "{\"kty\":\"AKP\"," + key65 + ",\"x5c\":[\""
+				+ certificate44 + "\"]}");
+
+		// The degenerate-key rule's boundaries (rule 11's ML-DSA clause, applied by a later change): every coefficient
+		// at a distance of 0, 63 or 64 from 0, 512 or 1,023, and half the coefficients at 0 or at 512 against one fewer.
+		// The leading shapes are followed by trailing and spread ones, each for all three sets: the last half at 1,023,
+		// every second coefficient at 512, and half less one at 0 completed by the last coefficient, each against one
+		// fewer in band, so a count that skips the last coefficients or the last row disagrees with the oracle.
+		String[] names = {"ml-dsa-44", "ml-dsa-65", "ml-dsa-87"};
+		List<String> shapes = List.of("t1-all-zero", "t1-all-1023", "t1-every-coefficient-63", "t1-every-coefficient-64",
+				"t1-every-coefficient-960", "t1-every-coefficient-959", "t1-half-near-zero", "t1-one-short-of-half",
+				"t1-half-near-zero", "t1-one-short-of-half", "t1-half-near-zero", "t1-every-coefficient-512",
+				"t1-every-coefficient-449", "t1-every-coefficient-448", "t1-every-coefficient-575", "t1-every-coefficient-576",
+				"t1-half-at-512", "t1-half-at-512", "t1-one-short-of-half-at-512", "t1-one-short-of-half-at-512",
+				"t1-one-short-of-half-at-512", "t1-last-half-at-1023", "t1-last-half-at-1023", "t1-last-half-at-1023",
+				"t1-one-short-of-last-half-at-1023", "t1-one-short-of-last-half-at-1023",
+				"t1-one-short-of-last-half-at-1023", "t1-every-second-at-512", "t1-every-second-at-512",
+				"t1-every-second-at-512", "t1-one-short-of-every-second-at-512", "t1-one-short-of-every-second-at-512",
+				"t1-one-short-of-every-second-at-512", "t1-half-completed-by-the-last-coefficient",
+				"t1-half-completed-by-the-last-coefficient", "t1-half-completed-by-the-last-coefficient",
+				"t1-one-short-of-half-with-the-last-coefficient", "t1-one-short-of-half-with-the-last-coefficient",
+				"t1-one-short-of-half-with-the-last-coefficient");
+
+		for (int index = 0; index < shapes.size(); ++index) {
+			String name = names[index % names.length];
+			MlDsaParameterSet set = Fixtures.mlDsaSet(name);
+			akpKeySet(seeds, name + "-" + shapes.get(index), "{\"kty\":\"AKP\",\"kid\":\"" + shapes.get(index)
+					+ "\",\"alg\":\"" + set.getStandardName() + "\",\"pub\":\"" + base64Url(t1Key(fixtures, set,
+					shapes.get(index))) + "\"}");
+		}
+	}
+
+	private static void akpKeySet(@NonNull List<@NonNull Seed> seeds, @NonNull String name, @NonNull String @NonNull ... keys) {
+		seeds.add(Seed.exact(KEY_SET_SEEDS + "generated-akp-" + name + ".json", utf8(keySet(List.of(keys)))));
+	}
+
+	/**
+	 * The ML-DSA public-key target's inputs (a parameter-set selector octet, then a raw key or an encoding): for each
+	 * parameter set, its fixture key, keys at the degenerate-key rule's boundaries and lengths one octet off; then a
+	 * selector alone, a selector past 2, a key under another set's selector, and SubjectPublicKeyInfo encodings that are
+	 * exact, a missing or trailing octet, another set's object identifier, NULL parameters and one unused bit.
+	 */
+	private static void mlDsaPublicKeySeeds(@NonNull Fixtures fixtures, @NonNull List<@NonNull Seed> seeds) {
+		for (MlDsaParameterSet set : MlDsaParameterSet.values()) {
+			String name = set.getStandardName().toLowerCase(Locale.ROOT);
+			byte selector = (byte) set.ordinal();
+			byte[] raw = fixtures.mlDsaRawPublicKey(name);
+			publicKeySeed(seeds, name + "-valid", selector, raw);
+
+			for (String shape : List.of("t1-all-zero", "t1-all-1023", "t1-every-coefficient-63", "t1-every-coefficient-64",
+					"t1-every-coefficient-960", "t1-every-coefficient-959", "t1-half-near-zero", "t1-one-short-of-half",
+					"t1-every-coefficient-448", "t1-every-coefficient-449", "t1-every-coefficient-512",
+					"t1-every-coefficient-575", "t1-every-coefficient-576", "t1-half-at-512", "t1-one-short-of-half-at-512",
+					"t1-last-half-at-1023", "t1-one-short-of-last-half-at-1023", "t1-every-second-at-512",
+					"t1-one-short-of-every-second-at-512", "t1-half-completed-by-the-last-coefficient",
+					"t1-one-short-of-half-with-the-last-coefficient"))
+				publicKeySeed(seeds, name + "-" + shape, selector, t1Key(fixtures, set, shape));
+
+			publicKeySeed(seeds, name + "-one-octet-short", selector, Arrays.copyOf(raw, raw.length - 1));
+			publicKeySeed(seeds, name + "-one-octet-long", selector, Arrays.copyOf(raw, raw.length + 1));
+		}
+
+		byte[] raw44 = fixtures.mlDsaRawPublicKey("ml-dsa-44");
+		byte[] spki44 = MlDsaParameterSet.ML_DSA_44.encode(raw44);
+		byte[] spki65 = MlDsaParameterSet.ML_DSA_65.encode(fixtures.mlDsaRawPublicKey("ml-dsa-65"));
+		byte[] spki87 = MlDsaParameterSet.ML_DSA_87.encode(fixtures.mlDsaRawPublicKey("ml-dsa-87"));
+
+		if (!Arrays.equals(spki44, subjectPublicKeyInfo(17, new byte[0], 0, raw44)))
+			throw new IllegalStateException("The generator's DER differs from MlDsaParameterSet.encode");
+
+		publicKeySeed(seeds, "selector-only", (byte) 0, new byte[0]);
+		publicKeySeed(seeds, "selector-255-with-the-ml-dsa-44-key", (byte) 255, raw44);
+		publicKeySeed(seeds, "ml-dsa-44-key-under-the-ml-dsa-65-selector", (byte) 1, raw44);
+		publicKeySeed(seeds, "ml-dsa-44-spki", (byte) 0, spki44);
+		publicKeySeed(seeds, "ml-dsa-65-spki-missing-its-last-octet", (byte) 1, Arrays.copyOf(spki65, spki65.length - 1));
+		publicKeySeed(seeds, "ml-dsa-87-spki-with-a-trailing-octet", (byte) 2, Arrays.copyOf(spki87, spki87.length + 1));
+		publicKeySeed(seeds, "ml-dsa-44-spki-with-the-ml-dsa-65-arc", (byte) 0, subjectPublicKeyInfo(18, new byte[0], 0,
+				raw44));
+		publicKeySeed(seeds, "ml-dsa-44-spki-with-null-parameters", (byte) 0, subjectPublicKeyInfo(17,
+				new byte[]{0x05, 0x00}, 0, raw44));
+		publicKeySeed(seeds, "ml-dsa-44-spki-with-one-unused-bit", (byte) 0, subjectPublicKeyInfo(17, new byte[0], 1,
+				raw44));
+	}
+
+	private static void publicKeySeed(@NonNull List<@NonNull Seed> seeds, @NonNull String name, byte selector, byte @NonNull [] body) {
+		seeds.add(Seed.exact(ML_DSA_KEY_SEEDS + "generated-" + name + ".bin", concat(new byte[]{selector}, body)));
+	}
+
+	/**
+	 * A raw key with the fixture's seed {@code rho} and every packed {@code t1} coefficient as {@code shape} names:
+	 * all 0 or 1,023, all one value, or half of the coefficients (or one fewer) in the degenerate-key rule's band (0 to
+	 * 63, 449 to 575 and 960 to 1,023) and the rest 256, which lies outside it. The in-band coefficients are the first
+	 * half at 0 or 512, the last half at 1,023, every second one (the odd positions, the last coefficient among them)
+	 * at 512, or the first half less one at 0 together with the last coefficient. The one-fewer shapes of the last half
+	 * and of every second coefficient leave the last coefficient out of the band, so only a count that reaches the end
+	 * of {@code t1} tells them from the degenerate ones; the last-coefficient shape's one-fewer form keeps the last
+	 * coefficient and shortens the leading run instead.
+	 */
+	private static byte @NonNull [] t1Key(@NonNull Fixtures fixtures, @NonNull MlDsaParameterSet set, @NonNull String shape) {
+		int count = set.getRows() * 256;
+		int half = count / 2;
+		IntUnaryOperator coefficient = switch (shape) {
+			case "t1-all-zero" -> index -> 0;
+			case "t1-all-1023" -> index -> 1_023;
+			case "t1-every-coefficient-63" -> index -> 63;
+			case "t1-every-coefficient-64" -> index -> 64;
+			case "t1-every-coefficient-448" -> index -> 448;
+			case "t1-every-coefficient-449" -> index -> 449;
+			case "t1-every-coefficient-512" -> index -> 512;
+			case "t1-every-coefficient-575" -> index -> 575;
+			case "t1-every-coefficient-576" -> index -> 576;
+			case "t1-every-coefficient-960" -> index -> 960;
+			case "t1-every-coefficient-959" -> index -> 959;
+			case "t1-half-near-zero" -> index -> index < half ? 0 : 256;
+			case "t1-one-short-of-half" -> index -> index < half - 1 ? 0 : 256;
+			case "t1-half-at-512" -> index -> index < half ? 512 : 256;
+			case "t1-one-short-of-half-at-512" -> index -> index < half - 1 ? 512 : 256;
+			case "t1-last-half-at-1023" -> index -> index >= count - half ? 1_023 : 256;
+			case "t1-one-short-of-last-half-at-1023" -> index -> index >= count - half && index < count - 1 ? 1_023 : 256;
+			case "t1-every-second-at-512" -> index -> index % 2 == 1 ? 512 : 256;
+			case "t1-one-short-of-every-second-at-512" -> index -> index % 2 == 1 && index < count - 1 ? 512 : 256;
+			case "t1-half-completed-by-the-last-coefficient" -> index -> index < half - 1 || index == count - 1 ? 0 : 256;
+			case "t1-one-short-of-half-with-the-last-coefficient" -> index -> index < half - 2 || index == count - 1
+					? 0 : 256;
+			default -> throw new IllegalArgumentException("No t1 shape " + shape);
+		};
+		byte[] rho = Arrays.copyOf(fixtures.mlDsaRawPublicKey(set.getStandardName().toLowerCase(Locale.ROOT)), 32);
+		return concat(rho, packedT1(count, coefficient));
+	}
+
+	/**
+	 * {@code count} coefficients of 10 bits each, least significant bit first, as an ML-DSA public key packs {@code t1}.
+	 */
+	private static byte @NonNull [] packedT1(int count, @NonNull IntUnaryOperator coefficient) {
+		byte[] packed = new byte[count * 10 / 8];
+
+		for (int index = 0; index < count; ++index) {
+			int value = coefficient.applyAsInt(index);
+
+			for (int bit = 0; bit < 10; ++bit) {
+				if (((value >> bit) & 1) != 0) {
+					int position = index * 10 + bit;
+					packed[position / 8] |= (byte) (1 << (position % 8));
+				}
+			}
+		}
+
+		return packed;
+	}
+
+	/**
+	 * A SubjectPublicKeyInfo for the ML-DSA object identifier ending in {@code lastArc} (RFC 9881 section 4), with
+	 * {@code parameters} after it in the AlgorithmIdentifier and {@code unusedBits} in the BIT STRING.
+	 */
+	private static byte @NonNull [] subjectPublicKeyInfo(int lastArc, byte @NonNull [] parameters, int unusedBits, byte @NonNull [] raw) {
+		return derElement(0x30, concat(derElement(0x30, concat(objectIdentifier(2, 16, 840, 1, 101, 3, 4, 3, lastArc),
+				parameters)), derElement(0x03, concat(new byte[]{(byte) unusedBits}, raw))));
+	}
+
+	/**
+	 * A version 1 X.509 certificate for the ML-DSA fixture {@code name}, signed by its own key, with fixed names and
+	 * dates (RFC 5280 section 4.1; RFC 9881 section 2 for the signature algorithm, without parameters).
+	 */
+	private static byte @NonNull [] mlDsaCertificate(@NonNull Fixtures fixtures, @NonNull String name) throws GeneralSecurityException {
+		MlDsaParameterSet set = Fixtures.mlDsaSet(name);
+		byte[] algorithm = derElement(0x30, objectIdentifier(2, 16, 840, 1, 101, 3, 4, 3, 17 + set.ordinal()));
+		byte[] subject = derElement(0x30, derElement(0x31, derElement(0x30, concat(objectIdentifier(2, 5, 4, 3),
+				derElement(0x0C, utf8(name + " TEST ONLY"))))));
+		byte[] validity = derElement(0x30, concat(derElement(0x17, utf8("260101000000Z")),
+				derElement(0x17, utf8("360101000000Z"))));
+		byte[] tbs = derElement(0x30, concat(concat(concat(derElement(0x02, new byte[]{1}), algorithm),
+				concat(subject, validity)), concat(subject, fixtures.publicKey(name).getEncoded())));
+		return derElement(0x30, concat(concat(tbs, algorithm), derElement(0x03, concat(new byte[1],
+				fixtures.mlDsaSign(name, tbs)))));
+	}
+
+	private static byte @NonNull [] objectIdentifier(int @NonNull ... arcs) {
+		ByteArrayOutputStream content = new ByteArrayOutputStream();
+		content.write(arcs[0] * 40 + arcs[1]);
+
+		for (int index = 2; index < arcs.length; ++index) {
+			int groups = 1;
+
+			for (int rest = arcs[index] >>> 7; rest != 0; rest >>>= 7)
+				++groups;
+
+			for (int group = groups - 1; group >= 0; --group)
+				content.write(((arcs[index] >>> (7 * group)) & 0x7F) | (group == 0 ? 0 : 0x80));
+		}
+
+		return derElement(0x06, content.toByteArray());
+	}
+
+	/**
+	 * A DER element (X.690 section 8.1) with a definite length of up to two octets.
+	 */
+	private static byte @NonNull [] derElement(int tag, byte @NonNull [] content) {
+		ByteArrayOutputStream element = new ByteArrayOutputStream();
+		element.write(tag);
+
+		if (content.length < 0x80) {
+			element.write(content.length);
+		} else if (content.length < 0x100) {
+			element.write(0x81);
+			element.write(content.length);
+		} else if (content.length < 0x1_0000) {
+			element.write(0x82);
+			element.write(content.length >>> 8);
+			element.write(content.length & 0xFF);
+		} else {
+			throw new IllegalArgumentException("No generated DER element is this long");
+		}
+
+		element.writeBytes(content);
+		return element.toByteArray();
+	}
+
+	/**
+	 * {@code text} with its last character replaced by the next one in the alphabet, which sets a bit that a canonical
+	 * encoding leaves zero (a 1,312-octet key leaves four).
+	 */
+	private static @NonNull String withTrailingBits(@NonNull String text) {
+		String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+		int last = alphabet.indexOf(text.charAt(text.length() - 1));
+
+		if ((last & 0x0F) != 0)
+			throw new IllegalStateException("The last character already has trailing bits");
+
+		return text.substring(0, text.length() - 1) + alphabet.charAt(last + 1);
+	}
+
+	/**
+	 * {@code text} with its first {@code -} or {@code _} written as {@code +} or {@code /}, the standard alphabet's
+	 * characters for the same value.
+	 */
+	private static @NonNull String inStandardAlphabet(@NonNull String text) {
+		for (int index = 0; index < text.length(); ++index) {
+			char c = text.charAt(index);
+
+			if (c == '-' || c == '_')
+				return text.substring(0, index) + (c == '-' ? '+' : '/') + text.substring(index + 1);
+		}
+
+		throw new IllegalStateException("No URL-safe character to replace");
 	}
 
 	/**
@@ -801,6 +1209,8 @@ public final class FuzzSeedGenerator {
 			case "ES256" -> Signature.getInstance("SHA256withECDSAinP1363Format");
 			case "ES384" -> Signature.getInstance("SHA384withECDSAinP1363Format");
 			case "ES512" -> Signature.getInstance("SHA512withECDSAinP1363Format");
+			// Bouncy Castle's, so that every JDK verifies the generated ML-DSA keys' signatures.
+			case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" -> Signature.getInstance(algorithm, BOUNCY_CASTLE);
 			default -> Signature.getInstance("Ed25519");
 		};
 	}
@@ -820,7 +1230,11 @@ public final class FuzzSeedGenerator {
 	 * How a generated token's signature is damaged after signing.
 	 */
 	private enum Damage {
-		NONE, DER, R_ZERO, R_ORDER, HIGH_S, TRUNCATE, EXTEND, EMPTY, FLIP_BIT, PAYLOAD_CHANGED, PADDED
+		NONE, DER, R_ZERO, R_ORDER, HIGH_S, TRUNCATE, EXTEND, EMPTY, FLIP_BIT, PAYLOAD_CHANGED, PADDED,
+		/**
+		 * The last octet set to 255: an ML-DSA signature's last row hint count, then more than any parameter set allows.
+		 */
+		HINTS
 	}
 
 	/**
@@ -837,25 +1251,34 @@ public final class FuzzSeedGenerator {
 		}
 
 		private void one(@NonNull String name, @NonNull String header, @NonNull String claims, @NonNull String signer) throws GeneralSecurityException {
-			add(name, header, claims, signer, Damage.NONE, false);
+			add(name, header, claims, signer, Damage.NONE, false, -1);
 		}
 
 		private void one(@NonNull String name, @NonNull String header, @NonNull String claims, @NonNull String signer, @NonNull Damage damage)
 				throws GeneralSecurityException {
-			add(name, header, claims, signer, damage, false);
+			add(name, header, claims, signer, damage, false, -1);
 		}
 
 		private void both(@NonNull String name, @NonNull String header, @NonNull String claims, @NonNull String signer) throws GeneralSecurityException {
-			add(name, header, claims, signer, Damage.NONE, true);
+			add(name, header, claims, signer, Damage.NONE, true, -1);
 		}
 
 		private void both(@NonNull String name, @NonNull String header, @NonNull String claims, @NonNull String signer, @NonNull Damage damage)
 				throws GeneralSecurityException {
-			add(name, header, claims, signer, damage, true);
+			add(name, header, claims, signer, damage, true, -1);
 		}
 
-		private void add(@NonNull String name, @NonNull String header, @NonNull String claims, @NonNull String signer, @NonNull Damage damage, boolean compactToo)
+		/**
+		 * Like {@link #both(String, String, String, String)}, with the signature cut or zero-extended to {@code length}
+		 * octets.
+		 */
+		private void resized(@NonNull String name, @NonNull String header, @NonNull String claims, @NonNull String signer, int length)
 				throws GeneralSecurityException {
+			add(name, header, claims, signer, Damage.NONE, true, length);
+		}
+
+		private void add(@NonNull String name, @NonNull String header, @NonNull String claims, @NonNull String signer, @NonNull Damage damage, boolean compactToo,
+										 int length) throws GeneralSecurityException {
 			String algorithm = header.substring(8, header.indexOf('"', 8));
 			String headerSegment = base64Url(utf8(header));
 			String payloadSegment = base64Url(utf8(claims));
@@ -880,10 +1303,14 @@ public final class FuzzSeedGenerator {
 				case EMPTY -> signature = new byte[0];
 				case FLIP_BIT -> signature[signature.length / 2] ^= 0x01;
 				case PAYLOAD_CHANGED -> payloadSegment = base64Url(utf8(claims.replace("fuzz-subject", "fuzz-attacker")));
+				case HINTS -> signature[signature.length - 1] = (byte) 0xFF;
 				default -> {
 					// Signed as is.
 				}
 			}
+
+			if (length >= 0)
+				signature = Arrays.copyOf(signature, length);
 
 			signatureSegment = base64Url(signature) + (damage == Damage.PADDED ? "=" : "");
 			byte[] token = utf8(headerSegment + "." + payloadSegment + "." + signatureSegment);
@@ -905,6 +1332,10 @@ public final class FuzzSeedGenerator {
 
 		private byte @NonNull [] sign(@NonNull String algorithm, @NonNull String signer, @NonNull String signingInput) throws GeneralSecurityException {
 			byte[] input = signingInput.getBytes(StandardCharsets.US_ASCII);
+
+			// An ML-DSA key signs whatever the header's alg says, a lower-case or composite name included.
+			if (this.fixtures.isMlDsa(signer))
+				return this.fixtures.mlDsaSign(signer, input);
 
 			if (algorithm.equals("HS256")) {
 				// CVE-2015-9235: a MAC keyed with the RSA public key's DER encoding.
@@ -951,7 +1382,7 @@ public final class FuzzSeedGenerator {
 	}
 
 	/**
-	 * The TEST ONLY fixture keys and certificates, by name.
+	 * The TEST ONLY fixture keys and certificates, by name, and the ML-DSA keys derived here.
 	 */
 	@Immutable
 	private static final class Fixtures {
@@ -959,11 +1390,19 @@ public final class FuzzSeedGenerator {
 				"idp-signing-ec-p256", "idp-signing-ec-p384", "idp-signing-ec-p521", "negative-attacker-rsa-2048",
 				"negative-rsa-1024", "negative-unconfigured-ec-p256", "sp-signing-rsa-2048", "sp-encryption-rsa-2048");
 
+		/**
+		 * The ML-DSA keys: one per parameter set for {@link JwtValidatorFuzzSupport#KEY_SLOTS}, and an untrusted
+		 * ML-DSA-44 key. Each is Bouncy Castle's key for the 32-octet seed SHA-256({@code "Revetsec fuzz TEST ONLY "}
+		 * and the name).
+		 */
+		private static final List<String> ML_DSA = List.of("ml-dsa-44", "ml-dsa-65", "ml-dsa-87", "negative-ml-dsa-44");
+
 		private final Map<String, PrivateKey> privateKeys = new LinkedHashMap<>();
 		private final Map<String, PublicKey> publicKeys = new LinkedHashMap<>();
 		private final Map<String, X509Certificate> certificates = new LinkedHashMap<>();
+		private final Map<String, MLDSAPrivateKeyParameters> mlDsaKeys = new LinkedHashMap<>();
 
-		private Fixtures(@NonNull Path core) throws IOException, PemException {
+		private Fixtures(@NonNull Path core) throws IOException, PemException, GeneralSecurityException {
 			Path keys = core.resolve("src/test/resources/fixtures/keys");
 
 			for (String name : WITH_CERTIFICATES) {
@@ -976,6 +1415,75 @@ public final class FuzzSeedGenerator {
 			Path pem = core.resolve("src/test/resources/fixtures/pem");
 			this.privateKeys.put("ed25519", Pem.parsePrivateKey(Files.readString(pem.resolve("ed25519-key.pem"))));
 			this.publicKeys.put("ed25519", Pem.parsePublicKey(Files.readString(pem.resolve("ed25519-public.pem"))));
+
+			for (String name : ML_DSA) {
+				MlDsaParameterSet set = mlDsaSet(name);
+				MLDSAPrivateKeyParameters key = new MLDSAPrivateKeyParameters(mlDsaParameters(set),
+						MessageDigest.getInstance("SHA-256").digest(utf8("Revetsec fuzz TEST ONLY " + name)));
+				byte[] encoded = set.encode(key.getPublicKeyParameters().getEncoded());
+				PublicKey publicKey = KeyFactory.getInstance(set.getStandardName(), BOUNCY_CASTLE)
+						.generatePublic(new X509EncodedKeySpec(encoded));
+
+				if (!Arrays.equals(encoded, publicKey.getEncoded()))
+					throw new IllegalStateException("Bouncy Castle re-encodes the ML-DSA key " + name);
+
+				this.mlDsaKeys.put(name, key);
+				this.publicKeys.put(name, publicKey);
+			}
+		}
+
+		private boolean isMlDsa(@NonNull String name) {
+			return this.mlDsaKeys.containsKey(name);
+		}
+
+		/**
+		 * The raw public key of the ML-DSA fixture {@code name}: its seed {@code rho} and packed {@code t1}.
+		 */
+		private byte @NonNull [] mlDsaRawPublicKey(@NonNull String name) {
+			return require(this.mlDsaKeys, name).getPublicKeyParameters().getEncoded();
+		}
+
+		/**
+		 * The deterministic pure ML-DSA signature, with an empty context, of {@code message} under the ML-DSA fixture
+		 * {@code name}, checked with Bouncy Castle's JCA verifier before it is returned.
+		 */
+		private byte @NonNull [] mlDsaSign(@NonNull String name, byte @NonNull [] message) throws GeneralSecurityException {
+			MLDSASigner signer = new MLDSASigner();
+			// No SecureRandom: the deterministic variant, so that the same key and message give the same signature.
+			signer.init(true, require(this.mlDsaKeys, name));
+			signer.update(message, 0, message.length);
+			byte[] signature;
+
+			try {
+				signature = signer.generateSignature();
+			} catch (CryptoException e) {
+				throw new SignatureException("Bouncy Castle could not sign with " + name, e);
+			}
+
+			Signature verifier = engine(mlDsaSet(name).getStandardName());
+			verifier.initVerify(publicKey(name));
+			verifier.update(message);
+
+			if (!verifier.verify(signature))
+				throw new IllegalStateException("A generated ML-DSA signature does not verify");
+
+			return signature;
+		}
+
+		private static @NonNull MlDsaParameterSet mlDsaSet(@NonNull String name) {
+			for (MlDsaParameterSet set : MlDsaParameterSet.values())
+				if (name.endsWith(set.getStandardName().substring("ML-DSA".length()).toLowerCase(Locale.ROOT)))
+					return set;
+
+			throw new IllegalArgumentException("No ML-DSA fixture named " + name);
+		}
+
+		private static @NonNull MLDSAParameters mlDsaParameters(@NonNull MlDsaParameterSet set) {
+			return switch (set) {
+				case ML_DSA_44 -> MLDSAParameters.ml_dsa_44;
+				case ML_DSA_65 -> MLDSAParameters.ml_dsa_65;
+				case ML_DSA_87 -> MLDSAParameters.ml_dsa_87;
+			};
 		}
 
 		private @NonNull PrivateKey privateKey(@NonNull String name) {

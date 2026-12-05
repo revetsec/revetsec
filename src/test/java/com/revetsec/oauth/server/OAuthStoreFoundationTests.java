@@ -18,10 +18,14 @@ package com.revetsec.oauth.server;
 
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
+import com.revetsec.StoreAdmission;
+import com.revetsec.StoreTemporalCondition;
 import com.revetsec.internal.crypto.SealedStateAccess;
 import com.revetsec.internal.crypto.SealedStateType;
 import com.revetsec.internal.crypto.UnsealException;
+import com.revetsec.internal.issuer.IssuerStoreTransactionAccess;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.DynamicTest;
@@ -282,6 +286,31 @@ class OAuthStoreFoundationTests {
   rejected(()->codec.open(OAuthStoreEntry.fromStoredForm(key,VERSION,NOW.plusSeconds(60),tooBig),clock(NOW)));
   String shorter="revetsec:as:1:"+NONCE+"XCODE:"+NONCE;
   rejected(()->OAuthStoreKey.fromStoredForm(shorter));
+ }
+ @Test void transactionBridgeRejectsForeignAndDuplicateInstallationsWithoutChangingItsOperations() {
+  IssuerStoreTransactionAccess.Operations installed=IssuerStoreTransactionAccess.get();
+  assertThrows(IllegalArgumentException.class,()->IssuerStoreTransactionAccess.install(new ForeignOperations()));
+  assertThrows(IllegalStateException.class,()->IssuerStoreTransactionAccess.install(installed));
+  assertSame(installed,IssuerStoreTransactionAccess.get());
+  assertEquals(OAuthStoreTransaction.class,installed.getClass().getNestHost());
+ }
+
+ private static final class ForeignOperations implements IssuerStoreTransactionAccess.Operations {
+  @Override public OAuthStoreTransaction.@NonNull Condition condition(@NonNull OAuthStoreKey key,@Nullable String version) {
+   throw new UnsupportedOperationException("Foreign operations must never be installed");
+  }
+  @Override public OAuthStoreTransaction.@NonNull Mutation put(@NonNull OAuthStoreEntry entry) {
+   throw new UnsupportedOperationException("Foreign operations must never be installed");
+  }
+  @Override public OAuthStoreTransaction.@NonNull Mutation remove(@NonNull OAuthStoreKey key) {
+   throw new UnsupportedOperationException("Foreign operations must never be installed");
+  }
+  @Override public @NonNull OAuthStoreTransaction transaction(OAuthStoreTransaction.@NonNull Purpose purpose,
+    @NonNull StoreAdmission admission,@Nullable StoreTemporalCondition time,
+    @NonNull List<OAuthStoreTransaction.@NonNull Condition> conditions,
+    @NonNull List<OAuthStoreTransaction.@NonNull Mutation> mutations) {
+   throw new UnsupportedOperationException("Foreign operations must never be installed");
+  }
  }
 
 }

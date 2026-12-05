@@ -127,7 +127,7 @@ final class EntraKeySetTests {
 		Assertions.assertTrue(resource("SOURCE.txt").contains("read-only GET"));
 	}
 
-	// M2-11: all five captured key sets load with zero skipped keys (so rule 12's x5c check passes on every key), and
+	// M2-11: all five captured key sets load with zero skipped keys (so rule 13's x5c check passes on every key), and
 	// every key is an RSA-2048 signing key with e = 65537, a kid and no alg, with the issuer members of the table.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> everyCapturedKeySetLoadsWithNoKeySkipped() {

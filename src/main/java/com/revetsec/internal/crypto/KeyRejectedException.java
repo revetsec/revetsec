@@ -25,7 +25,7 @@ import static java.util.Objects.requireNonNull;
 
 /**
  * A checked refusal of public key material or an HMAC secret by the key policy of {@link RsaPublicKeys},
- * {@link EcPublicKeys}, {@link Ed25519PublicKeys} or {@link Hmac}.
+ * {@link EcPublicKeys}, {@link Ed25519PublicKeys}, {@link MlDsaPublicKeys} or {@link Hmac}.
  * <p>
  * The protocol packages translate the {@link Kind} into their own terms: a JSON Web Key is skipped with a reason, and
  * a configured key fails configuration. The message is the fixed sentence of its kind. The exception has no cause,
@@ -72,14 +72,19 @@ public final class KeyRejectedException extends Exception {
 		 */
 		NOT_ON_CURVE("The EC point is not on the curve."),
 		/**
-		 * The key is structurally valid but known to be weak: an RSA modulus with the ROCA fingerprint, or an Ed25519
-		 * point of small order.
+		 * The key is structurally valid but known to be weak: an RSA modulus with the ROCA fingerprint, an Ed25519
+		 * point of small order, or an ML-DSA public key in which at least half of the packed {@code t1} coefficients
+		 * lie within 63 of 0, 512 or 1,023 ({@link MlDsaPublicKeys#requireNotDegenerate}).
 		 */
 		WEAK("The key is weak."),
 		/**
 		 * An HMAC secret is shorter than the output of its hash function.
 		 */
-		SECRET_TOO_SHORT("The HMAC secret is shorter than the hash output.");
+		SECRET_TOO_SHORT("The HMAC secret is shorter than the hash output."),
+		/**
+		 * The Java runtime cannot decode the key with its algorithm, or decodes it to another encoding.
+		 */
+		UNAVAILABLE("The key's algorithm is unavailable.");
 
 		@NonNull
 		private final String message;

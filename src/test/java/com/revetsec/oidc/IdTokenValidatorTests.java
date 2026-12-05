@@ -28,6 +28,7 @@ import com.revetsec.jose.JoseException;
 import com.revetsec.jose.JwsAlgorithm;
 import com.revetsec.jose.StaticJwksSource;
 import com.revetsec.jose.RemoteJwksSource;
+import com.revetsec.testing.MlDsaRuntime;
 import com.revetsec.testing.TestClock;
 import com.revetsec.testing.TestHttpsServer;
 import com.revetsec.testing.TestTls;
@@ -40,6 +41,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.TestReporter;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -87,14 +89,26 @@ final class IdTokenValidatorTests {
 				"Qcb0Orv1zh30vL1MPRsbm-diHiMwcLyZvn1arpZv-Jxf_11jnpEX3Tgfvk"));
 	}
 
+	// Each algorithm's at_hash and c_hash are the left half of its digest: SHA-2 for the classical algorithms, and for
+	// ML-DSA the left 256 bits of SHAKE256 with a 512-bit output. A runtime without that digest throws instead.
 	@TestFactory
-	@NonNull Stream<@NonNull DynamicTest> hashesUseHalfOfTheIndependentDigestForEverySupportedAlgorithm() {
+	@NonNull Stream<@NonNull DynamicTest> hashesUseHalfOfTheIndependentDigestForEverySupportedAlgorithm(
+			@NonNull TestReporter reporter) {
+		MlDsaRuntime.publish(reporter);
+		boolean shake256Provided = MlDsaRuntime.providesShake256();
 		return Arrays.stream(JwsAlgorithm.values()).map(algorithm -> DynamicTest.dynamicTest(algorithm.name(), () -> {
 			String digestName = switch (algorithm) {
 				case RS256, PS256, ES256, HS256 -> "SHA-256";
 				case RS384, PS384, ES384, HS384 -> "SHA-384";
+				case ML_DSA_44, ML_DSA_65, ML_DSA_87 -> "SHAKE256-512";
 				default -> "SHA-512";
 			};
+			if (digestName.startsWith("SHAKE") && !shake256Provided) {
+				Assertions.assertEquals("The required ID token hash is unavailable.", Assertions.assertThrows(
+						IllegalStateException.class, () -> IdTokenHash.hash(algorithm, ACCESS)).getMessage());
+				return;
+			}
+
 			byte[] digest = MessageDigest.getInstance(digestName).digest(ACCESS.getBytes(StandardCharsets.US_ASCII));
 			String expected = Base64.getUrlEncoder().withoutPadding().encodeToString(
 					Arrays.copyOfRange(digest, 0, digest.length / 2));

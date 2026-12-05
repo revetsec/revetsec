@@ -117,6 +117,11 @@ final class OidcPendingCodecTests {
 		assertFalse(refreshed.toString().contains("sentinel")); assertTrue(refreshed.idTokenPresent());
 		assertEquals("sentinel-access", refreshed.releaseTokens().getAccessToken().getValue());
 		assertThrows(IllegalStateException.class, refreshed::releaseTokens);
+		// A provider's authorization error keeps its application data but never prints it.
+		OidcTransactionAccess.AuthorizationError denied = new OidcTransactionAccess.AuthorizationError(
+				OAuthEndpointError.ACCESS_DENIED, Map.of("app", "sentinel-data"));
+		assertEquals("AuthorizationError{data=<redacted>}", denied.toString());
+		assertEquals(Map.of("app", "sentinel-data"), denied.applicationData());
 		com.revetsec.internal.jose.JwtValidationAccess.Operations jwt = com.revetsec.internal.jose.JwtValidationAccess.get();
 		assertThrows(IllegalStateException.class, () -> com.revetsec.internal.jose.JwtValidationAccess.set(jwt));
 		assertThrows(IllegalArgumentException.class, () -> com.revetsec.internal.jose.JwtValidationAccess.set(new com.revetsec.internal.jose.JwtValidationAccess.Operations() {
@@ -128,6 +133,7 @@ final class OidcPendingCodecTests {
 			@Override public com.revetsec.jose.@NonNull Jwt validateMicrosoftEntra(com.revetsec.jose.@NonNull JwtValidator v, @NonNull String c, java.util.function.@NonNull LongSupplier d) { throw new AssertionError(); }
 			@Override public com.revetsec.jose.@NonNull Jwt validateMicrosoftEntraUserInfo(com.revetsec.jose.@NonNull JwtValidator v, @NonNull String c, @NonNull String i, java.util.function.@NonNull LongSupplier d) { throw new AssertionError(); }
 			@Override public void warmUp(com.revetsec.jose.@NonNull RemoteJwksSource source, java.util.function.@NonNull LongSupplier d) { throw new AssertionError(); }
+			@Override public com.revetsec.jose.@NonNull JwtValidator buildWithoutRuntimeProbe(com.revetsec.jose.JwtValidator.@NonNull Builder b) { throw new AssertionError(); }
 		}));
 	}
 	private static @NonNull OidcClient oidcClient() {

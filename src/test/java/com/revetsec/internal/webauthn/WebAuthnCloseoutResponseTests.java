@@ -70,7 +70,7 @@ final class WebAuthnCloseoutResponseTests {
         byte[] auth=registrationData(CREDENTIAL_ID);
         String valid=registrationJson(CREDENTIAL_ID,auth,attestation(auth));
         assertArrayEquals(CREDENTIAL_ID, decoder().parseRegistration(json(valid), CHALLENGE).credentialId());
-        for (String algorithm : java.util.List.of("true", "0", "-257", "1.5", "2147483648"))
+        for (String algorithm : java.util.List.of("true", "0", "-257", "1.5", "2147483648", "-48", "-49", "-50"))
             rejectRegistration(valid.replace("\"publicKeyAlgorithm\":-7", "\"publicKeyAlgorithm\":"+algorithm));
         for (String transports : java.util.List.of("true", "[true]", "[\""+"x".repeat(65)+"\"]",
                 "["+String.join(",",java.util.Collections.nCopies(17,"\"usb\""))+"]"))

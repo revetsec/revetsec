@@ -116,6 +116,13 @@ public final class JwtValidatorFuzzSupport {
 	 * {@code kid} {@code shared-kid}: the P-521 key with {@code ES512} and without {@code alg}, which make an
 	 * {@code ES512} token naming it ambiguous, and an RSA key with {@code RS384}, which alone fits an {@code RS384} token
 	 * naming it.
+	 * <p>
+	 * The last three slots are ML-DSA keys ({@code kty} {@code AKP}, RFC 9964), one per parameter set, each with the
+	 * {@code alg} that {@code AKP} requires. Their fixtures are not files: {@code ml-dsa-44}, {@code ml-dsa-65} and
+	 * {@code ml-dsa-87} name keys that Bouncy Castle derives from fixed seeds ({@code FuzzSeedGenerator} and
+	 * {@code JwtValidatorFuzzTests} each derive their own). On a Java runtime without ML-DSA the parser skips them as
+	 * {@code UNAVAILABLE_ALGORITHM}, so the other 21 keys are the usable ones; they come last so that a slot's index,
+	 * which the signing target's control octets name, is the same as before they were added.
 	 */
 	public static final List<KeySlot> KEY_SLOTS = List.of(
 			new KeySlot("rsa-2048-rs256", "idp-signing-rsa-2048", "RS256", null, "sig", null, false),
@@ -139,7 +146,20 @@ public final class JwtValidatorFuzzSupport {
 			new KeySlot("ed25519-ed25519", "ed25519", "Ed25519", null, null, null, false),
 			new KeySlot("shared-kid", "idp-signing-ec-p521", "ES512", null, null, null, false),
 			new KeySlot("shared-kid", "idp-signing-ec-p521", null, null, null, null, false),
-			new KeySlot("shared-kid", "idp-signing-rsa-2048", "RS384", null, null, null, false));
+			new KeySlot("shared-kid", "idp-signing-rsa-2048", "RS384", null, null, null, false),
+			new KeySlot("ml-dsa-44", "ml-dsa-44", "ML-DSA-44", null, "sig", null, false),
+			new KeySlot("ml-dsa-65", "ml-dsa-65", "ML-DSA-65", null, null, List.of("verify"), false),
+			new KeySlot("ml-dsa-87", "ml-dsa-87", "ML-DSA-87", null, null, null, false));
+
+	/**
+	 * The number of ML-DSA slots at the end of {@link #KEY_SLOTS}.
+	 */
+	public static final int ML_DSA_SLOTS = 3;
+
+	/**
+	 * The length of the DER prefix that every ML-DSA SubjectPublicKeyInfo puts before its raw key (RFC 9881 section 4).
+	 */
+	private static final int ML_DSA_PREFIX_LENGTH = 22;
 
 	/**
 	 * The resource, in this package, that holds the fixture key set ({@code JwtValidatorFuzzTests.FIXTURE_KEY_SET}).
@@ -162,7 +182,9 @@ public final class JwtValidatorFuzzSupport {
 	/**
 	 * Writes a JWK Set of {@code slots} over the given keys, members in a fixed order: {@code kty}, {@code kid},
 	 * {@code use}, {@code key_ops}, {@code alg}, {@code issuer}, the key's members (RFC 7518 section 6, RFC 8037
-	 * section 2), then {@code x5c} for a slot that has a certificate.
+	 * section 2, RFC 9964 section 3), then {@code x5c} for a slot that has a certificate. An ML-DSA key is one whose
+	 * algorithm name starts with {@code ML-DSA}; its {@code pub} is its SubjectPublicKeyInfo without the 22-octet
+	 * prefix.
 	 *
 	 * @param slots        the slots
 	 * @param keys         each fixture name's public key
@@ -176,8 +198,9 @@ public final class JwtValidatorFuzzSupport {
 		for (KeySlot slot : slots) {
 			Map<String, JsonValue> members = new LinkedHashMap<>();
 			PublicKey key = keys.apply(slot.fixture);
+			boolean mlDsa = key.getAlgorithm().startsWith("ML-DSA");
 			members.put("kty", JsonString.fromValue(key instanceof RSAPublicKey ? "RSA" : key instanceof ECPublicKey ? "EC"
-					: "OKP"));
+					: mlDsa ? "AKP" : "OKP"));
 			if (slot.keyId != null)
 				members.put("kid", JsonString.fromValue(slot.keyId));
 
@@ -196,6 +219,10 @@ public final class JwtValidatorFuzzSupport {
 			if (key instanceof RSAPublicKey rsa) {
 				members.put("n", JsonString.fromValue(encodeBase64Url(unsigned(rsa.getModulus()))));
 				members.put("e", JsonString.fromValue(encodeBase64Url(unsigned(rsa.getPublicExponent()))));
+			} else if (mlDsa) {
+				byte[] encoded = key.getEncoded();
+				members.put("pub", JsonString.fromValue(encodeBase64Url(Arrays.copyOfRange(encoded, ML_DSA_PREFIX_LENGTH,
+						encoded.length))));
 			} else if (key instanceof ECPublicKey ec) {
 				int length = (((ECFieldFp) ec.getParams().getCurve().getField()).getP().bitLength() + 7) / 8;
 				members.put("crv", JsonString.fromValue(length == 32 ? "P-256" : length == 48 ? "P-384" : "P-521"));
@@ -292,8 +319,9 @@ public final class JwtValidatorFuzzSupport {
 		}
 
 		/**
-		 * The fixture the slot holds: a file stem under {@code src/test/resources/fixtures/keys/}, or {@code ed25519}
-		 * for {@code src/test/resources/fixtures/pem/ed25519-*.pem}.
+		 * The fixture the slot holds: a file stem under {@code src/test/resources/fixtures/keys/}, {@code ed25519} for
+		 * {@code src/test/resources/fixtures/pem/ed25519-*.pem}, or {@code ml-dsa-44}, {@code ml-dsa-65} or
+		 * {@code ml-dsa-87} for a key derived from a fixed seed.
 		 *
 		 * @return the fixture name
 		 */

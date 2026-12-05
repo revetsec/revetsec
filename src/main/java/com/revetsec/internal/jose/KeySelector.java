@@ -31,14 +31,16 @@ import static java.util.Objects.requireNonNull;
  * <strong>Candidates</strong> are the keys that fit the token's algorithm:
  * <ul>
  *   <li>the key type and curve fit: an RSA key for {@code RS*} and {@code PS*}; an EC key on the algorithm's curve for
- *   {@code ES*}; an Ed25519 key for {@code Ed25519} and {@code EdDSA}. No key from a key set fits {@code HS*};</li>
+ *   {@code ES*}; an Ed25519 key for {@code Ed25519} and {@code EdDSA}; an {@code AKP} key for {@code ML-DSA-*}. No
+ *   key from a key set fits {@code HS*};</li>
  *   <li>a key with {@code alg} verifies only that algorithm, except that {@code EdDSA} and {@code Ed25519} verify each
  *   other on an Ed25519 key, where both name EdDSA with the Ed25519 parameter set (RFC 9864 sections 2.2 and 5, read
  *   2026-09-28; the RFC defines no alias itself, and deprecates {@code EdDSA}). The allowlist never applies that
  *   alias;</li>
  *   <li>an RSA key without {@code alg} fits only when the effective algorithm set holds exactly one RSA algorithm
  *   (RFC 8725 section 3.1, read 2026-09-28: one algorithm per key; G8-2). EC and Ed25519 keys have one algorithm by
- *   their curve.</li>
+ *   their curve. An {@code AKP} key always has {@code alg} ({@link VerificationKey}), so it verifies only the ML-DSA
+ *   parameter set that its {@code alg} names.</li>
  * </ul>
  * <strong>With a {@code kid}</strong>, the keys with exactly that {@code kid} are examined: none gives
  * {@link KeySelection.Kind#UNKNOWN}; some, but no candidate among them, gives

@@ -106,6 +106,11 @@ final class JwtValidatorBuilderTests {
 		}
 		Assertions.assertThrows(IllegalArgumentException.class, () -> JwtFixtures.validator(source)
 				.allowedAlgorithms(EnumSet.allOf(JwsAlgorithm.class)).build());
+		// The HMAC refusal precedes the runtime's ML-DSA check, so it wins on every runtime, one without ML-DSA included.
+		for (JwsAlgorithm mlDsa : List.of(JwsAlgorithm.ML_DSA_44, JwsAlgorithm.ML_DSA_65, JwsAlgorithm.ML_DSA_87))
+			Assertions.assertEquals("A JwtValidator verifies only with public keys, so it cannot allow HS256.",
+					Assertions.assertThrows(IllegalArgumentException.class, () -> JwtFixtures.validator(source)
+							.allowedAlgorithms(EnumSet.of(mlDsa, JwsAlgorithm.HS256)).build()).getMessage());
 
 		// The default is {RS256}: an ES256 token signed by the right key is not allowed, an RS256 one is.
 		JwtValidator validator = JwtFixtures.validator(JwtFixtures.source(JwtFixtures.jwk(Fixture.IDP_SIGNING_RSA_2048)

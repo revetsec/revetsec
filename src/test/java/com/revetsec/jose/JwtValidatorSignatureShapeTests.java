@@ -21,6 +21,7 @@ import org.jspecify.annotations.NonNull;
 import com.revetsec.internal.crypto.VerifyResult;
 import com.revetsec.internal.encoding.Base64Url;
 import com.revetsec.internal.jose.JwsVerifier;
+import com.revetsec.testing.MlDsaRuntime;
 import com.revetsec.testing.TestJwk.Fixture;
 import com.revetsec.testing.TestJws;
 import com.revetsec.testing.TestJws.Algorithm;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.TestReporter;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -37,6 +39,7 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static java.util.Objects.requireNonNull;
@@ -146,6 +149,53 @@ final class JwtValidatorSignatureShapeTests {
 			Assertions.assertEquals(VerifyResult.WRONG_LENGTH, JwsVerifier.findShapeFailure(jwsAlgorithm(algorithm),
 					new byte[length]).orElseThrow());
 		})));
+	}
+
+	// RFC 9964 section 5 and INV-J5: an ML-DSA signature must be exactly its parameter set's length, 2,420, 3,309 or
+	// 4,627 octets. Every other length, another parameter set's included, is SIGNATURE_MALFORMED before the remote key
+	// source is asked for anything, with WRONG_LENGTH; the exact length reaches key selection, which fetches the key
+	// set once and finds no key. A runtime without ML-DSA refuses to build the validator instead, also without a fetch.
+	@TestFactory
+	@NonNull Stream<@NonNull DynamicTest> mlDsaSignaturesNeedTheirParameterSetsLength(@NonNull TestReporter reporter) {
+		boolean provided = MlDsaRuntime.publish(reporter);
+		Map<JwsAlgorithm, Integer> lengths = Collections.unmodifiableMap(new EnumMap<>(Map.of(JwsAlgorithm.ML_DSA_44,
+				2_420, JwsAlgorithm.ML_DSA_65, 3_309, JwsAlgorithm.ML_DSA_87, 4_627)));
+
+		return lengths.entrySet().stream().map(entry -> DynamicTest.dynamicTest(entry.getKey().getWireValue(), () -> {
+			JwsAlgorithm algorithm = entry.getKey();
+			int length = entry.getValue();
+			JwksCacheTests.MemoryHttpClient client = JwksCacheTests.MemoryHttpClient.answering(
+					JwksCacheTests.Answer.fromJwks("max-age=60", "a"));
+			JwtValidator.Builder builder = JwtFixtures.validator(JwksCacheTests.source(client, JwtFixtures.clock())
+					.build()).allowedAlgorithms(Set.of(algorithm));
+
+			if (!provided) {
+				Assertions.assertEquals("The Java runtime does not provide " + algorithm.getWireValue() + ".",
+						Assertions.assertThrows(IllegalStateException.class, builder::build).getMessage());
+				Assertions.assertEquals(0, client.getSendCount());
+				return;
+			}
+
+			JwtValidator validator = builder.build();
+			TestJws.Builder token = TestJws.builder().alg(algorithm.getWireValue()).kid("unknown-kid")
+					.payload(JwtFixtures.claims().toJson());
+			List<Integer> malformed = new ArrayList<>(List.of(0, 1, 64, 256, 2_048, length - 1, length + 1));
+			for (int other : lengths.values())
+				if (other != length)
+					malformed.add(other);
+
+			for (int octets : malformed) {
+				JwtFixtures.assertRejected(JoseException.Reason.SIGNATURE_MALFORMED, validator, token.withSignature(
+						new byte[octets]));
+				Assertions.assertEquals(VerifyResult.WRONG_LENGTH, JwsVerifier.findShapeFailure(algorithm,
+						new byte[octets]).orElseThrow());
+			}
+			Assertions.assertEquals(0, client.getSendCount(), "no malformed signature fetches the key set");
+
+			JwtFixtures.assertRejected(JoseException.Reason.UNKNOWN_KEY, validator, token.withSignature(
+					new byte[length]));
+			Assertions.assertEquals(1, client.getSendCount());
+		}));
 	}
 
 	// Step 7: within the bound, an RSA signature must be exactly as long as the key's modulus: 256 octets for a 3,072-bit

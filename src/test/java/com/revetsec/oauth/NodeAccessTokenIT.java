@@ -125,8 +125,8 @@ final class NodeAccessTokenIT {
 		OAuthTokenRequestResult.Rejected failure = assertInstanceOf(OAuthTokenRequestResult.Rejected.class, oauth
 				.requestClientCredentialsResult(TokenRequestOptions.builder().resources(java.util.List.of(URI.create("https://other.example.test/mcp")))
 						.scopes(Set.of("read")).build()));
-		// The result remains fixed and redacted; the observer confirms the actual provider's RFC 8707 code.
-		assertEquals(OAuthEndpointError.UNRECOGNIZED, failure.getError());
+		// The result names the provider's RFC 8707 error without its description; the observer confirms the actual code.
+		assertEquals(OAuthEndpointError.INVALID_TARGET, failure.getError());
 		assertEquals(java.util.Optional.of("invalid_target"), requireNonNull(endpointFailure.get()).getErrorCode());
 	}
 

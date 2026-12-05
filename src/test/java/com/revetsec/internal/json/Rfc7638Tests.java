@@ -18,6 +18,7 @@ package com.revetsec.internal.json;
 
 import org.jspecify.annotations.NonNull;
 
+import com.revetsec.internal.jose.RfcMlDsaExamples;
 import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
@@ -30,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
+import java.util.List;
 import java.util.stream.Stream;
 
 import static com.revetsec.internal.json.JsonFailures.SENTINEL;
@@ -99,6 +101,47 @@ final class Rfc7638Tests {
 		Assertions.assertEquals("{\"k\":\"GawgguFyGrWKav7AX4VKUg\",\"kty\":\"oct\"}", new String(oct,
 				StandardCharsets.UTF_8));
 		Assertions.assertEquals("k1JnWRfC-5zzmL72vXIuBgTLfVROXBakS4OmGcrMCoc", thumbprint(oct));
+	}
+
+	// RFC 9964 section 6: an AKP key's required members are alg, kty and pub, in that order, so its kid, use, crv and
+	// priv members change nothing, and each RFC 9964 Appendix A.1 example key ID is the SHA-256 thumbprint of its key.
+	// Without alg or pub no thumbprint is defined, and either one as a number is the wrong type.
+	@Test
+	void akpThumbprintsCoverAlgKtyAndPubInOrder() throws Exception {
+		List<@NonNull String @NonNull []> examples = List.of(
+				new String[]{"ML-DSA-44", RfcMlDsaExamples.ML_DSA_44_PUBLIC_KEY, RfcMlDsaExamples.ML_DSA_44_KEY_ID},
+				new String[]{"ML-DSA-65", RfcMlDsaExamples.ML_DSA_65_PUBLIC_KEY, RfcMlDsaExamples.ML_DSA_65_KEY_ID},
+				new String[]{"ML-DSA-87", RfcMlDsaExamples.ML_DSA_87_PUBLIC_KEY, RfcMlDsaExamples.ML_DSA_87_KEY_ID});
+
+		for (String[] example : examples) {
+			JsonObject jwk = JsonObject.builder()
+					.put("pub", example[1])
+					.put("kid", "other")
+					.put("priv", SENTINEL)
+					.put("use", "sig")
+					.put("crv", "Ed25519")
+					.put("kty", "AKP")
+					.put("alg", example[0])
+					.build();
+			byte[] canonical = Rfc7638.canonicalJwk(jwk);
+
+			Assertions.assertEquals("{\"alg\":\"" + example[0] + "\",\"kty\":\"AKP\",\"pub\":\"" + example[1] + "\"}",
+					new String(canonical, StandardCharsets.UTF_8));
+			Assertions.assertEquals(example[2], thumbprint(canonical));
+			Assertions.assertArrayEquals(canonical, Rfc7638.canonicalJwk(JsonObject.builder().put("kty", "AKP")
+					.put("alg", example[0]).put("pub", example[1]).build()));
+		}
+
+		assertFieldRejected(JsonFieldException.Kind.MISSING, () -> Rfc7638.canonicalJwk(JsonObject.builder()
+				.put("kty", "AKP").put("pub", SENTINEL).build()));
+		assertFieldRejected(JsonFieldException.Kind.MISSING, () -> Rfc7638.canonicalJwk(JsonObject.builder()
+				.put("kty", "AKP").put("alg", "ML-DSA-44").put("priv", SENTINEL).build()));
+		assertFieldRejected(JsonFieldException.Kind.WRONG_TYPE, () -> Rfc7638.canonicalJwk(JsonObject.builder()
+				.put("kty", "AKP").put("alg", 44L).put("pub", SENTINEL).build()));
+		assertFieldRejected(JsonFieldException.Kind.WRONG_TYPE, () -> Rfc7638.canonicalJwk(JsonObject.builder()
+				.put("kty", "AKP").put("alg", "ML-DSA-44").put("pub", 1L).build()));
+		assertFieldRejected(JsonFieldException.Kind.UNSUPPORTED, () -> Rfc7638.canonicalJwk(JsonObject.builder()
+				.put("kty", "akp").put("alg", "ML-DSA-44").put("pub", SENTINEL).build()));
 	}
 
 	// RFC 7638 section 3.2: only the required members count, so member order and extra members (private ones

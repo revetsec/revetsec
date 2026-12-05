@@ -156,6 +156,22 @@ final class SamlIdentityProviderRolloverTests {
         assertSame(old, manager.getCurrent().orElseThrow());
     }
 
+    @Test void constructionRejectsUnusableIdentifiersAndNonPositiveAcquisitionAges() {
+        Duration hour = Duration.ofHours(1);
+        // Each identifier is nonempty, well-formed text of at most 256 or 2048 UTF-16 units; the age must be positive.
+        for (String connection : List.of("", "c".repeat(257), "lone\uD800surrogate"))
+            assertThrows(IllegalArgumentException.class,
+                    () -> SamlIdentityProviderRollover.fromConnection(connection, ENTITY, hour, PARSE_CLOCK));
+        for (String entity : List.of("", "e".repeat(2_049), "lone\uDC00surrogate"))
+            assertThrows(IllegalArgumentException.class,
+                    () -> SamlIdentityProviderRollover.fromConnection("fixture", entity, hour, PARSE_CLOCK));
+        for (Duration age : List.of(Duration.ZERO, Duration.ofNanos(-1)))
+            assertThrows(IllegalArgumentException.class,
+                    () -> SamlIdentityProviderRollover.fromConnection("fixture", ENTITY, age, PARSE_CLOCK));
+        var widest = SamlIdentityProviderRollover.fromConnection("c".repeat(256), "e".repeat(2_048), Duration.ofNanos(1), PARSE_CLOCK);
+        assertTrue(widest.getCurrent().isEmpty());
+    }
+
     @Test void concurrentRefreshesKeepTheLatestApprovedMetadata() throws Exception {
         var manager = manager(PARSE_CLOCK);
         var earlier = descriptor(RSA, null);

@@ -646,6 +646,174 @@
       "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
     },
     {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-046.bin",
+      "sha256": "146bc6323d5414537affb1290db59609c16acab94e7d09c3bd36a773c2e12ebf",
+      "controls": [
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-047.bin",
+      "sha256": "65f3a0e837304e90085f00a74e8dc8c5e36c03fc753f3d96efbef789fe2f0834",
+      "controls": [
+        3,
+        1,
+        1,
+        1,
+        7,
+        0,
+        0
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-048.bin",
+      "sha256": "5b7f68978181d16d0b9247eb1075db49f468146666aa041c03c0ccef8d1a5917",
+      "controls": [
+        3,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-049.bin",
+      "sha256": "762a25527468a2e0adfef63fc940180f7d9b5cde391f833c565c11a7ccabba3e",
+      "controls": [
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-050.bin",
+      "sha256": "5aeb86de70b0064ebbf77be361a12159d7e229e2afc504ae106d1ee3636c9777",
+      "controls": [
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-051.bin",
+      "sha256": "a0c019efc264f360c6b9890ebb49989e6d668ecf3152251ae2ded1006a8a9685",
+      "controls": [
+        4,
+        1,
+        1,
+        1,
+        7,
+        0,
+        0
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-052.bin",
+      "sha256": "926fc7aa20b4853bf14fe1be0163344b938539023e40ae80cd54651c81100326",
+      "controls": [
+        4,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-053.bin",
+      "sha256": "434fa2c8096e9e94919854256970c95e46d9078f006beec21654c102e644b786",
+      "controls": [
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-054.bin",
+      "sha256": "fc1c4703d93da4c1951b27498b798a9fd30d6acd4ad6abf61e1f61945e6a0358",
+      "controls": [
+        5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-055.bin",
+      "sha256": "99e60c9f1e3c88195628e6a800d84d37b8a4b5928bb95adeb0e704fb36a16eba",
+      "controls": [
+        5,
+        1,
+        1,
+        1,
+        7,
+        0,
+        0
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-056.bin",
+      "sha256": "750fe28f2b8ffd6b01f204decc423f7ec54b820bb02c27c95c5e548be552d835",
+      "controls": [
+        5,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
+      "path": "fuzz/src/test/resources/com/revetsec/jose/JwsSignerFuzzTestsInputs/signingMatchesIndependentGrammarAndSignature/model-057.bin",
+      "sha256": "14e0d907afc7e20d261847aacd8aa15cba78a69c7eed3c59b0b51c8b84074892",
+      "controls": [
+        5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "target": "jose.JwsSignerFuzzTests#signingMatchesIndependentGrammarAndSignature"
+    },
+    {
       "path": "fuzz/src/test/resources/com/revetsec/oauth/ClientAssertionFuzzTestsInputs/assertionMatchesEndpointClockBudgetAndSnapshot/model-000.bin",
       "sha256": "2cdcfa728d885a68114c04666372317c1d8fcfcf30c9c01458ca73e0b7555394",
       "controls": [

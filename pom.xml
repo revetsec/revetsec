@@ -179,6 +179,18 @@
 		<revetsec.coverage.m6.issuer.policy.branch>0.807586</revetsec.coverage.m6.issuer.policy.branch>
 		<revetsec.coverage.m6.issuer.validation.instruction>0.975215</revetsec.coverage.m6.issuer.validation.instruction>
 		<revetsec.coverage.m6.issuer.validation.branch>0.972424</revetsec.coverage.m6.issuer.validation.branch>
+		<!-- 1.1.0 ML-DSA class floors (design §5.8), measured on Corretto 17, 21 and 27, 2026-12-04.
+		     Each minimum is the lowest instruction/branch ratio over the three lanes, rounded downward
+		     to six decimal places. JcaDecoder and JcaLookup have no branches, so only an instruction
+		     floor applies. Existing bundle/package floors remain. -->
+		<revetsec.coverage.pq.parameter.set.instruction>1.000000</revetsec.coverage.pq.parameter.set.instruction>
+		<revetsec.coverage.pq.parameter.set.branch>1.000000</revetsec.coverage.pq.parameter.set.branch>
+		<revetsec.coverage.pq.public.keys.instruction>1.000000</revetsec.coverage.pq.public.keys.instruction>
+		<revetsec.coverage.pq.public.keys.branch>1.000000</revetsec.coverage.pq.public.keys.branch>
+		<revetsec.coverage.pq.public.keys.decoder.instruction>1.000000</revetsec.coverage.pq.public.keys.decoder.instruction>
+		<revetsec.coverage.pq.availability.instruction>1.000000</revetsec.coverage.pq.availability.instruction>
+		<revetsec.coverage.pq.availability.branch>1.000000</revetsec.coverage.pq.availability.branch>
+		<revetsec.coverage.pq.availability.lookup.instruction>1.000000</revetsec.coverage.pq.availability.lookup.instruction>
 		<!-- AS1-A1 package/configuration floors measured on the passing 2026-10-04 JDK17 suite.
 		     Fresh JDK17/21/27 matrix measurements must meet them; inherited floors remain unchanged. -->
 		<revetsec.coverage.oauth.server.instruction>0.970000</revetsec.coverage.oauth.server.instruction>
@@ -521,7 +533,8 @@
 			<version>${junit.jupiter.version}</version>
 			<scope>test</scope>
 		</dependency>
-		<!-- Independent Argon2id differential oracle; never enters the published artifact. -->
+		<!-- Independent Argon2id differential oracle and second ML-DSA implementation (keys, deterministic signatures and
+		     a JCA provider for runtimes without ML-DSA); never enters the published artifact. -->
 		<dependency>
 			<groupId>org.bouncycastle</groupId>
 			<artifactId>bcprov-jdk18on</artifactId>
@@ -985,6 +998,44 @@
 											<value>COVEREDRATIO</value>
 											<minimum>${revetsec.coverage.m6.signer.branch}</minimum>
 										</limit>
+									</limits>
+								</rule>
+								<rule>
+									<element>CLASS</element>
+									<includes><include>com?revetsec?internal?crypto?MlDsaParameterSet</include></includes>
+									<limits>
+										<limit><counter>INSTRUCTION</counter><value>COVEREDRATIO</value><minimum>${revetsec.coverage.pq.parameter.set.instruction}</minimum></limit>
+										<limit><counter>BRANCH</counter><value>COVEREDRATIO</value><minimum>${revetsec.coverage.pq.parameter.set.branch}</minimum></limit>
+									</limits>
+								</rule>
+								<rule>
+									<element>CLASS</element>
+									<includes><include>com?revetsec?internal?crypto?MlDsaPublicKeys</include></includes>
+									<limits>
+										<limit><counter>INSTRUCTION</counter><value>COVEREDRATIO</value><minimum>${revetsec.coverage.pq.public.keys.instruction}</minimum></limit>
+										<limit><counter>BRANCH</counter><value>COVEREDRATIO</value><minimum>${revetsec.coverage.pq.public.keys.branch}</minimum></limit>
+									</limits>
+								</rule>
+								<rule>
+									<element>CLASS</element>
+									<includes><include>com?revetsec?internal?crypto?MlDsaPublicKeys?JcaDecoder</include></includes>
+									<limits>
+										<limit><counter>INSTRUCTION</counter><value>COVEREDRATIO</value><minimum>${revetsec.coverage.pq.public.keys.decoder.instruction}</minimum></limit>
+									</limits>
+								</rule>
+								<rule>
+									<element>CLASS</element>
+									<includes><include>com?revetsec?internal?jose?AlgorithmAvailability</include></includes>
+									<limits>
+										<limit><counter>INSTRUCTION</counter><value>COVEREDRATIO</value><minimum>${revetsec.coverage.pq.availability.instruction}</minimum></limit>
+										<limit><counter>BRANCH</counter><value>COVEREDRATIO</value><minimum>${revetsec.coverage.pq.availability.branch}</minimum></limit>
+									</limits>
+								</rule>
+								<rule>
+									<element>CLASS</element>
+									<includes><include>com?revetsec?internal?jose?AlgorithmAvailability?JcaLookup</include></includes>
+									<limits>
+										<limit><counter>INSTRUCTION</counter><value>COVEREDRATIO</value><minimum>${revetsec.coverage.pq.availability.lookup.instruction}</minimum></limit>
 									</limits>
 								</rule>
 								<rule>
@@ -1603,6 +1654,8 @@
 								<param>com.revetsec.internal.crypto.EcPublicKeys*</param>
 								<param>com.revetsec.internal.crypto.RsaPublicKeys*</param>
 								<param>com.revetsec.internal.crypto.Ed25519PublicKeys*</param>
+								<param>com.revetsec.internal.crypto.MlDsaParameterSet</param>
+								<param>com.revetsec.internal.crypto.MlDsaPublicKeys*</param>
 								<param>com.revetsec.internal.crypto.SignatureVerifier*</param>
 								<param>com.revetsec.internal.crypto.VerifyResult*</param>
 								<param>com.revetsec.internal.crypto.KeyRejectedException*</param>

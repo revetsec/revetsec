@@ -325,6 +325,9 @@ final class OidcAuthenticationFlowTests {
 			AuthorizationRedirect redirect = client.beginAuthentication(OidcAuthenticationOptions.builder().scopes(Set.of()).requiredAcrValues(Set.of()).maxAge(Duration.ZERO).maxAge(null).prompt("login").prompt(null).build());
 			QueryParameters query = QueryParameters.parse(redirect.getAuthorizationUri().getRawQuery()); assertEquals(List.of("openid"), query.getValues("scope"));
 			assertTrue(query.getValues("max_age").isEmpty()); assertTrue(query.getValues("acr_values").isEmpty()); assertTrue(query.getValues("prompt").isEmpty());
+			// None is valid alone, and is sent unchanged; with any other value it is rejected above.
+			AuthorizationRedirect silent = client.beginAuthentication(OidcAuthenticationOptions.builder().prompt("none").build());
+			assertEquals(List.of("none"), QueryParameters.parse(silent.getAuthorizationUri().getRawQuery()).getValues("prompt"));
 			assertEquals(0, server.getRequests().size());
 		}
 	}

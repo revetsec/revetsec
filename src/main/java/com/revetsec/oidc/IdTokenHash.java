@@ -17,6 +17,7 @@
 package com.revetsec.oidc;
 
 import org.jspecify.annotations.NonNull;
+import com.revetsec.internal.jose.AlgorithmAvailability;
 import com.revetsec.jose.JwsAlgorithm;
 
 import javax.annotation.concurrent.ThreadSafe;
@@ -27,7 +28,8 @@ import java.util.Arrays;
 import java.util.Base64;
 
 /**
- * Core sections 3.1.3.6 and 3.3.2.11: the left half of the algorithm's hash of an ASCII credential.
+ * Core sections 3.1.3.6 and 3.3.2.11: the left half of the algorithm's hash of an ASCII credential; for ML-DSA, the
+ * left 32 bytes of a 64-byte SHAKE256 output (OpenID Connect Token Hash Algorithm Implementer's Guide).
  */
 @ThreadSafe
 final class IdTokenHash {
@@ -43,6 +45,7 @@ final class IdTokenHash {
 			case RS256, PS256, ES256, HS256 -> "SHA-256";
 			case RS384, PS384, ES384, HS384 -> "SHA-384";
 			case RS512, PS512, ES512, HS512, EDDSA, ED25519 -> "SHA-512";
+			case ML_DSA_44, ML_DSA_65, ML_DSA_87 -> AlgorithmAvailability.ML_DSA_ID_TOKEN_HASH;
 		};
 		byte[] input = credential.getBytes(StandardCharsets.US_ASCII);
 		byte[] digest = null;

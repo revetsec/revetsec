@@ -67,7 +67,8 @@ import java.util.regex.Pattern;
  * <p>
  * Each check runs under several header policies: the validator's defaults ({@code RS256}, {@code JWT}, 64 KiB), one
  * that allows every algorithm (the internal HMAC engine's view), four media types, requires {@code typ} and caps
- * tokens at 512 characters, and one that allows no {@code typ} at all.
+ * tokens at 512 characters, one that allows no {@code typ} at all, and one that allows only the three ML-DSA
+ * algorithms at 64 KiB, since no ML-DSA signature fits in 512 characters.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
@@ -78,7 +79,8 @@ public class CompactJwsFuzzTests {
 	private static final int MAXIMUM_KEY_ID_LENGTH = 256;
 
 	/**
-	 * RFC 7518 section 3.1, RFC 8037 section 3.1 and RFC 9864: every {@code alg} Revetsec knows, spelled exactly.
+	 * RFC 7518 section 3.1, RFC 8037 section 3.1, RFC 9864 and RFC 9964 section 5: every {@code alg} Revetsec knows,
+	 * spelled exactly.
 	 */
 	private static final Map<String, JwsAlgorithm> WIRE_VALUES = Map.ofEntries(Map.entry("RS256", JwsAlgorithm.RS256),
 			Map.entry("RS384", JwsAlgorithm.RS384), Map.entry("RS512", JwsAlgorithm.RS512),
@@ -87,7 +89,8 @@ public class CompactJwsFuzzTests {
 			Map.entry("ES384", JwsAlgorithm.ES384), Map.entry("ES512", JwsAlgorithm.ES512),
 			Map.entry("Ed25519", JwsAlgorithm.ED25519), Map.entry("EdDSA", JwsAlgorithm.EDDSA),
 			Map.entry("HS256", JwsAlgorithm.HS256), Map.entry("HS384", JwsAlgorithm.HS384),
-			Map.entry("HS512", JwsAlgorithm.HS512));
+			Map.entry("HS512", JwsAlgorithm.HS512), Map.entry("ML-DSA-44", JwsAlgorithm.ML_DSA_44),
+			Map.entry("ML-DSA-65", JwsAlgorithm.ML_DSA_65), Map.entry("ML-DSA-87", JwsAlgorithm.ML_DSA_87));
 
 	private static final Map<JwsAlgorithm, BigInteger> CURVE_ORDERS = Map.of(JwsAlgorithm.ES256, order("secp256r1"),
 			JwsAlgorithm.ES384, order("secp384r1"), JwsAlgorithm.ES512, order("secp521r1"));
@@ -100,7 +103,10 @@ public class CompactJwsFuzzTests {
 			new PolicyCase(512, EnumSet.allOf(JwsAlgorithm.class), Set.of("JWT", "at+jwt", "application/secevent+jwt",
 					"DPoP+JWT"), true),
 			new PolicyCase(Limits.COMPACT_JWT_SIZE.getDefaultIntValue(), EnumSet.of(JwsAlgorithm.ES256, JwsAlgorithm.ES384,
-					JwsAlgorithm.ES512, JwsAlgorithm.ED25519, JwsAlgorithm.EDDSA, JwsAlgorithm.PS256), Set.of(), false));
+					JwsAlgorithm.ES512, JwsAlgorithm.ED25519, JwsAlgorithm.EDDSA, JwsAlgorithm.PS256), Set.of(), false),
+			// No ML-DSA token fits in 512 characters, so only this policy lets one reach the signature shape (step 5).
+			new PolicyCase(Limits.COMPACT_JWT_SIZE.getDefaultIntValue(), EnumSet.of(JwsAlgorithm.ML_DSA_44,
+					JwsAlgorithm.ML_DSA_65, JwsAlgorithm.ML_DSA_87), Set.of("JWT"), false));
 
 	/**
 	 * {@link CompactJwsParser#parse} splits exactly what RFC 7515 section 7.1 allows and fails with the reason of the
@@ -282,7 +288,8 @@ public class CompactJwsFuzzTests {
 	/**
 	 * Step 5: what a signature's shape decides without a key. RSA signatures are as long as a 2,048- to 16,384-bit
 	 * modulus (256 to 2,048 octets); ECDSA's are twice the coordinate length with {@code r} and {@code s} in
-	 * {@code [1, n - 1]}; Ed25519's are 64 octets; an HMAC tag is the hash length.
+	 * {@code [1, n - 1]}; Ed25519's are 64 octets; ML-DSA's are 2,420, 3,309 or 4,627 octets, the parameter set's
+	 * length (RFC 9964 section 5); an HMAC tag is the hash length.
 	 */
 	private static boolean hasKeyFreeShape(@NonNull JwsAlgorithm algorithm, byte @NonNull [] signature) {
 		return switch (algorithm) {
@@ -294,6 +301,9 @@ public class CompactJwsFuzzTests {
 			case HS256 -> signature.length == 32;
 			case HS384 -> signature.length == 48;
 			case HS512 -> signature.length == 64;
+			case ML_DSA_44 -> signature.length == 2_420;
+			case ML_DSA_65 -> signature.length == 3_309;
+			case ML_DSA_87 -> signature.length == 4_627;
 		};
 	}
 

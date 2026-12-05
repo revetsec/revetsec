@@ -119,7 +119,9 @@ public interface JoseObserver {
 
 	/**
 	 * Called for each key a fetched key set holds but Revetsec does not use, on every fetch. Some identity providers
-	 * publish an encryption key beside their signing keys, so this hook can fire on every fetch in normal operation.
+	 * publish an encryption key beside their signing keys, so this hook can fire on every fetch in normal operation. A
+	 * Java runtime without ML-DSA also skips every published ML-DSA key ({@link JwkSkipReason#UNAVAILABLE_ALGORITHM})
+	 * on every fetch.
 	 *
 	 * @param jwksUri  the key set's URI, cut to its scheme, host, port and path
 	 * @param keyIndex the key's zero-based position in the set's {@code keys} array

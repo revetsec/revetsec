@@ -92,6 +92,8 @@ public abstract class DiscoveryCacheCancellationChecks {
                 timed.join();
                 assertEquals(OAuthException.Reason.NETWORK_FAILURE, timed.failure().getReason());
                 cancelled.start();
+                // Interrupt only once the caller waits for admission, so the wait itself observes the interrupt.
+                awaitAdmissionWait(cancelled);
                 cancelled.worker.interrupt();
                 cancelled.join();
                 assertEquals(OAuthException.Reason.INTERRUPTED, cancelled.failure().getReason());
@@ -132,6 +134,35 @@ public abstract class DiscoveryCacheCancellationChecks {
             assertEquals(1, server.getHitCount(metadataPath()));
         }
     }
+
+    @Test protected void expiryDuringTheAdmissionClockReadCannotConsumeAttempts() throws Exception {
+        try (TestHttpsServer server = TestHttpsServer.start()) {
+            scriptSuccess(server);
+            AtomicReference<@Nullable Deadline> outlasted = new AtomicReference<>();
+            Clock clock = new Clock() {
+                @Override public @NonNull ZoneId getZone() { return ZoneOffset.UTC; }
+                @Override public @NonNull Clock withZone(@NonNull ZoneId zone) { return this; }
+                @Override public @NonNull Instant instant() {
+                    // The first read after a deadline is set returns only once that deadline has passed.
+                    Deadline deadline = outlasted.getAndSet(null);
+                    while (deadline != null && deadline.remainingNanos() >= 0)
+                        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+                    return NOW;
+                }
+            };
+            Cache cache = create(server, clock);
+            Deadline brief = Deadline.fromNow(Duration.ofMillis(50));
+            outlasted.set(brief);
+            assertEquals(OAuthException.Reason.NETWORK_FAILURE,
+                    assertThrows(OAuthException.class, () -> cache.get(brief)).getReason());
+            assertNull(outlasted.get());
+            assertFalse(Thread.currentThread().isInterrupted());
+            assertEquals(0, server.getRequests().size());
+            assertNotNull(assertDoesNotThrow(() -> cache.get(deadline())));
+            assertEquals(1, server.getHitCount(metadataPath()));
+        }
+    }
+
     @Test protected void preExpiredCallersCannotConsumeAttemptsOrInstallBackoff() throws Exception {
         try (TestHttpsServer server = TestHttpsServer.start()) {
             scriptSuccess(server);
@@ -289,6 +320,17 @@ public abstract class DiscoveryCacheCancellationChecks {
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
         }
         fail("The follower must join the existing discovery flight");
+    }
+    private static void awaitAdmissionWait(@NonNull Capture caller) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (caller.worker.isAlive() && System.nanoTime() < end) {
+            if (caller.worker.getState() == Thread.State.TIMED_WAITING)
+                for (StackTraceElement frame : caller.worker.getStackTrace())
+                    if (frame.getClassName().equals("com.revetsec.internal.oauth.DiscoveryAdmission")
+                            && frame.getMethodName().equals("acquire")) return;
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        fail("The caller must wait for discovery admission");
     }
     private static final class Capture {
         private final @NonNull AtomicReference<@Nullable Object> result = new AtomicReference<>();

@@ -55,7 +55,8 @@ final class KeyRejectedExceptionTests {
 	@Test
 	void theKindsAndResultsAreThePlansConstants() {
 		Assertions.assertEquals(List.of("MALFORMED", "RSA_KEY_SIZE", "RSA_EXPONENT", "NOT_ON_CURVE", "WEAK",
-				"SECRET_TOO_SHORT"), Stream.of(KeyRejectedException.Kind.values()).map(Enum::name).toList());
+				"SECRET_TOO_SHORT", "UNAVAILABLE"), Stream.of(KeyRejectedException.Kind.values()).map(Enum::name).toList());
+		Assertions.assertEquals("The key's algorithm is unavailable.", KeyRejectedException.Kind.UNAVAILABLE.getMessage());
 		Assertions.assertEquals(List.of("VALID", "WRONG_LENGTH", "OUT_OF_RANGE", "MISMATCH", "PROVIDER_FAILURE"),
 				Stream.of(VerifyResult.values()).map(Enum::name).toList());
 		Assertions.assertEquals(KeyRejectedException.Kind.values().length, Stream.of(KeyRejectedException.Kind.values())

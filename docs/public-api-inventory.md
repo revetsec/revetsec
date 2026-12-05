@@ -1,6 +1,6 @@
 # Current public type inventory
 
-The **1.1.0 development source** adds typed browser login starts, back-channel logout outcomes, OAuth device authorization, verified OIDC device authentication and SAML metadata rollover to the 1.0.0 public compatibility baseline. See the [compatibility policy](../COMPATIBILITY.md) for what is API and how changes are treated.
+The **1.1.0 development source** adds typed browser login starts, back-channel logout outcomes, OAuth device authorization, verified OIDC device authentication and SAML metadata rollover to the 1.0.0 public compatibility baseline. Its ML-DSA support adds members to existing types and no type. See the [compatibility policy](../COMPATIBILITY.md) for what is API and how changes are treated.
 
 ## Counting rules
 
@@ -13,7 +13,7 @@ For 1.0.0, the attributed source inventory and accessible declarations compiled 
 
 `BrowserBinding` and `OperationBinding` are final immutable role carriers. High-level OAuth, OIDC, SAML, issuer, TOTP/recovery and WebAuthn methods accept or return the appropriate carrier instead of a raw `String`; there are no high-level raw-`String` overloads. Low-level pending-store SPIs intentionally keep opaque `String` fields as their backend compatibility boundary. The carriers provide fresh canonical 43-character generation, explicit trusted-persistence restoration, explicit secret serialization and fixed redacted diagnostics. They type correlation values; they are not identity, permission, freshness or one-use proof.
 
-`BrowserRequestOriginPolicy`, its builder and the closed `BrowserRequestOriginResult` hierarchy are seven declarations in total. WebAuthn metadata accessors are methods on existing proof types and add no type.
+`BrowserRequestOriginPolicy`, its builder and the closed `BrowserRequestOriginResult` hierarchy are seven declarations in total. WebAuthn metadata accessors are methods on existing proof types and add no type. The ML-DSA constants, `JwkSkipReason.UNAVAILABLE_ALGORITHM` and `JwsSigner.fromMlDsaKeyPair` are member-only additions and add no type.
 
 `ConfigurationDiagnostic` is an immutable enum reported by construction-only inspection methods on the `TotpAuthenticator`, `WebAuthnRelyingParty` and `OAuthAuthorizationServer` builders. Its fixed codes contain no supplied values and do not establish runtime readiness or any deployment property.
 

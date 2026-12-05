@@ -19,6 +19,7 @@ package com.revetsec.jose;
 import org.jspecify.annotations.NonNull;
 
 import com.revetsec.internal.Limits;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
 import com.revetsec.internal.encoding.Base64Url;
 import com.revetsec.internal.json.JsonCodec;
 import com.revetsec.internal.json.JsonLimits;
@@ -28,6 +29,8 @@ import com.revetsec.internal.jose.VerificationKey;
 import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonValue;
+import com.revetsec.testing.MlDsaRuntime;
+import com.revetsec.testing.MlDsaTestKeys;
 import com.revetsec.testing.RawTlsServer;
 import com.revetsec.testing.RecordingObserver;
 import com.revetsec.testing.TestClock;
@@ -37,6 +40,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.TestReporter;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -53,6 +58,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -80,9 +86,10 @@ import static java.util.Objects.requireNonNull;
  * another issuer; relabelled to the other RSA padding, an RSA token no longer fits its key. The key sets also answer
  * what real producers publish: both providers encode every RSA modulus and exponent minimally and every EC coordinate
  * at its fixed length, so M2-7 skips none of their RSA, EC or Ed25519 keys; Keycloak's default key set carries an
- * RSA-OAEP encryption key and node-oidc-provider's may carry an ML-DSA-44 signing key, and both are skipped with their
- * reason; and both put {@code alg} on every RSA key, so their keys stay usable when several RSA algorithms are allowed
- * (G8-2), unlike Microsoft Entra ID's.
+ * RSA-OAEP encryption key, which is skipped with its reason; node-oidc-provider's algorithms key set carries an
+ * ML-DSA-44 signing key ({@code kty} {@code AKP}, RFC 9964), which is usable where the Java runtime provides ML-DSA-44
+ * and is otherwise skipped as {@link JwkSkipReason#UNAVAILABLE_ALGORITHM}; and both put {@code alg} on every RSA key,
+ * so their keys stay usable when several RSA algorithms are allowed (G8-2), unlike Microsoft Entra ID's.
  * <p>
  * The captures sit beside {@code SOURCE.txt}, which records how and when they were taken, and {@code MANIFEST.sha256}.
  * The keys that signed them were generated inside the containers and destroyed with them.
@@ -105,6 +112,14 @@ final class CapturedProviderKeySetTests {
 	private static final String TEST_CLIENT = "revetsec-test-client";
 	private static final String TEST_USER = "test-user";
 	private static final String ML_DSA_TOKEN = "algorithms-ml-dsa-44-id-token.jwt";
+	private static final String ML_DSA_KEY_ID = "ml-dsa-44-d3e39af20f80";
+	private static final String ML_DSA_THUMBPRINT = "oSkkAiHjTYY4LaAxfMWmXxXUN-jI3GAK3XEo67GKh6c";
+
+	/**
+	 * Whether this Java runtime's own providers offer ML-DSA, which decides whether node-oidc-provider's ML-DSA-44 key
+	 * is usable and its token verifiable here.
+	 */
+	private static final boolean ML_DSA_PROVIDED = MlDsaRuntime.providesAll();
 
 	/**
 	 * The only names a capture may have: a scenario's discovery document and key set, and its ID and access tokens.
@@ -128,8 +143,9 @@ final class CapturedProviderKeySetTests {
 			"nonce");
 
 	/**
-	 * Each captured key set: its usable keys in document order (key type, modulus bits or curve, and {@code alg}), its
-	 * skipped keys, and how many of its elements carry an {@code x5c} chain.
+	 * Each captured key set: its usable keys in document order (key type, modulus bits, curve or ML-DSA parameter set,
+	 * and {@code alg}), its skipped keys, and how many of its elements carry an {@code x5c} chain. Node-oidc-provider's
+	 * ML-DSA-44 key is usable or skipped as the runtime decides.
 	 */
 	private static final List<KeySetCase> KEY_SETS = List.of(
 			new KeySetCase(KEYCLOAK, "default-jwks.json", List.of("RSA 2048 RS256"),
@@ -141,8 +157,8 @@ final class CapturedProviderKeySetTests {
 					0),
 			new KeySetCase(NODE_OIDC_PROVIDER, "algorithms-jwks.json", List.of("RSA 2048 RS256", "RSA 3072 RS384",
 					"RSA 4096 RS512", "RSA 2048 PS256", "RSA 3072 PS384", "RSA 4096 PS512", "EC P-256 ES256", "EC P-384 ES384",
-					"EC P-521 ES512", "OKP Ed25519 (no alg)"),
-					List.of(new ParsedJwks.Skip(10, JwkSkipReason.UNSUPPORTED_KEY_TYPE)), 0));
+					"EC P-521 ES512", "OKP Ed25519 (no alg)", "AKP ML-DSA-44 ML-DSA-44").subList(0, ML_DSA_PROVIDED ? 11 : 10),
+					ML_DSA_PROVIDED ? List.of() : List.of(new ParsedJwks.Skip(10, JwkSkipReason.UNAVAILABLE_ALGORITHM)), 0));
 
 	/**
 	 * Each captured discovery document: its {@code issuer}, its {@code jwks_uri} and the ID token signing algorithms it
@@ -160,7 +176,8 @@ final class CapturedProviderKeySetTests {
 					"ES384", "ES512", "Ed25519", "EdDSA", "ML-DSA-44")));
 
 	/**
-	 * Every captured token Revetsec can verify. The ML-DSA-44 token is not among them.
+	 * Every captured token Revetsec can verify on this runtime. The ML-DSA-44 token is among them only where the runtime
+	 * provides ML-DSA-44.
 	 */
 	private static final List<TokenCase> TOKENS = tokens();
 
@@ -235,8 +252,9 @@ final class CapturedProviderKeySetTests {
 	// M2-7 and plan open question 11, read from the raw JSON, independently of the parser: no published key carries a
 	// private member; every RSA modulus and exponent is a minimal Base64urlUInt (no leading zero octet, RFC 7518
 	// section 6.3.1) with e = 65537; every EC coordinate has its curve's full length (RFC 7518 section 6.2.1.2); every
-	// Ed25519 x is 32 octets (RFC 8037 section 2). Keycloak also sends an x5c chain with each RSA key; none of its
-	// signing keys was skipped, so check 12 found each chain's first certificate to hold the same key.
+	// Ed25519 x is 32 octets (RFC 8037 section 2); the one AKP key has alg ML-DSA-44, no crv and a pub of exactly
+	// 1,312 octets (RFC 9964 section 3). Keycloak also sends an x5c chain with each RSA key; none of its signing keys
+	// was skipped, so check 13 found each chain's first certificate to hold the same key.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> publishedKeysUseMinimalOrFixedLengthEncodingsAndNoPrivateMembers() {
 		return KEY_SETS.stream().map(keySet -> DynamicTest.dynamicTest(keySet.toString(), () -> {
@@ -268,7 +286,12 @@ final class CapturedProviderKeySetTests {
 						Assertions.assertEquals(Optional.of("Ed25519"), key.find("crv").map(jsonMemberValue -> ((com.revetsec.json.JsonString) jsonMemberValue).getValue()));
 						Assertions.assertEquals(32, decoded(key, "x").length);
 					}
-					default -> Assertions.assertEquals("AKP", keyType);
+					case "AKP" -> {
+						Assertions.assertEquals(Optional.of("ML-DSA-44"), key.find("alg").map(jsonMemberValue -> ((com.revetsec.json.JsonString) jsonMemberValue).getValue()));
+						Assertions.assertEquals(MlDsaParameterSet.ML_DSA_44.getPublicKeyLength(), decoded(key, "pub").length);
+						Assertions.assertEquals(Optional.empty(), key.find("crv"));
+					}
+					default -> throw new AssertionError("unexpected key type " + keyType);
 				}
 
 				if (key.find("x5c").isPresent())
@@ -498,24 +521,89 @@ final class CapturedProviderKeySetTests {
 		Assertions.assertEquals(3, TOKENS.stream().filter(token -> both.contains(token.algorithm())).count());
 	}
 
-	// P4: node-oidc-provider's ML-DSA-44 ID token names an algorithm that is no JwsAlgorithm, so it is
-	// ALGORITHM_NOT_ALLOWED at the header check under every allowlist a validator can hold; and its key (kty AKP) is
-	// skipped as UNSUPPORTED_KEY_TYPE, never failing the key set.
+	// P4 and RFC 9964: node-oidc-provider's ML-DSA-44 ID token names ML_DSA_44, which only an allowlist that names it
+	// admits, so the default (RS256) validator and the classical asymmetric allowlist refuse it as
+	// ALGORITHM_NOT_ALLOWED at the header check on every runtime. Its key (kty AKP, alg ML-DSA-44) follows the runtime:
+	// where the runtime provides ML-DSA-44, the key is usable with its RFC 9964 section 6 thumbprint and exactly its
+	// SubjectPublicKeyInfo, and the token verifies at its capture time with ML_DSA_44 allowed; elsewhere the key is
+	// skipped as UNAVAILABLE_ALGORITHM, never failing the key set, and building a validator that allows ML_DSA_44
+	// throws. With Bouncy Castle installed last, the key and token verify on a runtime without ML-DSA as well.
+	@SuppressWarnings("try") // The try scope installs a JCA provider for exactly its body; the handle is never read.
 	@Test
-	void aPostQuantumTokenIsNeverAllowedAndItsKeyIsSkipped() throws Exception {
-		Assertions.assertEquals(Optional.empty(), JwsAlgorithm.findByWireValue("ML-DSA-44"));
-		Set<JwsAlgorithm> asymmetric = Stream.of(JwsAlgorithm.values()).filter(algorithm ->
-				!algorithm.getWireValue().startsWith("HS")).collect(Collectors.toUnmodifiableSet());
-		JwtFixtures.assertRejected(JoseException.Reason.ALGORITHM_NOT_ALLOWED, JwtValidator.withIssuer(
-				NODE_OIDC_PROVIDER_ISSUER).jwksSource(source(NODE_OIDC_PROVIDER, "algorithms-jwks.json"))
-				.expectedAudiences(Set.of(TEST_CLIENT + "-ml-dsa-44")).allowedAlgorithms(asymmetric).clock(
-				TestClock.fromInstant(NODE_OIDC_PROVIDER.finishedAt())).build(), text(NODE_OIDC_PROVIDER, ML_DSA_TOKEN));
+	@ResourceLock("java.security.Security")
+	void theMlDsa44KeyAndTokenFollowTheRuntime(@NonNull TestReporter reporter) throws Exception {
+		boolean provided = MlDsaRuntime.publish(reporter);
+		Assertions.assertEquals(ML_DSA_PROVIDED, provided);
+		Assertions.assertEquals(Optional.of(JwsAlgorithm.ML_DSA_44), JwsAlgorithm.findByWireValue("ML-DSA-44"));
+		String compact = text(NODE_OIDC_PROVIDER, ML_DSA_TOKEN);
+		StaticJwksSource source = source(NODE_OIDC_PROVIDER, "algorithms-jwks.json");
+		Set<JwsAlgorithm> classical = EnumSet.of(JwsAlgorithm.RS256, JwsAlgorithm.RS384, JwsAlgorithm.RS512,
+				JwsAlgorithm.PS256, JwsAlgorithm.PS384, JwsAlgorithm.PS512, JwsAlgorithm.ES256, JwsAlgorithm.ES384,
+				JwsAlgorithm.ES512, JwsAlgorithm.ED25519, JwsAlgorithm.EDDSA);
 
-		Assertions.assertEquals("AKP", rawKeys(keySet(NODE_OIDC_PROVIDER, "algorithms-jwks.json")).get(10).find(
-				"kty").map(jsonMemberValue -> ((com.revetsec.json.JsonString) jsonMemberValue).getValue()).orElseThrow());
-		Assertions.assertEquals(List.of(new ParsedJwks.Skip(10, JwkSkipReason.UNSUPPORTED_KEY_TYPE)),
-				JwksParser.parse(bytes(NODE_OIDC_PROVIDER, "algorithms-jwks.json"),
-						Limits.JWKS_RESPONSE_BODY_SIZE.getDefaultIntValue(), Limits.JWKS_KEY_COUNT.getDefaultIntValue()).skips());
+		JwtFixtures.assertRejected(JoseException.Reason.ALGORITHM_NOT_ALLOWED, mlDsaTokenValidator(source).build(),
+				compact);
+		JwtFixtures.assertRejected(JoseException.Reason.ALGORITHM_NOT_ALLOWED, mlDsaTokenValidator(source)
+				.allowedAlgorithms(classical).build(), compact);
+
+		JsonObject raw = rawKeys(keySet(NODE_OIDC_PROVIDER, "algorithms-jwks.json")).get(10);
+		Assertions.assertEquals("AKP", raw.find("kty").map(jsonMemberValue -> ((com.revetsec.json.JsonString)
+				jsonMemberValue).getValue()).orElseThrow());
+		byte[] encoded = MlDsaParameterSet.ML_DSA_44.encode(decoded(raw, "pub"));
+		ParsedJwks parsed = JwksParser.parse(bytes(NODE_OIDC_PROVIDER, "algorithms-jwks.json"),
+				Limits.JWKS_RESPONSE_BODY_SIZE.getDefaultIntValue(), Limits.JWKS_KEY_COUNT.getDefaultIntValue());
+		JwtValidator.Builder named = mlDsaTokenValidator(source).allowedAlgorithms(Set.of(JwsAlgorithm.ML_DSA_44));
+
+		if (provided) {
+			Assertions.assertEquals(List.of(), parsed.skips());
+			assertMlDsa44Key(parsed.keys().get(10), encoded);
+			Jwk key = source.getJwks().getKeys().get(10);
+			Assertions.assertEquals(ML_DSA_THUMBPRINT, key.getThumbprintSha256());
+			Assertions.assertEquals(Optional.of(JwsAlgorithm.ML_DSA_44), key.getAlgorithm());
+			Assertions.assertEquals(JwsAlgorithm.ML_DSA_44, JwtFixtures.assertAccepted(named.build(), compact)
+					.getAlgorithm());
+		} else {
+			Assertions.assertEquals(List.of(new ParsedJwks.Skip(10, JwkSkipReason.UNAVAILABLE_ALGORITHM)),
+					parsed.skips());
+			Assertions.assertEquals(10, source.getJwks().getKeys().size());
+			Assertions.assertEquals("The Java runtime does not provide ML-DSA-44.",
+					Assertions.assertThrows(IllegalStateException.class, named::build).getMessage());
+		}
+
+		try (MlDsaTestKeys.Installation ignored = MlDsaTestKeys.installBouncyCastleLast()) {
+			ParsedJwks everywhere = JwksParser.parse(bytes(NODE_OIDC_PROVIDER, "algorithms-jwks.json"),
+					Limits.JWKS_RESPONSE_BODY_SIZE.getDefaultIntValue(), Limits.JWKS_KEY_COUNT.getDefaultIntValue());
+			Assertions.assertEquals(List.of(), everywhere.skips());
+			assertMlDsa44Key(everywhere.keys().get(10), encoded);
+			Jwt jwt = JwtFixtures.assertAccepted(mlDsaTokenValidator(source(NODE_OIDC_PROVIDER, "algorithms-jwks.json"))
+					.allowedAlgorithms(Set.of(JwsAlgorithm.ML_DSA_44)).build(), compact);
+			Assertions.assertEquals(Optional.of(ML_DSA_KEY_ID), jwt.getKeyId());
+			Assertions.assertEquals(Optional.of(TEST_USER), jwt.getClaims().getSubject());
+		}
+	}
+
+	/**
+	 * Asserts that {@code key} is node-oidc-provider's ML-DSA-44 key: its kid, {@code alg}, RFC 9964 thumbprint, no
+	 * curve, and a JCA key with exactly the SubjectPublicKeyInfo {@code encoded}.
+	 */
+	private static void assertMlDsa44Key(@NonNull VerificationKey key,
+																			 byte @NonNull [] encoded) {
+		Assertions.assertEquals("AKP", key.keyType());
+		Assertions.assertEquals(ML_DSA_KEY_ID, key.keyId());
+		Assertions.assertEquals(JwsAlgorithm.ML_DSA_44, key.algorithm());
+		Assertions.assertNull(key.curve());
+		Assertions.assertEquals(ML_DSA_THUMBPRINT, key.thumbprintSha256());
+		Assertions.assertEquals("X.509", key.publicKey().getFormat());
+		Assertions.assertArrayEquals(encoded, key.publicKey().getEncoded());
+	}
+
+	/**
+	 * A validator builder for node-oidc-provider's ML-DSA-44 ID token over {@code source}, with a clock stopped at the
+	 * capture time.
+	 */
+	private static JwtValidator.@NonNull Builder mlDsaTokenValidator(@NonNull JwksSource source) {
+		return JwtValidator.withIssuer(NODE_OIDC_PROVIDER_ISSUER).jwksSource(source).expectedAudiences(Set.of(
+				TEST_CLIENT + "-ml-dsa-44")).clock(TestClock.fromInstant(NODE_OIDC_PROVIDER.finishedAt()));
 	}
 
 	// Plan A-5 and M2-8 through RemoteJwksSource: each captured key set, fetched from a loopback TLS server that
@@ -639,6 +727,10 @@ final class CapturedProviderKeySetTests {
 			tokens.add(new TokenCase(NODE_OIDC_PROVIDER, "algorithms-" + name + "-id-token.jwt", NODE_OIDC_PROVIDER_ISSUER,
 					algorithm, TEST_CLIENT + "-" + name, null, NODE_OIDC_PROVIDER_ID_TOKEN_CLAIMS));
 		}
+
+		if (ML_DSA_PROVIDED)
+			tokens.add(new TokenCase(NODE_OIDC_PROVIDER, ML_DSA_TOKEN, NODE_OIDC_PROVIDER_ISSUER, JwsAlgorithm.ML_DSA_44,
+					TEST_CLIENT + "-ml-dsa-44", null, NODE_OIDC_PROVIDER_ID_TOKEN_CLAIMS));
 		return List.copyOf(tokens);
 	}
 
@@ -693,11 +785,13 @@ final class CapturedProviderKeySetTests {
 	}
 
 	/**
-	 * Describes a usable key by its type, its modulus size or curve, and its {@code alg}.
+	 * Describes a usable key by its type, its modulus size, curve or ML-DSA parameter set (read from its encoding), and
+	 * its {@code alg}.
 	 */
 	private static @NonNull String describe(@NonNull VerificationKey key) {
 		String size = key.publicKey() instanceof RSAPublicKey rsa ? String.valueOf(rsa.getModulus().bitLength())
-				: requireNonNull(key.curve());
+				: key.keyType().equals("AKP") ? MlDsaParameterSet.findByEncoded(requireNonNull(key.publicKey()
+				.getEncoded())).orElseThrow().getStandardName() : requireNonNull(key.curve());
 		JwsAlgorithm algorithm = key.algorithm();
 		return key.keyType() + " " + size + " " + (algorithm == null ? "(no alg)" : algorithm.getWireValue());
 	}

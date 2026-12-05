@@ -410,6 +410,18 @@ Encrypted assertions and encrypted NameID use the configured SP private keys. AE
 with RSA-OAEP is the preferred profile. `AES_CBC_ENCRYPTION` is a per-IdP compatibility
 mode and requires a verified signature over the whole Response before CBC decryption.
 RSA1_5 key transport is rejected.
+
+RSA-OAEP protects each assertion's content key. A recorded encrypted assertion could
+therefore be decrypted later by an attacker who can derive the SP's RSA private key,
+for example with a future quantum computer. SAML deployments have no post-quantum XML
+Encryption algorithm today. Keep SAML responses out of logs and long-term storage,
+and have the IdP release only the attributes the application needs. A response also
+crosses two TLS connections: from the IdP to the browser, and from the browser to the
+assertion consumer service. A recording of either connection is exposed unless that
+connection used hybrid key exchange, and the SP controls only the second, so enable
+hybrid key exchange where TLS terminates for the assertion consumer service. See the
+[post-quantum guide](post-quantum.md).
+
 Before a valid enclosing signature has been verified, an encrypted assertion must
 resolve to exactly one `EncryptedKey`. Revetsec tries that candidate against every
 configured decryption credential, up to four RSA-OAEP unwrap attempts. Multiple

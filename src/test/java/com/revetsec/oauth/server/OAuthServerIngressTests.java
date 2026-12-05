@@ -244,6 +244,20 @@ final class OAuthServerIngressTests {
 		fails(INFRASTRUCTURE, () -> OAuthServerClientAdmission.authenticate(post("", basic("client:secret")), repository(value), shortDeadline, LIMITS));
 		assertArrayEquals(new byte[6], retained.get());
 	}
+	@Test void remainingBudgetRejectsAPassedDeadlineAndAnInterruptedCaller() {
+		var active = Deadline.fromNow(Duration.ofSeconds(5));
+		Duration left = OAuthServerClientAdmission.remaining(active);
+		assertTrue(!left.isNegative() && !left.isZero() && left.compareTo(Duration.ofSeconds(5)) <= 0);
+		// Read only once strictly past. A reading of exactly zero is rejected the same way, but no test can time one.
+		var passed = Deadline.fromNow(Duration.ZERO);
+		while (passed.remainingNanos() >= 0) Thread.onSpinWait();
+		fails(INFRASTRUCTURE, () -> OAuthServerClientAdmission.remaining(passed));
+		Thread.currentThread().interrupt();
+		try {
+			fails(INFRASTRUCTURE, () -> OAuthServerClientAdmission.remaining(active));
+			assertTrue(Thread.currentThread().isInterrupted());
+		} finally { Thread.interrupted(); }
+	}
 	@TestFactory @NonNull Stream<@NonNull DynamicTest> invalidBasicNeverReachesVerifier() {
 		return Stream.of("Bearer abc", "Basic ", "Basic YTpi,", "Basic YTpi ", "Basic YTpi=", "Basic YTphYh==",
 				basic("no-colon"), basic("client:%"), basic("client:%FF"), basic("client:%ED%A0%80"), basic("client:✓"), basic(":secret"))

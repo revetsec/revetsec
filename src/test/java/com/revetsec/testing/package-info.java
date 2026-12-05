@@ -36,12 +36,21 @@
  *   <li>{@link com.revetsec.testing.RecordingObserver}: a proxy that records every observer hook call;</li>
  *   <li>{@link com.revetsec.testing.TestJws}: compact JWS and JWT strings signed with the JDK's own engines, and
  *   their hostile variants;</li>
- *   <li>{@link com.revetsec.testing.TestJwk}: the TEST ONLY fixture keys as JWK and JWK Set JSON, and the
- *   malformed, weak and unsupported keys a key-set parser must skip;</li>
+ *   <li>{@link com.revetsec.testing.TestJwk}: the TEST ONLY fixture keys as JWK and JWK Set JSON, ML-DSA
+ *   ({@code AKP}) keys from raw public keys, and the malformed, weak and unsupported keys a key-set parser must
+ *   skip;</li>
  *   <li>{@link com.revetsec.testing.JsonText}: JSON text written without Revetsec's codec, for the raw values those
  *   two helpers take;</li>
  *   <li>{@link com.revetsec.testing.WycheproofVectors}: the vendored Project Wycheproof files, handed out only after
- *   their manifest, file set, structure and {@code SOURCE.txt} counts check out.</li>
+ *   their manifest, file set, structure and {@code SOURCE.txt} counts check out;</li>
+ *   <li>{@link com.revetsec.testing.MlDsaRuntime}: which branch an ML-DSA test takes on this Java runtime, provided
+ *   or absent, asserted on Java 24 and later and published as a report entry, so no test is skipped;</li>
+ *   <li>{@link com.revetsec.testing.MlDsaTestKeys}: ML-DSA keys, deterministic signatures and compact JWS from
+ *   Bouncy Castle's lightweight API on every runtime, keys with chosen formats and encodings, and Bouncy Castle's JCA
+ *   provider installed last for serialized tests;</li>
+ *   <li>{@link com.revetsec.testing.MlDsaTestProvider}: a test-only JCA provider, installed first for serialized
+ *   tests, whose ML-DSA {@code KeyFactory} returns keys with another encoding, a {@code null} format or a throwing
+ *   accessor, so re-encoding refusals run on every runtime.</li>
  * </ul>
  * Test assertions never sleep. Servers release every wait when they close, and the only timed pacing is
  * {@code RawTlsServer}'s server-side trickle, which runs on the server's own scheduled executor.

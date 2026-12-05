@@ -33,4 +33,8 @@ final class JwsSigner {
     static @NonNull Signature accepted() throws GeneralSecurityException {
         return Signature.getInstance("SHA256withRSA");
     }
+    // A control for ml-dsa-verification-caller (R-KEY-3): the signer verifies against the public key it checked.
+    static boolean verified(byte @NonNull [] key) {
+        return com.revetsec.internal.crypto.SignatureVerifier.verifyMlDsa(key);
+    }
 }

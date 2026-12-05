@@ -28,6 +28,7 @@ import com.revetsec.internal.ObserverDispatch;
 import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.http.UriChecks;
 import com.revetsec.internal.http.HttpExchange;
+import com.revetsec.internal.jose.AlgorithmAvailability;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import com.revetsec.internal.oauth.OAuthClock;
@@ -906,7 +907,12 @@ public final class OidcClient {
 		 */
 		public @NonNull Builder trustedAuthorizedParties(@Nullable Set<@NonNull String> value) { this.trustedAuthorizedParties = value == null ? Set.of() : Set.copyOf(value); return this; }
 		/**
-		 * Sets the complete ID-token algorithm allowlist; default RS256.
+		 * Sets the complete ID-token algorithm allowlist; default RS256. ML-DSA is never in the default. Allowing it
+		 * requires a Java runtime that provides each allowed parameter set and SHAKE256, which ML-DSA {@code at_hash}
+		 * and {@code c_hash} values use: the left 32 bytes of a 64-byte SHAKE256 output, as the OpenID Foundation's
+		 * draft Token Hash Algorithm Implementer's Guide describes. {@link #build()} fails otherwise. Back-channel
+		 * logout tokens use the same asymmetric algorithms. A sealed ML-DSA ID token exceeds the default
+		 * {@code StateSealer} limit, and an ML-DSA ID token can exceed a single cookie; keep it server-side.
 		 *
 		 * @param value value, or null to restore the default
 		 * @return this builder
@@ -928,7 +934,8 @@ public final class OidcClient {
 		/**
 		 * Sets the exact registered signed-UserInfo algorithm. Null restores JSON responses. This allowlist is separate
 		 * from the ID-token allowlist; an advertised UserInfo capability set must include it. HMAC compatibility is not
-		 * enabled. JSON cannot replace a configured signed response.
+		 * enabled. JSON cannot replace a configured signed response. An ML-DSA algorithm requires a Java runtime that
+		 * provides its parameter set; {@link #build()} fails otherwise.
 		 * @param value registered signing algorithm, or null for JSON
 		 * @return this builder
 		 * @since 1.0.0
@@ -1125,8 +1132,15 @@ public final class OidcClient {
 		}
 
 		/**
-		 * Validates issuer, explicit metadata and configuration without I/O or new threads.
+		 * Validates issuer, explicit metadata and configuration without I/O or new threads. It also checks that the
+		 * Java runtime provides every allowed ML-DSA parameter set and, for ML-DSA ID tokens, SHAKE256.
 		 * @return the client
+		 * @throws IllegalStateException    if the client ID or a required callback URI is missing; if the Java runtime
+		 *                                  is below Revetsec's minimum for network I/O and that was not acknowledged;
+		 *                                  or if an allowed ML-DSA parameter set, or SHAKE256 for ML-DSA ID tokens, is
+		 *                                  missing from this Java runtime
+		 * @throws IllegalArgumentException if a setting is invalid, or explicit metadata does not support the client's
+		 *                                  policy
 		 * @since 1.0.0
 		 */
 		public @NonNull OidcClient build() {
@@ -1150,6 +1164,12 @@ public final class OidcClient {
 				throw new IllegalArgumentException("HMAC UserInfo compatibility is not enabled.");
 			Limits.requireDiscoveryTimeToLiveOrder(this.minimumTimeToLive, this.defaultTimeToLive, this.maximumTimeToLive, this.discoveryCooldown);
 			if (this.metadata != null) checkMetadata(this.metadata, this.algorithms, this.policy, this.allowInsecureLoopback, this.userInfoAlgorithm);
+			// Before the engine build, which runs further checks and then dispatches events.
+			Set<JwsAlgorithm> verified = new HashSet<>(this.algorithms);
+			if (this.userInfoAlgorithm != null)
+				verified.add(this.userInfoAlgorithm);
+			AlgorithmAvailability.requireMlDsa(verified);
+			AlgorithmAvailability.requireIdTokenHashes(this.algorithms);
 			OAuthClient.Builder engine = this.metadata == null ? OAuthClient.withIssuer(this.issuer)
 					: OAuthClient.withAuthorizationServerMetadata(this.metadata.oauthMetadata());
 			OAuthClient oauth = engine.clientId(this.clientId).clientAuthentication(this.authentication).redirectUri(this.redirectUri)

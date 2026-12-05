@@ -23,6 +23,10 @@ import org.jspecify.annotations.NonNull;
 import com.code_intelligence.jazzer.junit.FuzzTest;
 import com.revetsec.RevetsecException;
 import com.revetsec.internal.Limits;
+import com.revetsec.internal.jose.JoseFailure;
+import com.revetsec.internal.jose.JwksParser;
+import com.revetsec.internal.jose.JwtValidationAccess;
+import com.revetsec.internal.jose.ParsedJwks;
 import com.revetsec.internal.json.JsonCodec;
 import com.revetsec.internal.json.JsonLimits;
 import com.revetsec.internal.json.JsonParseException;
@@ -33,6 +37,8 @@ import com.revetsec.json.JsonNumber;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
+import org.bouncycastle.jcajce.spec.MLDSAParameterSpec;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.Assertions;
 
 import javax.annotation.concurrent.Immutable;
@@ -52,6 +58,7 @@ import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
+import java.security.Provider;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
@@ -69,6 +76,7 @@ import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.NamedParameterSpec;
 import java.security.spec.PSSParameterSpec;
 import java.security.spec.RSAPublicKeySpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -78,8 +86,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -92,6 +102,7 @@ import static com.revetsec.jose.JwtValidatorFuzzSupport.ENTRA_TENANT;
 import static com.revetsec.jose.JwtValidatorFuzzSupport.FIXTURE_KEY_SET_RESOURCE;
 import static com.revetsec.jose.JwtValidatorFuzzSupport.ISSUER;
 import static com.revetsec.jose.JwtValidatorFuzzSupport.KEY_SLOTS;
+import static com.revetsec.jose.JwtValidatorFuzzSupport.ML_DSA_SLOTS;
 import static com.revetsec.jose.JwtValidatorFuzzSupport.NOW;
 import static com.revetsec.jose.JwtValidatorFuzzSupport.REQUIRED_CLAIMS;
 import static com.revetsec.jose.JwtValidatorFuzzSupport.UPPERCASE_ENTRA_ISSUER;
@@ -105,24 +116,33 @@ import static com.revetsec.jose.JwtValidatorFuzzSupport.encodeBase64Url;
  * The central property: a token is accepted only if the JDK's own verifier for its algorithm accepts its signature
  * with the one key the selection rules pick: {@code SHAxxxwithRSA}, {@code RSASSA-PSS} with RFC 7518 section 3.5's
  * fixed parameters, the fixed-length {@code SHAxxxwithECDSAinP1363Format} (after RFC 7518 section 3.4's exact length
- * and range, because that engine accepts short signatures), or {@code Ed25519} (after RFC 8032's 64 octets, because
- * JDK 17 accepts 65). The oracle goes further and predicts every outcome: it runs the plan's fifteen steps in order,
- * with its own compact splitter and base64url decoder, header rules, key selection (kid, family, curve, the key's
- * {@code alg} with the {@code EdDSA}/{@code Ed25519} alias, one RSA algorithm for a key without {@code alg}), JDK
- * verification, registered-claim typing with its own NumericDate conversion, and the claim rules, the Entra
- * {@code {tenantid}} template included. It parses JSON text with {@link JsonCodec} under the JOSE profile, which has
- * its own fuzz target. An accepted token must carry exactly the oracle's claims, and a rejected one the oracle's
- * reason, in the reason's exception class, with its fixed message, no cause, and the same instance reported to the
- * observer.
+ * and range, because that engine accepts short signatures), {@code Ed25519} (after RFC 8032's 64 octets, because
+ * JDK 17 accepts 65), or the runtime's {@code ML-DSA-44}, {@code ML-DSA-65} or {@code ML-DSA-87} (after the parameter
+ * set's exact signature length, RFC 9964 section 5). The oracle goes further and predicts every outcome: it runs the
+ * plan's fifteen steps in order, with its own compact splitter and base64url decoder, header rules, key selection (kid,
+ * family, curve, the key's {@code alg} with the {@code EdDSA}/{@code Ed25519} alias, an {@code AKP} key's exact
+ * parameter set, one RSA algorithm for a key without {@code alg}), JDK verification, registered-claim typing with its
+ * own NumericDate conversion, and the claim rules, the Entra {@code {tenantid}} template included. It parses JSON text
+ * with {@link JsonCodec} under the JOSE profile, which has its own fuzz target. An accepted token must carry exactly
+ * the oracle's claims, and a rejected one the oracle's reason, in the reason's exception class, with its fixed
+ * message, no cause, and the same instance reported to the observer.
  * <p>
  * Every token is checked by three validators over the same keys. The first is for
- * {@value JwtValidatorFuzzSupport#ISSUER}: it allows the eleven asymmetric algorithms, expects
- * {@value JwtValidatorFuzzSupport#AUDIENCE}, requires {@code sub} and {@code client_id}, and allows 60 seconds of skew.
- * The second is for an Entra tenant ({@link JwtValidatorFuzzSupport#ENTRA_ISSUER}): it allows {@code RS256},
- * {@code ES256} and {@code EdDSA}, accepts any audience, requires {@code typ}, allows no skew and caps tokens at 8,192
- * characters. The third is for the same tenant spelled in upper case
+ * {@value JwtValidatorFuzzSupport#ISSUER}: it allows the eleven classical asymmetric algorithms and the three ML-DSA
+ * algorithms, expects {@value JwtValidatorFuzzSupport#AUDIENCE}, requires {@code sub} and {@code client_id}, and allows
+ * 60 seconds of skew. The second is for an Entra tenant ({@link JwtValidatorFuzzSupport#ENTRA_ISSUER}): it allows
+ * {@code RS256}, {@code ES256} and {@code EdDSA}, accepts any audience, requires {@code typ}, allows no skew and caps
+ * tokens at 8,192 characters. The third is for the same tenant spelled in upper case
  * ({@link JwtValidatorFuzzSupport#UPPERCASE_ENTRA_ISSUER}), with the defaults and any audience; the Entra template must
  * never serve it. All three read the time from a clock fixed at {@link JwtValidatorFuzzSupport#NOW}.
+ * <p>
+ * Whether the Java runtime provides ML-DSA decides two branches. Where it does, the key sets' three {@code AKP} keys
+ * are usable and the oracle verifies ML-DSA signatures with the runtime's own engines. Where it does not, the first
+ * validator's public build must fail with its fixed message, which is checked once per key set; the validator is
+ * then built through the internal path that skips that probe, the parser must skip exactly the three {@code AKP}
+ * keys as {@link JwkSkipReason#UNAVAILABLE_ALGORITHM}, and the oracle leaves them out, so an ML-DSA token can only
+ * meet an unknown or mismatched key. Bouncy Castle makes the second target's ML-DSA keys and signatures on both
+ * branches; it is never installed as a provider, so neither Revetsec nor the oracle can reach it.
  * <p>
  * The first target reads raw tokens and verifies with the TEST ONLY fixture keys' public halves
  * ({@link #FIXTURE_KEY_SET}); its seeds are tokens signed with those keys, Wycheproof's JWS strings and hand-written
@@ -150,9 +170,16 @@ public class JwtValidatorFuzzTests {
 	private static final BigDecimal END_NUMERIC_DATE = BigDecimal.valueOf(
 			LocalDateTime.of(10_000, 1, 1, 0, 0).toEpochSecond(ZoneOffset.UTC));
 	private static final BigInteger NANOSECONDS_PER_SECOND = BigInteger.valueOf(1_000_000_000L);
+	// Ed25519's field prime, curve constant d and group order (RFC 8032 section 5.1).
+	private static final BigInteger ED25519_P = BigInteger.TWO.pow(255).subtract(BigInteger.valueOf(19));
+	private static final BigInteger ED25519_D = BigInteger.valueOf(-121_665)
+			.multiply(BigInteger.valueOf(121_666).modInverse(ED25519_P)).mod(ED25519_P);
+	private static final BigInteger ED25519_L = BigInteger.TWO.pow(252)
+			.add(new BigInteger("27742317777372353535851937790883648493"));
 
 	/**
-	 * RFC 7518 section 3.1, RFC 8037 section 3.1 and RFC 9864: every {@code alg} Revetsec knows, spelled exactly.
+	 * RFC 7518 section 3.1, RFC 8037 section 3.1, RFC 9864 and RFC 9964 section 5: every {@code alg} Revetsec knows,
+	 * spelled exactly.
 	 */
 	private static final Map<String, JwsAlgorithm> WIRE_VALUES = Map.ofEntries(Map.entry("RS256", JwsAlgorithm.RS256),
 			Map.entry("RS384", JwsAlgorithm.RS384), Map.entry("RS512", JwsAlgorithm.RS512),
@@ -161,7 +188,25 @@ public class JwtValidatorFuzzTests {
 			Map.entry("ES384", JwsAlgorithm.ES384), Map.entry("ES512", JwsAlgorithm.ES512),
 			Map.entry("Ed25519", JwsAlgorithm.ED25519), Map.entry("EdDSA", JwsAlgorithm.EDDSA),
 			Map.entry("HS256", JwsAlgorithm.HS256), Map.entry("HS384", JwsAlgorithm.HS384),
-			Map.entry("HS512", JwsAlgorithm.HS512));
+			Map.entry("HS512", JwsAlgorithm.HS512), Map.entry("ML-DSA-44", JwsAlgorithm.ML_DSA_44),
+			Map.entry("ML-DSA-65", JwsAlgorithm.ML_DSA_65), Map.entry("ML-DSA-87", JwsAlgorithm.ML_DSA_87));
+
+	/**
+	 * Each ML-DSA algorithm's SubjectPublicKeyInfo prefix, written out here (RFC 9881 sections 2 and 4: the
+	 * AlgorithmIdentifier holds the bare object identifier 2.16.840.1.101.3.4.3.17, .18 or .19, and the BIT STRING has
+	 * no unused bits), which the oracle puts before an {@code AKP} key's {@code pub}.
+	 */
+	private static final Map<JwsAlgorithm, byte[]> ML_DSA_PREFIXES = Map.of(
+			JwsAlgorithm.ML_DSA_44, HexFormat.of().parseHex("30820532300b06096086480165030403110382052100"),
+			JwsAlgorithm.ML_DSA_65, HexFormat.of().parseHex("308207b2300b0609608648016503040312038207a100"),
+			JwsAlgorithm.ML_DSA_87, HexFormat.of().parseHex("30820a32300b060960864801650304031303820a2100"));
+
+	/**
+	 * Whether the Java runtime provides ML-DSA: a {@code KeyFactory} and a {@code Signature} for each parameter set,
+	 * found without naming a provider.
+	 */
+	private static final boolean ML_DSA_PROVIDED = providesMlDsa();
+
 	private static final Map<String, ECParameterSpec> CURVES = Map.of("P-256", curve("secp256r1"), "P-384",
 			curve("secp384r1"), "P-521", curve("secp521r1"));
 
@@ -391,6 +436,9 @@ public class JwtValidatorFuzzTests {
 		if (key.publicKey instanceof RSAPublicKey rsa && signature.length != (rsa.getModulus().bitLength() + 7) / 8)
 			return Outcome.failing(JoseException.Reason.SIGNATURE_MALFORMED);
 
+		if ((algorithm == JwsAlgorithm.ED25519 || algorithm == JwsAlgorithm.EDDSA) && !isCanonicalEd25519(signature))
+			return Outcome.failing(JoseException.Reason.SIGNATURE_MALFORMED);
+
 		if (!jdkVerifies(algorithm, key.publicKey, (segments[0] + "." + segments[1]).getBytes(StandardCharsets.US_ASCII),
 				signature))
 			return Outcome.failing(JoseException.Reason.SIGNATURE_MISMATCH);
@@ -453,14 +501,16 @@ public class JwtValidatorFuzzTests {
 	/**
 	 * "Key selection": the key type and curve fit the algorithm; a key's {@code alg} must be the token's, except the
 	 * {@code EdDSA}/{@code Ed25519} alias on an Ed25519 key, Revetsec's own, where both name EdDSA with the Ed25519
-	 * parameter set (RFC 9864 sections 2.2 and 5, read 2026-09-28); an RSA key without {@code alg} fits only while the
-	 * allowed set holds exactly one RSA algorithm, the token's (RFC 8725 section 3.1, read 2026-09-28).
+	 * parameter set (RFC 9864 sections 2.2 and 5, read 2026-09-28), so an {@code AKP} key, which always has one
+	 * (RFC 9964 section 3), fits only its own parameter set; an RSA key without {@code alg} fits only while the allowed
+	 * set holds exactly one RSA algorithm, the token's (RFC 8725 section 3.1, read 2026-09-28).
 	 */
 	private static boolean fits(@NonNull OracleKey key, @NonNull JwsAlgorithm algorithm, @NonNull Set<@NonNull JwsAlgorithm> allowed) {
 		String keyType = switch (algorithm) {
 			case RS256, RS384, RS512, PS256, PS384, PS512 -> "RSA";
 			case ES256, ES384, ES512 -> "EC";
 			case ED25519, EDDSA -> "OKP";
+			case ML_DSA_44, ML_DSA_65, ML_DSA_87 -> "AKP";
 			default -> null;
 		};
 
@@ -491,7 +541,8 @@ public class JwtValidatorFuzzTests {
 
 	/**
 	 * Step 5: RSA signatures of 256 to 2,048 octets; ECDSA's of twice the coordinate length with {@code r} and
-	 * {@code s} in {@code [1, n - 1]}; Ed25519's of 64 octets. The validators allow no HMAC algorithm.
+	 * {@code s} in {@code [1, n - 1]}; Ed25519's of 64 octets; ML-DSA's of exactly 2,420, 3,309 or 4,627 octets, the
+	 * parameter set's length (RFC 9964 section 5). The validators allow no HMAC algorithm.
 	 */
 	private static boolean hasKeyFreeShape(@NonNull JwsAlgorithm algorithm, byte @NonNull [] signature) {
 		return switch (algorithm) {
@@ -500,8 +551,47 @@ public class JwtValidatorFuzzTests {
 			case ES384 -> hasEcdsaShape(signature, CURVES.get("P-384"));
 			case ES512 -> hasEcdsaShape(signature, CURVES.get("P-521"));
 			case ED25519, EDDSA -> signature.length == 64;
+			case ML_DSA_44 -> signature.length == 2_420;
+			case ML_DSA_65 -> signature.length == 3_309;
+			case ML_DSA_87 -> signature.length == 4_627;
 			default -> false;
 		};
+	}
+
+	/**
+	 * Whether a 64-octet Ed25519 signature is canonical: its R decodes to a curve point (RFC 8032 section 5.1.3) and
+	 * its S is below the group order (section 5.1.7). Once a key is selected, Revetsec refuses any other signature as
+	 * malformed before the JDK sees it. R decodes when y is below p and x^2 = (y^2 - 1) / (d y^2 + 1) is a square,
+	 * found here by Euler's criterion, except that x = 0 cannot carry a set sign bit.
+	 */
+	private static boolean isCanonicalEd25519(byte @NonNull [] signature) {
+		byte[] bigEndian = new byte[32];
+
+		for (int index = 0; index < 32; index++)
+			bigEndian[index] = signature[31 - index];
+
+		boolean signBit = (bigEndian[0] & 0x80) != 0;
+		bigEndian[0] &= 0x7f;
+		BigInteger y = new BigInteger(1, bigEndian);
+
+		if (y.compareTo(ED25519_P) >= 0)
+			return false;
+
+		BigInteger ySquared = y.multiply(y).mod(ED25519_P);
+		BigInteger xSquared = ySquared.subtract(BigInteger.ONE)
+				.multiply(ED25519_D.multiply(ySquared).add(BigInteger.ONE).modInverse(ED25519_P)).mod(ED25519_P);
+
+		if (xSquared.signum() == 0) {
+			if (signBit)
+				return false;
+		} else if (!xSquared.modPow(ED25519_P.subtract(BigInteger.ONE).shiftRight(1), ED25519_P).equals(BigInteger.ONE)) {
+			return false;
+		}
+
+		for (int index = 0; index < 32; index++)
+			bigEndian[index] = signature[63 - index];
+
+		return new BigInteger(1, bigEndian).compareTo(ED25519_L) < 0;
 	}
 
 	private static boolean hasEcdsaShape(byte @NonNull [] signature, @NonNull ECParameterSpec curve) {
@@ -516,7 +606,8 @@ public class JwtValidatorFuzzTests {
 	}
 
 	/**
-	 * The JDK's own verifier for {@code algorithm}; any exception is a refusal.
+	 * The JDK's own verifier for {@code algorithm}, found without naming a provider; any exception is a refusal. Only a
+	 * runtime that provides ML-DSA reaches the ML-DSA engines, because elsewhere the oracle holds no {@code AKP} key.
 	 */
 	private static boolean jdkVerifies(@NonNull JwsAlgorithm algorithm, @NonNull PublicKey key, byte @NonNull [] signingInput, byte @NonNull [] signature) {
 		try {
@@ -528,6 +619,9 @@ public class JwtValidatorFuzzTests {
 				case ES256 -> Signature.getInstance("SHA256withECDSAinP1363Format");
 				case ES384 -> Signature.getInstance("SHA384withECDSAinP1363Format");
 				case ES512 -> Signature.getInstance("SHA512withECDSAinP1363Format");
+				case ML_DSA_44 -> Signature.getInstance("ML-DSA-44");
+				case ML_DSA_65 -> Signature.getInstance("ML-DSA-65");
+				case ML_DSA_87 -> Signature.getInstance("ML-DSA-87");
 				default -> Signature.getInstance("Ed25519");
 			};
 
@@ -638,25 +732,73 @@ public class JwtValidatorFuzzTests {
 		}
 	}
 
+	private static boolean providesMlDsa() {
+		try {
+			for (String name : List.of("ML-DSA-44", "ML-DSA-65", "ML-DSA-87")) {
+				KeyFactory.getInstance(name);
+				Signature.getInstance(name);
+			}
+
+			return true;
+		} catch (GeneralSecurityException e) {
+			return false;
+		}
+	}
+
 	/**
-	 * The three validators over a key set, with the oracle's own reading of its keys.
+	 * The three validators over a key set, with the oracle's own reading of its keys. Where the runtime lacks ML-DSA,
+	 * the first validator's public build must fail with its fixed message before the probe-free build replaces it, and
+	 * the parser must have skipped exactly the {@code AKP} keys as {@code UNAVAILABLE_ALGORITHM}.
 	 */
 	private static @NonNull List<@NonNull ValidatorCase> validators(@NonNull String keySet) {
 		Jwks set = org.junit.jupiter.api.Assertions.assertInstanceOf(com.revetsec.jose.JwksParseResult.Succeeded.class, Jwks.fromJsonResult(keySet)).getJwks();
+		int usable = KEY_SLOTS.size() - (ML_DSA_PROVIDED ? 0 : ML_DSA_SLOTS);
 
-		if (set.getKeys().size() != KEY_SLOTS.size())
-			throw new IllegalStateException("The fuzz key set has " + set.getKeys().size() + " usable keys, not "
-					+ KEY_SLOTS.size());
+		if (set.getKeys().size() != usable)
+			throw new IllegalStateException("The fuzz key set has " + set.getKeys().size() + " usable keys, not " + usable);
+
+		List<ParsedJwks.Skip> skips;
+
+		try {
+			skips = JwksParser.parse(keySet, Limits.JWKS_RESPONSE_BODY_SIZE.getDefaultIntValue(),
+					Limits.JWKS_KEY_COUNT.getDefaultIntValue()).skips();
+		} catch (JoseFailure e) {
+			throw new IllegalStateException("The fuzz key set does not parse", e);
+		}
+
+		// A loop, not a lambda: a lambda's synthetic method would name the record in its signature (see the README).
+		List<ParsedJwks.Skip> unavailable = new ArrayList<>();
+
+		for (int index = usable; index < KEY_SLOTS.size(); ++index)
+			unavailable.add(new ParsedJwks.Skip(index, JwkSkipReason.UNAVAILABLE_ALGORITHM));
+
+		if (!skips.equals(unavailable))
+			throw new IllegalStateException("The fuzz key set's skipped keys are " + skips + ", not " + unavailable);
 
 		StaticJwksSource source = StaticJwksSource.fromJwks(set);
 		List<OracleKey> keys = OracleKey.readAll(keySet);
-		Set<JwsAlgorithm> asymmetric = EnumSet.complementOf(EnumSet.of(JwsAlgorithm.HS256, JwsAlgorithm.HS384,
-				JwsAlgorithm.HS512));
+		// Named, not a complement, so that an algorithm a later release adds is a deliberate change here.
+		Set<JwsAlgorithm> asymmetric = EnumSet.of(JwsAlgorithm.RS256, JwsAlgorithm.RS384, JwsAlgorithm.RS512,
+				JwsAlgorithm.PS256, JwsAlgorithm.PS384, JwsAlgorithm.PS512, JwsAlgorithm.ES256, JwsAlgorithm.ES384,
+				JwsAlgorithm.ES512, JwsAlgorithm.ED25519, JwsAlgorithm.EDDSA, JwsAlgorithm.ML_DSA_44,
+				JwsAlgorithm.ML_DSA_65, JwsAlgorithm.ML_DSA_87);
 		Set<JwsAlgorithm> entraAlgorithms = EnumSet.of(JwsAlgorithm.RS256, JwsAlgorithm.ES256, JwsAlgorithm.EDDSA);
 
-		JwtValidator issuerValidator = JwtValidator.withIssuer(ISSUER).jwksSource(source)
+		JwtValidator.Builder issuerBuilder = JwtValidator.withIssuer(ISSUER).jwksSource(source)
 				.expectedAudiences(Set.of(AUDIENCE)).allowedAlgorithms(asymmetric).requiredClaims(REQUIRED_CLAIMS)
-				.clock(Clock.fixed(NOW, ZoneOffset.UTC)).observer(new RecordingObserver()).build();
+				.clock(Clock.fixed(NOW, ZoneOffset.UTC)).observer(new RecordingObserver());
+		JwtValidator issuerValidator;
+
+		if (ML_DSA_PROVIDED) {
+			issuerValidator = issuerBuilder.build();
+		} else {
+			IllegalStateException refused = Assertions.assertThrows(IllegalStateException.class, issuerBuilder::build,
+					"a validator that allows ML-DSA was built on a runtime without it");
+			Assertions.assertEquals("The Java runtime does not provide ML-DSA-44.", refused.getMessage(),
+					"the missing-runtime message");
+			issuerValidator = JwtValidationAccess.get().buildWithoutRuntimeProbe(issuerBuilder);
+		}
+
 		JwtValidator entraValidator = JwtValidator.withIssuer(ENTRA_ISSUER).jwksSource(source)
 				.acceptAnyAudience(true).allowedAlgorithms(entraAlgorithms).allowedTypes(Set.of("JWT", "at+jwt"))
 				.typeRequired(true).clockSkew(Duration.ZERO).maximumTokenLength(8_192).clock(Clock.fixed(NOW, ZoneOffset.UTC))
@@ -748,8 +890,13 @@ public class JwtValidatorFuzzTests {
 						JsonLimits.protocolDocument((int) Limits.JWKS_RESPONSE_BODY_SIZE.getCap()));
 				List<OracleKey> keys = new ArrayList<>();
 
-				for (JsonValue element : ((JsonArray) document.getMembers().get("keys")).getElements())
-					keys.add(read(((JsonObject) element).getMembers()));
+				for (JsonValue element : ((JsonArray) document.getMembers().get("keys")).getElements()) {
+					Map<String, JsonValue> members = ((JsonObject) element).getMembers();
+
+					// Without ML-DSA the parser skips the AKP keys, so no token can select them.
+					if (ML_DSA_PROVIDED || !"AKP".equals(string(members, "kty")))
+						keys.add(read(members));
+				}
 
 				return List.copyOf(keys);
 			} catch (JsonParseException | GeneralSecurityException e) {
@@ -765,6 +912,15 @@ public class JwtValidatorFuzzTests {
 						integer(members, "e")));
 				case "EC" -> KeyFactory.getInstance("EC").generatePublic(new ECPublicKeySpec(new ECPoint(integer(members, "x"),
 						integer(members, "y")), CURVES.get(curve)));
+				case "AKP" -> {
+					// RFC 9964 section 3: alg names the parameter set, and pub is the raw key the prefix completes.
+					String algorithm = string(members, "alg");
+					byte[] prefix = ML_DSA_PREFIXES.get(WIRE_VALUES.get(algorithm));
+					byte[] raw = decodeBase64Url(string(members, "pub"));
+					byte[] encoded = Arrays.copyOf(prefix, prefix.length + raw.length);
+					System.arraycopy(raw, 0, encoded, prefix.length, raw.length);
+					yield KeyFactory.getInstance(algorithm).generatePublic(new X509EncodedKeySpec(encoded));
+				}
 				default -> {
 					byte[] encoded = decodeBase64Url(string(members, "x"));
 					boolean xOdd = (encoded[31] & 0x80) != 0;
@@ -966,10 +1122,12 @@ public class JwtValidatorFuzzTests {
 
 	/**
 	 * The second target's signer: fuzz-only keys for every fixture name in {@link #KEY_SLOTS}, generated from fixed
-	 * seeds, and the key set of those slots over them.
+	 * seeds, and the key set of those slots over them. The ML-DSA keys and signatures come from a Bouncy Castle provider
+	 * that is named by instance and never installed, so they exist on every runtime.
 	 */
 	@Immutable
 	private static final class Signers {
+		private static final Provider BOUNCY_CASTLE = new BouncyCastleProvider();
 		private static final List<String> RSA_ALGORITHMS = List.of("SHA256withRSA", "SHA384withRSA", "SHA512withRSA",
 				"PS256", "PS384", "PS512");
 		private static final List<String> ECDSA_ENGINES = List.of("SHA256withECDSAinP1363Format",
@@ -1083,7 +1241,9 @@ public class JwtValidatorFuzzTests {
 				boolean fits = (key instanceof RSAPublicKey && (algorithm.startsWith("RS") || algorithm.startsWith("PS")))
 						|| (key instanceof ECPublicKey ec && algorithm.startsWith("ES")
 						&& algorithm.endsWith(String.valueOf(Math.min(ec.getParams().getOrder().bitLength(), 512))))
-						|| (key instanceof EdECPublicKey && algorithm.startsWith("Ed"));
+						|| (key instanceof EdECPublicKey && algorithm.startsWith("Ed"))
+						// Bouncy Castle's ML-DSA keys report their parameter set's name.
+						|| (key.getAlgorithm().startsWith("ML-DSA") && key.getAlgorithm().equals(algorithm));
 
 				if (fits)
 					return slot;
@@ -1162,6 +1322,10 @@ public class JwtValidatorFuzzTests {
 				} else if (key.getAlgorithm().equals("EC")) {
 					signer = Signature.getInstance(ECDSA_ENGINES.get(choice % ECDSA_ENGINES.size()));
 					signer.initSign(key, seededRandom());
+				} else if (key.getAlgorithm().startsWith("ML-DSA")) {
+					// Pure ML-DSA with an empty context, its randomness drawn from the seeded generator.
+					signer = Signature.getInstance(key.getAlgorithm(), BOUNCY_CASTLE);
+					signer.initSign(key, seededRandom());
 				} else {
 					signer = Signature.getInstance("Ed25519");
 					signer.initSign(key);
@@ -1214,6 +1378,10 @@ public class JwtValidatorFuzzTests {
 					generator = KeyPairGenerator.getInstance("EC");
 					generator.initialize(new ECGenParameterSpec(fixture.endsWith("p256") ? "secp256r1" : fixture.endsWith("p384")
 							? "secp384r1" : "secp521r1"), seededRandom(seed));
+				} else if (fixture.startsWith("ml-dsa-")) {
+					String name = fixture.toUpperCase(Locale.ROOT);
+					generator = KeyPairGenerator.getInstance(name, BOUNCY_CASTLE);
+					generator.initialize(MLDSAParameterSpec.fromName(name), seededRandom(seed));
 				} else {
 					generator = KeyPairGenerator.getInstance("Ed25519");
 					generator.initialize(NamedParameterSpec.ED25519, seededRandom(seed));

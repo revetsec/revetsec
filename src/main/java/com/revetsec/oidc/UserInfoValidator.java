@@ -48,9 +48,11 @@ final class UserInfoValidator {
 			@NonNull JwksSource keys, @NonNull Duration skew, @NonNull Clock clock, @NonNull OidcObserver observer, @NonNull Set<@NonNull String> trustedAudiences, @NonNull Deadline deadline, boolean microsoftEntra) {
 		Jwt token;
 		try {
-			JwtValidator validator = JwtValidator.withIssuer(issuer).expectedAudiences(Set.of(clientId))
-					.jwksSource(keys).allowedAlgorithms(Set.of(algorithm)).requiredClaims(Set.of("sub"))
-					.clockSkew(skew).clock(clock).observer(observer).build();
+			// OidcClient's build checked the configured algorithm; a provider removed since then fails closed at
+			// verification.
+			JwtValidator validator = JwtValidationAccess.get().buildWithoutRuntimeProbe(JwtValidator.withIssuer(issuer)
+					.expectedAudiences(Set.of(clientId)).jwksSource(keys).allowedAlgorithms(Set.of(algorithm))
+					.requiredClaims(Set.of("sub")).clockSkew(skew).clock(clock).observer(observer));
 			token = microsoftEntra ? JwtValidationAccess.get().validateMicrosoftEntraUserInfo(validator, compact, issuer, deadline::remainingNanos)
 					: JwtValidationAccess.get().validateUserInfo(validator, compact, deadline::remainingNanos);
 		} catch (JoseException invalid) { throw OidcValidationException.fromUserInfoJoseReason(invalid.getReason()); }

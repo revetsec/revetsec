@@ -54,6 +54,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.AlgorithmParameters;
 import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.cert.X509Certificate;
@@ -63,6 +64,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECFieldFp;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.ECParameterSpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -75,9 +77,10 @@ import java.util.Optional;
  * Coverage-guided checks for JSON Web Key and JWK Set parsing (M2 plan, M2-7 and "Keys"; exit criterion 7; INV-J3,
  * INV-J5, INV-C6): {@link JwksParser}, {@link JwkParser} and the public {@link Jwks} over them.
  * <p>
- * The oracle is written here from RFC 7517 (sections 4 and 5), RFC 7518 (section 6), RFC 8037 (section 2), RFC 7638
- * (section 3) and the plan's twelve key rules, in their order. It has its own canonical base64url and padded Base64
- * decoders (RFC 4648 sections 4 and 5), and decides the key rules in {@link BigInteger} arithmetic of its own:
+ * The oracle is written here from RFC 7517 (sections 4 and 5), RFC 7518 (section 6), RFC 8037 (section 2), RFC 9964
+ * (sections 3 and 6), RFC 9881 (section 4), RFC 7638 (section 3) and {@link JwkParser}'s thirteen key rules, in their
+ * order. It has its own canonical base64url and padded Base64 decoders (RFC 4648 sections 4 and 5), and decides the key
+ * rules in {@link BigInteger} arithmetic of its own:
  * <ul>
  *   <li>RSA: minimal unsigned integers, an odd modulus of 2,048 to 16,384 bits, an odd exponent from 65,537 to below
  *   2<sup>32</sup>, and the ROCA fingerprint, tested as membership of {@code n mod p} in the subgroup that 65,537
@@ -87,6 +90,13 @@ import java.util.Optional;
  *   <li>Ed25519: the RFC 8032 section 5.1.3 decoding, with the square root taken by Atkin's method for primes
  *   {@code 5 mod 8} and quadratic residuosity by Euler's criterion, then the small-order test as
  *   {@code [8]P = (0, 1)} in twisted Edwards arithmetic;</li>
+ *   <li>ML-DSA ({@code AKP}): a required {@code alg} that names an ML-DSA parameter set, a {@code pub} of exactly
+ *   that set's length in characters, then in octets; then rule 11's degenerate-key clause, with the octets after the
+ *   32-octet seed read as one little-endian {@link BigInteger} whose bits {@code 10i} to {@code 10i + 9} are
+ *   coefficient {@code i}, and the key {@code WEAK_KEY} when at least half of the coefficients lie within 63 of 0, 512
+ *   or 1,023, before the runtime is consulted; then the runtime's own decoding, by a direct JCA lookup of the set's
+ *   {@code KeyFactory}, of a SubjectPublicKeyInfo this class writes in DER from the RFC 9881 object identifiers, to
+ *   exactly that encoding ({@code UNAVAILABLE_ALGORITHM} otherwise, as on a runtime without ML-DSA);</li>
  *   <li>the RFC 7638 thumbprint from the required members in lexicographic order, hashed with the JDK's SHA-256.</li>
  * </ul>
  * The document's JSON text is parsed with {@link JsonCodec}, and an {@code x5c} certificate with {@link Pem}, which
@@ -114,7 +124,17 @@ public class JwkFuzzTests {
 	private static final List<BigInteger> ED25519_SMALL_ORDER_Y = smallOrderYCoordinates();
 
 	/**
-	 * RFC 7518 section 3.1, RFC 8037 section 3.1 and RFC 9864: every {@code alg} Revetsec knows, spelled exactly.
+	 * RFC 9964 section 5 and RFC 9881 section 4: each ML-DSA algorithm's raw public-key length in octets and the last
+	 * arc of its object identifier, 2.16.840.1.101.3.4.3.17 to .19.
+	 */
+	private static final Map<JwsAlgorithm, MlDsaFacts> ML_DSA = Map.of(
+			JwsAlgorithm.ML_DSA_44, new MlDsaFacts("ML-DSA-44", 1_312, 17),
+			JwsAlgorithm.ML_DSA_65, new MlDsaFacts("ML-DSA-65", 1_952, 18),
+			JwsAlgorithm.ML_DSA_87, new MlDsaFacts("ML-DSA-87", 2_592, 19));
+
+	/**
+	 * RFC 7518 section 3.1, RFC 8037 section 3.1, RFC 9864 and RFC 9964 section 5: every {@code alg} Revetsec knows,
+	 * spelled exactly.
 	 */
 	private static final Map<String, JwsAlgorithm> WIRE_VALUES = Map.ofEntries(Map.entry("RS256", JwsAlgorithm.RS256),
 			Map.entry("RS384", JwsAlgorithm.RS384), Map.entry("RS512", JwsAlgorithm.RS512),
@@ -123,7 +143,8 @@ public class JwkFuzzTests {
 			Map.entry("ES384", JwsAlgorithm.ES384), Map.entry("ES512", JwsAlgorithm.ES512),
 			Map.entry("Ed25519", JwsAlgorithm.ED25519), Map.entry("EdDSA", JwsAlgorithm.EDDSA),
 			Map.entry("HS256", JwsAlgorithm.HS256), Map.entry("HS384", JwsAlgorithm.HS384),
-			Map.entry("HS512", JwsAlgorithm.HS512));
+			Map.entry("HS512", JwsAlgorithm.HS512), Map.entry("ML-DSA-44", JwsAlgorithm.ML_DSA_44),
+			Map.entry("ML-DSA-65", JwsAlgorithm.ML_DSA_65), Map.entry("ML-DSA-87", JwsAlgorithm.ML_DSA_87));
 
 	/**
 	 * The default JWKS limits (256 KiB, 100 keys), which {@link Jwks#fromJsonResult} uses too, and tight ones.
@@ -138,7 +159,7 @@ public class JwkFuzzTests {
 	/**
 	 * {@link JwksParser#parse(byte[], int, int)} rejects exactly the documents the oracle rejects (too large, not
 	 * strict JSON, no {@code keys} array, too many elements, an element that is not an object) with {@code KEY_SET},
-	 * and otherwise keeps every key the twelve rules accept, in order, and skips each other key with the reason of the
+	 * and otherwise keeps every key the thirteen rules accept, in order, and skips each other key with the reason of the
 	 * first rule it breaks, at its index. Every object anywhere in the document, taken as a JWK, gets the oracle's
 	 * verdict from {@link JwkParser#parse}. The public {@link Jwks#fromJsonResult} agrees on the same text, its keys
 	 * escape the {@code kid} in {@code toString}, and a {@link StaticJwksSource} needs one usable key.
@@ -360,7 +381,7 @@ public class JwkFuzzTests {
 	}
 
 	/**
-	 * The twelve key rules, in order (plan "Keys").
+	 * The thirteen key rules, in order ({@link JwkParser}'s class documentation).
 	 */
 	private static @NonNull KeyOutcome expectedKey(@NonNull JsonObject jwk) {
 		Map<String, JsonValue> members = jwk.getMembers();
@@ -374,13 +395,16 @@ public class JwkFuzzTests {
 		if (keyType.equals("oct"))
 			return KeyOutcome.skipped(JwkSkipReason.SYMMETRIC_KEY);
 
-		if (!keyType.equals("RSA") && !keyType.equals("EC") && !keyType.equals("OKP"))
+		if (!keyType.equals("RSA") && !keyType.equals("EC") && !keyType.equals("OKP") && !keyType.equals("AKP"))
 			return KeyOutcome.skipped(JwkSkipReason.UNSUPPORTED_KEY_TYPE);
 
-		// 3.
+		// 3, with RFC 9964 section 3's private member, which only an AKP key refuses.
 		for (String name : PRIVATE_MEMBERS)
 			if (members.containsKey(name))
 				return KeyOutcome.skipped(JwkSkipReason.PRIVATE_KEY_MEMBERS);
+
+		if (keyType.equals("AKP") && members.containsKey("priv"))
+			return KeyOutcome.skipped(JwkSkipReason.PRIVATE_KEY_MEMBERS);
 
 		// 4: RFC 7517 sections 4.2 and 4.3.
 		JsonValue use = members.get("use");
@@ -428,8 +452,8 @@ public class JwkFuzzTests {
 				return KeyOutcome.skipped(JwkSkipReason.ALGORITHM_MISMATCH);
 		}
 
-		// 6.
-		if (!keyType.equals("RSA") && members.get("crv") instanceof JsonString curve
+		// 6: an RSA or AKP key has no curve, so its crv is ignored.
+		if ((keyType.equals("EC") || keyType.equals("OKP")) && members.get("crv") instanceof JsonString curve
 				&& !isSupportedCurve(keyType, curve.getValue()))
 			return KeyOutcome.skipped(JwkSkipReason.UNSUPPORTED_CURVE);
 
@@ -445,10 +469,11 @@ public class JwkFuzzTests {
 		if (issuer != null && !(issuer instanceof JsonString issuerString && !issuerString.getValue().isEmpty()))
 			return KeyOutcome.skipped(JwkSkipReason.MALFORMED_KEY);
 
-		// 7 to 11, for the key material.
+		// 7 to 12, for the key material.
 		Object material = switch (keyType) {
 			case "RSA" -> rsaMaterial(members);
 			case "EC" -> ecMaterial(members);
+			case "AKP" -> akpMaterial(members, algorithm);
 			default -> ed25519Material(members);
 		};
 
@@ -457,7 +482,7 @@ public class JwkFuzzTests {
 
 		KeyMaterial key = (KeyMaterial) material;
 
-		// 12.
+		// 13.
 		JsonValue chain = members.get("x5c");
 
 		if (chain != null && !certificateHoldsKey(chain, key))
@@ -549,6 +574,54 @@ public class JwkFuzzTests {
 			return JwkSkipReason.WEAK_KEY;
 
 		return KeyMaterial.ed25519(y, xOdd);
+	}
+
+	/**
+	 * Rules 7, 11 and 12 for ML-DSA (RFC 9964 section 3): {@code alg} is required and fixes {@code pub}'s length, which
+	 * is checked in characters before the text is decoded; a key with at least half of its {@code t1} coefficients
+	 * within 63 of 0, 512 or 1,023 is {@code WEAK_KEY} whatever the runtime; then the runtime decodes the key with its
+	 * parameter set's own {@code KeyFactory} to exactly the SubjectPublicKeyInfo written here, or the key is
+	 * {@code UNAVAILABLE_ALGORITHM}. Every octet string of the right length is a valid ML-DSA encoding, so a refusal there
+	 * is never {@code MALFORMED_KEY}.
+	 */
+	private static @NonNull Object akpMaterial(@NonNull Map<@NonNull String, @NonNull JsonValue> members,
+																						 @Nullable JwsAlgorithm algorithm) {
+		MlDsaFacts facts = algorithm == null ? null : ML_DSA.get(algorithm);
+
+		// Rule 5 has already refused an alg of another family, so a present alg is always an ML-DSA one.
+		if (facts == null || !(members.get("pub") instanceof JsonString pub)
+				|| pub.getValue().length() != (facts.publicKeyLength * 8 + 5) / 6)
+			return JwkSkipReason.MALFORMED_KEY;
+
+		byte[] raw = decodeBase64Url(pub.getValue());
+
+		if (raw == null)
+			return JwkSkipReason.MALFORMED_KEY;
+
+		Assertions.assertEquals(facts.publicKeyLength, raw.length, "the oracle's length rule is wrong");
+
+		if (facts.isDegenerate(raw))
+			return JwkSkipReason.WEAK_KEY;
+
+		byte[] encoded = facts.subjectPublicKeyInfo(raw);
+
+		if (!runtimeDecodesExactly(facts.name, encoded))
+			return JwkSkipReason.UNAVAILABLE_ALGORITHM;
+
+		return KeyMaterial.mlDsa(encoded);
+	}
+
+	/**
+	 * Whether the Java runtime's own {@code KeyFactory} for {@code name}, found with no provider argument as Revetsec
+	 * finds it, decodes {@code encoded} to a key that reports format {@code X.509} and exactly that encoding.
+	 */
+	private static boolean runtimeDecodesExactly(@NonNull String name, byte @NonNull [] encoded) {
+		try {
+			PublicKey key = KeyFactory.getInstance(name).generatePublic(new X509EncodedKeySpec(encoded.clone()));
+			return "X.509".equals(key.getFormat()) && Arrays.equals(encoded, key.getEncoded());
+		} catch (GeneralSecurityException | RuntimeException e) {
+			return false;
+		}
 	}
 
 	/**
@@ -648,8 +721,9 @@ public class JwkFuzzTests {
 	}
 
 	/**
-	 * Rule 12: {@code x5c}'s first element is padded Base64 of a certificate that {@link Pem#parseCertificateDer}
-	 * accepts, and whose key is this key by value.
+	 * Rule 13: {@code x5c}'s first element is padded Base64 of a certificate that {@link Pem#parseCertificateDer}
+	 * accepts, and whose key is this key by value: for ML-DSA, a key that reports format {@code X.509} with exactly the
+	 * same encoding.
 	 */
 	private static boolean certificateHoldsKey(@NonNull JsonValue chain, @NonNull KeyMaterial key) {
 		if (!(chain instanceof JsonArray certificates) || certificates.getElements().isEmpty()
@@ -671,14 +745,16 @@ public class JwkFuzzTests {
 
 	/**
 	 * RFC 7638 section 3: the required members of the key type, in lexicographic order, with no whitespace, hashed with
-	 * SHA-256 and written as unpadded base64url. The values are canonical base64url and curve names, so none needs
-	 * escaping.
+	 * SHA-256 and written as unpadded base64url; for {@code AKP}, {@code alg}, {@code kty} and {@code pub} (RFC 9964
+	 * section 6). The values are canonical base64url, curve names and algorithm names, so none needs escaping.
 	 */
 	private static @NonNull String thumbprint(@NonNull Map<@NonNull String, @NonNull JsonValue> members, @NonNull String keyType) {
 		String canonical = switch (keyType) {
 			case "RSA" -> "{\"e\":\"" + string(members, "e") + "\",\"kty\":\"RSA\",\"n\":\"" + string(members, "n") + "\"}";
 			case "EC" -> "{\"crv\":\"" + string(members, "crv") + "\",\"kty\":\"EC\",\"x\":\"" + string(members, "x")
 					+ "\",\"y\":\"" + string(members, "y") + "\"}";
+			case "AKP" -> "{\"alg\":\"" + string(members, "alg") + "\",\"kty\":\"AKP\",\"pub\":\"" + string(members, "pub")
+					+ "\"}";
 			default -> "{\"crv\":\"" + string(members, "crv") + "\",\"kty\":\"OKP\",\"x\":\"" + string(members, "x") + "\"}";
 		};
 
@@ -707,6 +783,7 @@ public class JwkFuzzTests {
 			case ES256, ES384, ES512 -> "EC";
 			case ED25519, EDDSA -> "OKP";
 			case HS256, HS384, HS512 -> "oct";
+			case ML_DSA_44, ML_DSA_65, ML_DSA_87 -> "AKP";
 		};
 	}
 
@@ -1218,7 +1295,7 @@ public class JwkFuzzTests {
 	}
 
 	/**
-	 * A key's public values, compared with a JCA key by value.
+	 * A key's public values, compared with a JCA key by value; for ML-DSA, its exact SubjectPublicKeyInfo.
 	 */
 	@Immutable
 	private static final class KeyMaterial {
@@ -1227,6 +1304,7 @@ public class JwkFuzzTests {
 		private final BigInteger first;
 		private final BigInteger second;
 		private final boolean xOdd;
+		private final byte[] mlDsaEncoding;
 
 		private KeyMaterial(@Nullable String curve, @Nullable NamedCurve ecCurve, @NonNull BigInteger first, @Nullable BigInteger second, boolean xOdd) {
 			this.curve = curve;
@@ -1234,6 +1312,16 @@ public class JwkFuzzTests {
 			this.first = first;
 			this.second = second;
 			this.xOdd = xOdd;
+			this.mlDsaEncoding = null;
+		}
+
+		private KeyMaterial(byte @NonNull [] mlDsaEncoding) {
+			this.curve = null;
+			this.ecCurve = null;
+			this.first = BigInteger.ZERO;
+			this.second = null;
+			this.xOdd = false;
+			this.mlDsaEncoding = mlDsaEncoding.clone();
 		}
 
 		private static @NonNull KeyMaterial rsa(@NonNull BigInteger n, @NonNull BigInteger e) {
@@ -1248,8 +1336,15 @@ public class JwkFuzzTests {
 			return new KeyMaterial("Ed25519", null, y, null, xOdd);
 		}
 
+		private static @NonNull KeyMaterial mlDsa(byte @NonNull [] encoded) {
+			return new KeyMaterial(encoded);
+		}
+
 		private boolean isSameKey(@NonNull PublicKey key) {
 			try {
+				if (this.mlDsaEncoding != null)
+					return "X.509".equals(key.getFormat()) && Arrays.equals(this.mlDsaEncoding, key.getEncoded());
+
 				if (this.curve == null)
 					return key instanceof RSAPublicKey rsa && rsa.getModulus().equals(this.first)
 							&& rsa.getPublicExponent().equals(this.second);
@@ -1263,6 +1358,117 @@ public class JwkFuzzTests {
 			} catch (RuntimeException e) {
 				return false;
 			}
+		}
+	}
+
+	/**
+	 * One ML-DSA parameter set as the oracle knows it, with a DER writer of its own for the set's SubjectPublicKeyInfo
+	 * (RFC 9881 section 4: an AlgorithmIdentifier of the bare object identifier, without parameters, and the raw key as
+	 * a BIT STRING with no unused bits) and a reading of its own of the packed {@code t1} coefficients.
+	 */
+	@Immutable
+	private static final class MlDsaFacts {
+		private static final int SEED_LENGTH = 32;
+		private static final int COEFFICIENT_BITS = 10;
+		private static final int LARGEST_COEFFICIENT = 1_023;
+		private static final int MIDDLE = 512;
+		private static final int BAND_HALF_WIDTH = 63;
+
+		private final String name;
+		private final int publicKeyLength;
+		private final int lastArc;
+
+		private MlDsaFacts(@NonNull String name, int publicKeyLength, int lastArc) {
+			this.name = name;
+			this.publicKeyLength = publicKeyLength;
+			this.lastArc = lastArc;
+		}
+
+		/**
+		 * Rule 11's degenerate-key clause, read bit by bit: {@code t1} is the octets after the seed as one little-endian
+		 * integer, coefficient {@code i} is its bits {@code 10i} to {@code 10i + 9}, and there are as many coefficients
+		 * as those octets hold. The key is degenerate when at least half of them lie within 63 of 0, 512 or 1,023.
+		 */
+		private boolean isDegenerate(byte @NonNull [] raw) {
+			byte[] bigEndian = new byte[raw.length - SEED_LENGTH];
+
+			for (int index = 0; index < bigEndian.length; ++index)
+				bigEndian[index] = raw[raw.length - 1 - index];
+
+			BigInteger packed = new BigInteger(1, bigEndian);
+			int coefficients = bigEndian.length * 8 / COEFFICIENT_BITS;
+			int inBand = 0;
+
+			for (int index = 0; index < coefficients; ++index) {
+				int coefficient = 0;
+
+				for (int bit = 0; bit < COEFFICIENT_BITS; ++bit)
+					if (packed.testBit(COEFFICIENT_BITS * index + bit))
+						coefficient |= 1 << bit;
+
+				boolean nearZero = coefficient <= BAND_HALF_WIDTH;
+				boolean nearMiddle = Math.abs(coefficient - MIDDLE) <= BAND_HALF_WIDTH;
+				boolean nearLargest = LARGEST_COEFFICIENT - coefficient <= BAND_HALF_WIDTH;
+
+				if (nearZero || nearMiddle || nearLargest)
+					++inBand;
+			}
+
+			return 2 * inBand >= coefficients;
+		}
+
+		private byte @NonNull [] subjectPublicKeyInfo(byte @NonNull [] raw) {
+			byte[] algorithm = der(0x30, der(0x06, objectIdentifier(2, 16, 840, 1, 101, 3, 4, 3, this.lastArc)));
+			byte[] key = der(0x03, concat(new byte[1], raw));
+			return der(0x30, concat(algorithm, key));
+		}
+
+		/**
+		 * X.690 section 8.19: the first two arcs in one subidentifier, then each arc in base 128, high bit set on every
+		 * octet but the last.
+		 */
+		private static byte @NonNull [] objectIdentifier(int @NonNull ... arcs) {
+			ByteArrayOutputStream octets = new ByteArrayOutputStream();
+			List<Integer> subidentifiers = new ArrayList<>();
+			subidentifiers.add(arcs[0] * 40 + arcs[1]);
+
+			for (int index = 2; index < arcs.length; ++index)
+				subidentifiers.add(arcs[index]);
+
+			for (int subidentifier : subidentifiers) {
+				int shift = 28;
+
+				while (shift > 0 && (subidentifier >>> shift) == 0)
+					shift -= 7;
+
+				for (; shift > 0; shift -= 7)
+					octets.write(0x80 | ((subidentifier >>> shift) & 0x7F));
+
+				octets.write(subidentifier & 0x7F);
+			}
+
+			return octets.toByteArray();
+		}
+
+		/**
+		 * X.690 section 8.1: a tag, a definite length in the short or long form, then the content.
+		 */
+		private static byte @NonNull [] der(int tag, byte @NonNull [] content) {
+			ByteArrayOutputStream octets = new ByteArrayOutputStream();
+			octets.write(tag);
+
+			if (content.length < 0x80) {
+				octets.write(content.length);
+			} else {
+				int lengthOctets = content.length < 0x100 ? 1 : content.length < 0x10000 ? 2 : 3;
+				octets.write(0x80 | lengthOctets);
+
+				for (int index = lengthOctets - 1; index >= 0; --index)
+					octets.write((content.length >>> (8 * index)) & 0xFF);
+			}
+
+			octets.writeBytes(content);
+			return octets.toByteArray();
 		}
 	}
 

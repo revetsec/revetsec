@@ -23,7 +23,10 @@ import com.revetsec.internal.crypto.EcCurve;
 import com.revetsec.internal.crypto.EcPublicKeys;
 import com.revetsec.internal.crypto.EcdsaSignatures;
 import com.revetsec.internal.crypto.Ed25519PublicKeys;
+import com.revetsec.internal.crypto.EntropySource;
 import com.revetsec.internal.crypto.KeyRejectedException;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
+import com.revetsec.internal.crypto.MlDsaPublicKeys;
 import com.revetsec.internal.crypto.RsaPublicKeys;
 import com.revetsec.internal.crypto.SignatureVerifier;
 import com.revetsec.internal.crypto.VerifyResult;
@@ -50,6 +53,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.security.interfaces.ECPublicKey;
@@ -66,18 +70,22 @@ import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PSSParameterSpec;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.concurrent.locks.ReentrantLock;
 import static java.util.Objects.requireNonNull;
 
 /**
  * Signs compact JWS credentials with one application-owned key pair and one fixed algorithm.
- * PS256, PS384, PS512, RS256, RS384, RS512, ES256, ES384 and Ed25519 are supported. Each operation uses fresh JCA engines and verifies its actual signature
- * against the checked public projection before releasing any credential. Provider selection is left to JCA;
- * no fallback or provider configuration change is made.
+ * PS256, PS384, PS512, RS256, RS384, RS512, ES256, ES384, Ed25519, ML-DSA-44, ML-DSA-65 and ML-DSA-87 are supported.
+ * Each operation uses fresh JCA engines and verifies its actual signature against the checked public projection
+ * before releasing any credential. Provider selection is left to JCA; no fallback or provider configuration change is
+ * made.
  * <p>
  * The private key is retained by reference, may be opaque or nonexportable, and is never encoded or returned.
  * Applications own its persistent storage, registration and rotation. Construction makes structural checks only:
  * it never signs, probes the pair or invokes a JCA provider. Explicit {@link #warmUp(Duration)} probes the pair
- * without creating a credential.
+ * without creating a credential. ML-DSA signing also needs a Java runtime that provides the selected parameter set.
+ * On one that does not, construction still succeeds and every operation fails with
+ * {@link JwsSigningException.Reason#SIGNING_UNAVAILABLE}, so call {@link #warmUp(Duration)} at startup.
  * <p>
  * Operations run on the caller thread and measure their remaining budget with monotonic time. They discard late
  * output but cannot preempt a trusted provider that hangs: bounded completion requires cooperative providers.
@@ -103,6 +111,15 @@ public final class JwsSigner {
 	private final @NonNull JwsAlgorithm algorithm;
 	// Ed25519 is a pure JCA operation with no caller-supplied digest/prehash parameter.
 	private final @Nullable HashAlgorithm hash;
+	// ML-DSA is a pure JCA operation: the parameter set fixes the engine and the signature length, with no
+	// caller-supplied hash or context.
+	private final @Nullable MlDsaParameterSet mlDsa;
+	// ML-DSA is hedged where the provider uses the supplied randomness: each operation passes the engine this
+	// signer's own source (plan R6), revising R-SIG-4 step 2. Constructing a SecureRandom invokes the JCA, which
+	// construction never does (D12), so the source is created at the first ML-DSA operation and kept for every
+	// later one. RSA, EC and Ed25519 signers never create one. Guarded by randomLock.
+	private final @NonNull ReentrantLock randomLock = new ReentrantLock();
+	private @Nullable EntropySource entropy;
 
 	private JwsSigner(@NonNull PrivateKey privateKey, @NonNull PublicProjection publicKey,
 			@NonNull JwsAlgorithm algorithm) {
@@ -117,6 +134,7 @@ public final class JwsSigner {
 		this.ecCurve = ecCurve;
 		this.algorithm = algorithm;
 		this.hash = Algorithms.findHash(algorithm).orElse(null);
+		this.mlDsa = Algorithms.findMlDsaParameterSet(algorithm).orElse(null);
 	}
 
 	/**
@@ -229,6 +247,60 @@ public final class JwsSigner {
 	}
 
 	/**
+	 * Returns a signer for pure ML-DSA (RFC 9964) with the given parameter set, after exact structural checks of its
+	 * public key. Both keys must report the algorithm {@code ML-DSA} or the selected parameter set's name, compared
+	 * without regard to ASCII case. The public key must report format {@code X.509} and encode exactly the
+	 * SubjectPublicKeyInfo of {@code algorithm}'s parameter set (RFC 9881 section 4): its algorithm identifier with
+	 * absent parameters, then the 1,312-, 1,952- or 2,592-byte public key with no unused bits. Its encoding is read
+	 * once and copied, without invoking JCA. A public key is refused as weak (see {@link JwkSkipReason#WEAK_KEY}) only
+	 * if at least half of its packed {@code t1} coefficients lie within 63 of 0, 512 or 1,023.
+	 * <p>
+	 * The private key may remain opaque or nonexportable. Its bytes are never read, so neither pair agreement nor its
+	 * parameter set can be checked here. Every operation checks both: it signs with the selected parameter set's own
+	 * JCA engine and verifies the signature against the checked public key before releasing anything.
+	 * <p>
+	 * Construction invokes no JCA provider. On a Java runtime that does not provide the selected parameter set, every
+	 * operation fails with {@link JwsSigningException.Reason#SIGNING_UNAVAILABLE}; call {@link #warmUp(Duration)} at
+	 * startup to find out early. Signatures use an empty context and are hedged: every operation passes the provider
+	 * this signer's own {@link SecureRandom}, a platform default created at its first operation, so two signatures of
+	 * the same input differ. A provider that ignores the supplied randomness and has none of its own would still sign
+	 * deterministically; only the Java runtime's own provider and Bouncy Castle's have been tested. Revetsec offers no
+	 * option for deterministic signing or HashML-DSA.
+	 *
+	 * @param privateKey the application-owned private key, retained by reference without encoding
+	 * @param publicKey  the matching public key, whose encoding is copied and checked
+	 * @param algorithm  exactly ML-DSA-44, ML-DSA-65 or ML-DSA-87
+	 * @return the signer
+	 * @throws NullPointerException     if a required argument is null
+	 * @throws IllegalArgumentException if the algorithm is not an ML-DSA algorithm, or a supplied key reports another
+	 *                                  algorithm, is structurally invalid, belongs to another parameter set or is weak
+	 * @since 1.1.0
+	 */
+	@CheckReturnValue
+	public static @NonNull JwsSigner fromMlDsaKeyPair(@NonNull PrivateKey privateKey, @NonNull PublicKey publicKey,
+			@NonNull JwsAlgorithm algorithm) {
+		requireNonNull(privateKey);
+		requireNonNull(publicKey);
+		requireNonNull(algorithm);
+		MlDsaParameterSet set = Algorithms.findMlDsaParameterSet(algorithm).orElseThrow(JwsSigner::invalidMlDsaKey);
+		try {
+			if (!Algorithms.isMlDsaKeyName(privateKey.getAlgorithm(), set)
+					|| !Algorithms.isMlDsaKeyName(publicKey.getAlgorithm(), set))
+				throw invalidMlDsaKey();
+			// The format and encoding are read once; the checks and the snapshot use the same copy.
+			byte[] encoded = MlDsaPublicKeys.findEncoded(publicKey).orElseThrow(JwsSigner::invalidMlDsaKey);
+			if (MlDsaParameterSet.findByEncoded(encoded).orElse(null) != set)
+				throw invalidMlDsaKey();
+			// The degenerate-key rule that the key-set parser and the publisher also apply, without JCA.
+			MlDsaPublicKeys.requireNotDegenerate(set, set.rawPublicKey(encoded));
+			return new JwsSigner(privateKey, new MlDsaPublicProjection(encoded), algorithm, set.getSignatureLength(),
+					null);
+		} catch (KeyRejectedException | RuntimeException failure) {
+			throw invalidMlDsaKey();
+		}
+	}
+
+	/**
 	 * Returns the one selected signing algorithm.
 	 * @return the selected signing algorithm
 	 * @since 1.0.0
@@ -236,8 +308,11 @@ public final class JwsSigner {
 	public @NonNull JwsAlgorithm getAlgorithm() { return this.algorithm; }
 
 	/**
-	 * Returns the stable, inspectable checked public projection. It does not expose private material, and its
-	 * encoding and format are absent; applications retain their original public key when an encoded key is needed.
+	 * Returns the stable, inspectable checked public projection. It does not expose private material. For RSA, EC and
+	 * Ed25519 keys its encoding and format are absent; applications retain their original public key when an encoded
+	 * key is needed. For ML-DSA keys its format is {@code X.509}, its encoding is a copy of the checked
+	 * SubjectPublicKeyInfo, and its algorithm is {@code ML-DSA}, because the Java 17 API that Revetsec targets has no
+	 * typed ML-DSA key interface; a JCA provider reads the key from that encoding.
 	 * @return the checked public key
 	 * @since 1.0.0
 	 */
@@ -355,6 +430,8 @@ public final class JwsSigner {
 	/**
 	 * Explicitly signs and verifies a fixed internal noncredential probe without returning a credential.
 	 * It runs on the caller thread; trusted providers must cooperate with the budget (see the class description).
+	 * For ML-DSA it also reports, as {@link JwsSigningException.Reason#SIGNING_UNAVAILABLE}, a Java runtime that does
+	 * not provide the selected parameter set or a private key of another parameter set.
 	 * @param remainingBudget the caller's remaining monotonic budget
 	 * @throws NullPointerException if remainingBudget is null
 	 * @throws JwsSigningException if signing, pair verification or the budget fails
@@ -484,10 +561,14 @@ public final class JwsSigner {
 		checkBudget(deadline);
 		byte[] signature;
 		try {
-			Signature engine = Signature.getInstance(this.algorithm == JwsAlgorithm.ED25519 ? "Ed25519"
+			Signature engine = Signature.getInstance(this.mlDsa != null ? this.mlDsa.getStandardName()
+					: this.algorithm == JwsAlgorithm.ED25519 ? "Ed25519"
 					: this.ecCurve != null ? hash().getEcdsaSignatureName()
 					: isRsaPss(this.algorithm) ? "RSASSA-PSS" : hash().getRsaSignatureName());
-			engine.initSign(this.privateKey);
+			// ML-DSA passes this signer's SecureRandom: hedged where the provider uses it, possibly deterministic
+			// where it does not. The other algorithms keep the provider's own randomness, where they use any.
+			if (this.mlDsa != null) mlDsaEntropy().initSign(engine, this.privateKey);
+			else engine.initSign(this.privateKey);
 			checkBudget(deadline);
 			if (isRsaPss(this.algorithm)) engine.setParameter(hash().getPssParameterSpec());
 			checkBudget(deadline);
@@ -507,7 +588,9 @@ public final class JwsSigner {
 		}
 		try {
 			checkBudget(deadline);
-			VerifyResult result = this.algorithm == JwsAlgorithm.ED25519
+			VerifyResult result = this.mlDsa != null
+					? SignatureVerifier.verifyMlDsa(this.mlDsa, this.publicKey, input, signature)
+					: this.algorithm == JwsAlgorithm.ED25519
 					? SignatureVerifier.verifyEd25519(this.publicKey, input, signature)
 					: this.ecCurve != null
 					? SignatureVerifier.verifyEcdsa(this.ecCurve, hash(), this.publicKey, input, signature)
@@ -525,6 +608,23 @@ public final class JwsSigner {
 	}
 
 	private @NonNull HashAlgorithm hash() { return requireNonNull(this.hash); }
+
+	// The randomness source that hedged ML-DSA signing hands the engine: this signer's own, created at its first use.
+	// A source that cannot be created propagates to the caller's SIGNING_UNAVAILABLE mapping and is not kept, so a
+	// later operation tries again.
+	private @NonNull EntropySource mlDsaEntropy() {
+		this.randomLock.lock();
+		try {
+			EntropySource source = this.entropy;
+			if (source == null) {
+				source = EntropySource.fromDefaults();
+				this.entropy = source;
+			}
+			return source;
+		} finally {
+			this.randomLock.unlock();
+		}
+	}
 
 	private static boolean ed25519Algorithm(@Nullable String algorithm) {
 		return "Ed25519".equalsIgnoreCase(algorithm) || "EdDSA".equalsIgnoreCase(algorithm);
@@ -632,6 +732,9 @@ public final class JwsSigner {
 	private static @NonNull IllegalArgumentException invalidEd25519Key() {
 		return new IllegalArgumentException("The Ed25519 signing key is invalid.");
 	}
+	private static @NonNull IllegalArgumentException invalidMlDsaKey() {
+		return new IllegalArgumentException("The ML-DSA signing key or algorithm is invalid.");
+	}
 	private static @NonNull IllegalArgumentException invalidInput() {
 		return new IllegalArgumentException("The JWS signing input is invalid.");
 	}
@@ -648,6 +751,20 @@ public final class JwsSigner {
 		@Override public @Nullable String getFormat() { return null; }
 		@Override public byte @Nullable [] getEncoded() { return null; }
 		@Override public @NonNull String toString() { return "Ed25519PublicKey{material=<redacted>}"; }
+	}
+
+	// A JCA provider reads this foreign key through its encoding, so the projection carries it; without one, providers
+	// refuse the key as unextractable.
+	@Immutable
+	private static final class MlDsaPublicProjection implements PublicKey {
+		private static final long serialVersionUID = 1L;
+		// The exact SubjectPublicKeyInfo, never exposed.
+		private final byte @NonNull [] encoded;
+		private MlDsaPublicProjection(byte @NonNull [] encoded) { this.encoded = encoded; }
+		@Override public @NonNull String getAlgorithm() { return MlDsaParameterSet.FAMILY_NAME; }
+		@Override public @NonNull String getFormat() { return "X.509"; }
+		@Override public byte @NonNull [] getEncoded() { return this.encoded.clone(); }
+		@Override public @NonNull String toString() { return "MlDsaPublicKey{material=<redacted>}"; }
 	}
 
 	@Immutable

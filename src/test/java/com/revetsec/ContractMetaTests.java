@@ -52,6 +52,11 @@ final class ContractMetaTests {
 	private static final String SIGNATURE_NAME_FIXTURE = "com/revetsec/internal/crypto/SignatureNameFixture.java";
 	private static final String PROVIDED_ANNOTATION_FIXTURE = "com/revetsec/ProvidedAnnotationFixture.java";
 	private static final String TEST_HOOK_CALLER_FIXTURE = "com/revetsec/jose/TestHookCallerFixture.java";
+	private static final String ALGORITHM_SET_FIXTURE = "com/revetsec/internal/jose/AlgorithmSetFixture.java";
+	private static final String ALGORITHM_COMPLEMENT_FIXTURE = "com/revetsec/oauth/AlgorithmComplementFixture.java";
+	private static final String ML_DSA_NAME_FIXTURE = "com/revetsec/internal/crypto/MlDsaNameFixture.java";
+	private static final String JWS_ALGORITHM_FIXTURE = "com/revetsec/jose/JwsAlgorithm.java";
+	private static final String VERIFICATION_KEY_FIXTURE = "com/revetsec/internal/jose/VerificationKeyFixture.java";
 
 	/**
 	 * Reviewed-exception lists for the public-api fixture, in place of the real ones: entries in the binary-name form
@@ -494,6 +499,25 @@ final class ContractMetaTests {
 				45, 50, 84, 86);
 		// Each branch of a conditional or switch initializer is checked, and EnumSet.of is not an immutable factory.
 		expect(expected, "mutable-static", MUTABLE_STATIC_BRANCHES_FIXTURE, 35, 36, 37, 38, 42, 48, 54, 55, 56);
+		// R-PROT-3: a set of every JwsAlgorithm everywhere but oidc/OidcLogoutSupport.java (whose allOf, range and
+		// values are the controls); a complement in jose, internal.jose, oauth and oidc, but not in the root package
+		// (ComplementScopeControlFixture.java).
+		expect(expected, "jws-algorithm-enumeration", ALGORITHM_SET_FIXTURE, 25, 41, 42, 44, 45, 46, 48, 49);
+		expect(expected, "jws-algorithm-enumeration", ALGORITHM_COMPLEMENT_FIXTURE, 30);
+		expect(expected, "algorithm-set-complement", ALGORITHM_SET_FIXTURE, 50);
+		expect(expected, "algorithm-set-complement", ALGORITHM_COMPLEMENT_FIXTURE, 31);
+		expect(expected, "algorithm-set-complement", JWS_ALGORITHM_FIXTURE, 49);
+		expect(expected, "algorithm-set-complement", SourcePolicyTests.OIDC_LOGOUT_SUPPORT, 37);
+		// R-PROT-5: lines 36 and 37 are the expression's, the rest string constants. jose/JwsAlgorithm.java and
+		// internal/crypto/MlDsaParameterSet.java spell the names unreported; the expression still applies to the first.
+		expect(expected, "ml-dsa-engine-name", ML_DSA_NAME_FIXTURE, 33, 36, 37, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+				50, 51);
+		expect(expected, "ml-dsa-engine-name", JWS_ALGORITHM_FIXTURE, 50);
+		// R-KEY-3: a VerificationKey built by new, by a constructor reference and by its qualified name, and
+		// SignatureVerifier.verifyMlDsa called and referenced, beside internal/jose/JwkParser.java and JwsVerifier.java
+		// and jose/JwsSigner.java, which do the same unreported.
+		expect(expected, "verification-key-construction", VERIFICATION_KEY_FIXTURE, 32, 33, 34);
+		expect(expected, "ml-dsa-verification-caller", VERIFICATION_KEY_FIXTURE, 35, 36);
 		expected.addAll(List.of(
 				MUTABLE_STATIC_ALLOWLIST + " entry \"com.revetsec.MutableStaticFixture$LookupTable#VALUES\"",
 				MUTABLE_STATIC_ALLOWLIST + " entry \"com.revetsec.MutableStaticFixture.LookupTable#UNLISTED\"",
@@ -597,6 +621,70 @@ final class ContractMetaTests {
 				+ "Ed25519PublicKeys and SignatureVerifier) may also range-check public values with BigInteger.compareTo "
 				+ "(R10, M2-7)");
 		assertNotReported(violations, "Hmac, EcdsaSignatures");
+	}
+
+	/**
+	 * Each 1.1.0 ML-DSA rule reports its own reason (R-PROT-3, R-PROT-5, R-KEY-3), and each exemption is the design's:
+	 * one file for jws-algorithm-enumeration, the allowlist packages for algorithm-set-complement, for
+	 * ml-dsa-engine-name's string constants, not its expression, the two files that define the names, JwkParser alone
+	 * for verification-key-construction, and JwsVerifier and JwsSigner for ml-dsa-verification-caller.
+	 */
+	@Test
+	void mlDsaRulesReportTheirOwnReasons() throws IOException {
+		List<String> violations = SourcePolicyTests.findViolations(fixture("source-policy"),
+				FIXTURE_MUTABLE_STATIC_ALLOWLIST);
+
+		assertReported(violations, "jws-algorithm-enumeration " + ALGORITHM_SET_FIXTURE + ":41: name the algorithms of "
+				+ "an allowlist: a set built from every JwsAlgorithm silently gains each algorithm a later release adds "
+				+ "(R-PROT-3)");
+		assertReported(violations, "algorithm-set-complement " + ALGORITHM_SET_FIXTURE + ":50: a complement silently "
+				+ "gains every constant a later release adds; name the members (R-PROT-3)");
+		String engineName = ": look up ML-DSA through MlDsaParameterSet.getStandardName(); the family name ML-DSA would "
+				+ "accept another parameter set's key (R-PROT-5)";
+		assertReported(violations, "ml-dsa-engine-name " + ML_DSA_NAME_FIXTURE + ":36" + engineName);
+		assertReported(violations, "ml-dsa-engine-name " + ML_DSA_NAME_FIXTURE + ":40" + engineName);
+		assertReported(violations, "ml-dsa-engine-name " + JWS_ALGORITHM_FIXTURE + ":50" + engineName);
+		assertReported(violations, "verification-key-construction " + VERIFICATION_KEY_FIXTURE + ":32: only JwkParser "
+				+ "builds a VerificationKey, after every key rule; the verifier relies on that and does not apply the ML-DSA "
+				+ "degenerate-key rule again (R-KEY-3)");
+		assertReported(violations, "ml-dsa-verification-caller " + VERIFICATION_KEY_FIXTURE + ":35: verify ML-DSA "
+				+ "through JwsVerifier, with a key JwkParser built, or in JwsSigner, against the public key it checked; any "
+				+ "other key may never have met the degenerate-key rule (R-KEY-3)");
+
+		assertNotReported(violations, "jws-algorithm-enumeration " + SourcePolicyTests.OIDC_LOGOUT_SUPPORT);
+		assertNotReported(violations, "ComplementScopeControlFixture");
+		assertNotReported(violations, "com/revetsec/internal/crypto/MlDsaParameterSet.java");
+		assertNotReported(violations, SourcePolicyTests.JWK_PARSER);
+		assertNotReported(violations, "com/revetsec/internal/jose/JwsVerifier.java");
+		assertNotReported(violations, "ml-dsa-verification-caller com/revetsec/jose/JwsSigner.java");
+		for (int line = 39; line <= 43; ++line)
+			assertNotReported(violations, VERIFICATION_KEY_FIXTURE + ":" + line + ":");
+		for (int line : new int[]{27, 28, 29, 42})
+			assertNotReported(violations, JWS_ALGORITHM_FIXTURE + ":" + line + ":");
+		for (int line = 55; line <= 68; ++line)
+			assertNotReported(violations, ML_DSA_NAME_FIXTURE + ":" + line + ":");
+	}
+
+	/**
+	 * ml-dsa-engine-name folds a string constant as the JCA folds an algorithm name, to upper case with
+	 * {@link java.util.Locale#ROOT} (so a long s, U+017F, reads as S), drops {@code -} and {@code _}, and compares the
+	 * whole result, so a message or a longer name that contains an ML-DSA name is not reported. The OIDs are compared
+	 * whole too, with or without one {@code OID.} prefix in either case.
+	 */
+	@Test
+	void mlDsaEngineNamesAreComparedWholeAfterTheJcaFold() {
+		String longS = String.valueOf((char) 0x017F);
+		for (String name : List.of("ML-DSA", "ml-dsa", "MLDSA", "ML_DSA", "Ml-Dsa", "ML-D" + longS + "A",
+				"ML-DSA-44", "ml-dsa-65", "ML_DSA_87", "MLDSA44", "mldsa65", "ML-D" + longS + "A-87", "ML--DSA-_65",
+				"2.16.840.1.101.3.4.3.17", "OID.2.16.840.1.101.3.4.3.18", "oid.2.16.840.1.101.3.4.3.19"))
+			Assertions.assertTrue(SourcePolicyTests.isMlDsaEngineName(name), name);
+
+		for (String name : List.of("", "ML", "DSA", "ML-DSA-128", "ML-DSA-65-ctx", "HashML-DSA-44", "ML-KEM-768",
+				"SLH-DSA-SHA2-128s", "ML DSA", "ML-DSA ", " ML-DSA-65", "ML.DSA.65", "ML-DSA-65\n",
+				"Client assertions do not support ML-DSA signers.", "SHA256withECDSA", "Ed25519",
+				"2.16.840.1.101.3.4.3.20", "2.16.840.1.101.3.4.3.1", "1.2.16.840.1.101.3.4.3.17",
+				"OID2.16.840.1.101.3.4.3.17", "OID.OID.2.16.840.1.101.3.4.3.17", " 2.16.840.1.101.3.4.3.17"))
+			Assertions.assertFalse(SourcePolicyTests.isMlDsaEngineName(name), name);
 	}
 
 	/**

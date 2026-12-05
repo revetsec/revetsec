@@ -21,6 +21,7 @@ import com.revetsec.internal.Limits;
 import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.jose.JwtValidationAccess;
 import com.revetsec.internal.ObserverDispatch;
+import com.revetsec.internal.jose.AlgorithmAvailability;
 import com.revetsec.internal.jose.Algorithms;
 import com.revetsec.internal.jose.JoseFailure;
 import com.revetsec.internal.jose.JoseHeaderPolicy;
@@ -122,6 +123,9 @@ public final class JwtValidator {
 		@Override public void warmUp(@NonNull RemoteJwksSource source, @NonNull LongSupplier remainingNanos) { source.warmUp(remainingNanos); }
 		@Override public @NonNull Jwt validate(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos) {
 			return validator.validate(compact, requireNonNull(remainingNanos));
+		}
+		@Override public @NonNull JwtValidator buildWithoutRuntimeProbe(JwtValidator.@NonNull Builder builder) {
+			return requireNonNull(builder).build(false);
 		}
 	}
 
@@ -380,6 +384,11 @@ public final class JwtValidator {
 		 * {@code PS256}, needs keys that name their {@code alg}. Microsoft Entra ID publishes RSA keys without
 		 * {@code alg}, so they stop verifying if a second RSA algorithm is allowed (see the supported-algorithms
 		 * document).
+		 * <p>
+		 * The ML-DSA algorithms are never allowed by default. Allowing one requires a Java runtime that provides its
+		 * parameter set, or {@link #build()} fails. An ML-DSA key verifies only the parameter set that its required
+		 * {@code alg} names, so allowing several never lets one key serve another. ML-DSA tokens are large: the
+		 * signature alone is 3,227, 4,412 or 6,170 characters.
 		 *
 		 * @param allowedAlgorithms at least one algorithm, and no HMAC algorithm: this validator verifies only with
 		 *                          public keys. {@code null} restores the default, {@code RS256}. The set is copied
@@ -497,7 +506,8 @@ public final class JwtValidator {
 		}
 
 		/**
-		 * Builds the validator. It does no I/O, even over a remote key source.
+		 * Builds the validator. It does no I/O, even over a remote key source. It checks that the Java runtime provides
+		 * every allowed ML-DSA parameter set and never substitutes another algorithm.
 		 *
 		 * @return a new validator
 		 * @throws IllegalArgumentException if a value is out of range: an empty set of algorithms or audiences, an
@@ -505,12 +515,23 @@ public final class JwtValidator {
 		 *                                  media type without parameters, a required type with no allowed type, a clock
 		 *                                  skew or token length out of range; or if any audience is accepted and expected
 		 *                                  audiences are set too
-		 * @throws IllegalStateException    if no key source is set, or no expected audiences are set and any audience is
-		 *                                  not accepted
+		 * @throws IllegalStateException    if no key source is set; if no expected audiences are set and any audience is
+		 *                                  not accepted; or if this Java runtime does not provide the parameter set of
+		 *                                  an allowed ML-DSA algorithm
 		 * @since 1.0.0
 		 */
 		@NonNull
 		public JwtValidator build() {
+			return build(true);
+		}
+
+		/**
+		 * Builds the validator, with the runtime check for allowed ML-DSA algorithms only when {@code probeRuntime} is
+		 * set. Internal builds whose algorithms a public builder already checked pass {@code false}, so a provider that
+		 * disappears later fails at verification, closed, instead of at a lazy build.
+		 */
+		@NonNull
+		private JwtValidator build(boolean probeRuntime) {
 			Set<JwsAlgorithm> algorithms = this.allowedAlgorithms == null ? DEFAULT_ALLOWED_ALGORITHMS
 					: this.allowedAlgorithms;
 			if (algorithms.isEmpty())
@@ -543,6 +564,8 @@ public final class JwtValidator {
 				throw new IllegalStateException("A JwtValidator needs a JSON Web Key source.");
 			if (!anyAudience && this.expectedAudiences == null)
 				throw new IllegalStateException("A JwtValidator needs expected audiences, unless it accepts any audience.");
+			if (probeRuntime)
+				AlgorithmAvailability.requireMlDsa(algorithms);
 
 			JwtClaimsPolicy claimsPolicy = JwtClaimsPolicy.fromSettings(this.issuer,
 					anyAudience ? null : this.expectedAudiences, claims, skew);

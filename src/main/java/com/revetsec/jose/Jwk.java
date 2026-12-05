@@ -28,8 +28,9 @@ import java.util.Optional;
 import static java.util.Objects.requireNonNull;
 
 /**
- * One usable public key from a {@link Jwks}: an RSA, EC (P-256, P-384 or P-521) or Ed25519 key that passed
- * every rule for verifying JWS signatures (see {@link JwkSkipReason}).
+ * One usable public key from a {@link Jwks}: an RSA, EC (P-256, P-384 or P-521), Ed25519 or ML-DSA ({@code AKP}) key
+ * that passed every rule for verifying JWS signatures (see {@link JwkSkipReason}). {@code AKP} keys are usable only on
+ * a Java runtime that provides ML-DSA.
  * <p>
  * Instances exist only for such keys, so there is no public factory: they come from
  * {@link Jwks#getKeys()}. This class describes the key; it holds no private key material and exposes no
@@ -85,7 +86,7 @@ public final class Jwk {
 	/**
 	 * Returns the key type ({@code kty}, RFC 7517 section 4.1).
 	 *
-	 * @return {@code RSA}, {@code EC} or {@code OKP}
+	 * @return {@code RSA}, {@code EC}, {@code OKP} or {@code AKP}
 	 * @since 1.0.0
 	 */
 	@NonNull
@@ -96,7 +97,7 @@ public final class Jwk {
 	/**
 	 * Returns the curve ({@code crv}; RFC 7518 section 6.2.1.1, RFC 8037 section 2).
 	 *
-	 * @return {@code P-256}, {@code P-384}, {@code P-521} or {@code Ed25519}, or empty for an RSA key
+	 * @return {@code P-256}, {@code P-384}, {@code P-521} or {@code Ed25519}, or empty for an RSA or {@code AKP} key
 	 * @since 1.0.0
 	 */
 	@NonNull
@@ -107,7 +108,8 @@ public final class Jwk {
 	/**
 	 * Returns the algorithm the key is restricted to ({@code alg}, RFC 7517 section 4.4). A key with an algorithm
 	 * verifies only that algorithm, except that {@link JwsAlgorithm#EDDSA} and {@link JwsAlgorithm#ED25519} verify
-	 * each other; an RSA key without one verifies only while exactly one RSA algorithm is allowed.
+	 * each other; an RSA key without one verifies only while exactly one RSA algorithm is allowed. An {@code AKP} key
+	 * always has one, because RFC 9964 requires it, and verifies only that ML-DSA parameter set.
 	 *
 	 * @return the algorithm, or empty if the key has none
 	 * @since 1.0.0

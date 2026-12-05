@@ -21,6 +21,7 @@ import org.jspecify.annotations.NonNull;
 import com.revetsec.internal.Limit;
 import com.revetsec.internal.Limits;
 import com.revetsec.internal.ObserverDispatch;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
 import com.revetsec.internal.crypto.SealedStateAccess;
 import com.revetsec.internal.crypto.SealedStateType;
 import com.revetsec.internal.crypto.SealerV1;
@@ -76,7 +77,9 @@ import com.revetsec.json.JsonNumber;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
+import com.revetsec.oauth.ClientAssertionSigningKey;
 import com.revetsec.testing.JsonText;
+import com.revetsec.testing.MlDsaTestKeys;
 import com.revetsec.testing.RawTlsServer;
 import com.revetsec.testing.RecordingObserver;
 import com.revetsec.testing.Sentinels;
@@ -2005,6 +2008,46 @@ final class RedactionTests {
 			add(Group.CONFIGURATION, "signer unavailable exception with sentinel claims and identifiers",
 					thrownBy("signer unavailable", () -> unavailable.toCompactSerialization("JWT", KEY_ID, digest, payload, Duration.ofSeconds(10))),
 					Check.FAILURE, JwsSigningException.Reason.SIGNING_UNAVAILABLE);
+			mlDsaSigning(digest, payload);
+		}
+
+		/**
+		 * Walks an ML-DSA signer, its public projection and each refusal or failure around it, with a sentinel inside
+		 * the public key, in the private key's rendering and in the signing inputs. The private key is opaque, so
+		 * signing fails as unavailable on every Java runtime.
+		 */
+		private void mlDsaSigning(byte @NonNull [] digest, byte @NonNull [] payload) {
+			MlDsaParameterSet set = MlDsaParameterSet.ML_DSA_44;
+			byte[] raw = MlDsaTestKeys.publicKey(set, MlDsaTestKeys.seed(0x7c));
+			byte[] marker = utf8(SECRET);
+			System.arraycopy(marker, 0, raw, 32, marker.length);
+			java.security.PrivateKey opaque = new java.security.PrivateKey() {
+				private static final long serialVersionUID = 1L;
+				@Override public @NonNull String getAlgorithm() { return MlDsaTestKeys.FAMILY_NAME; }
+				@Override public @Nullable String getFormat() { return null; }
+				@Override public byte @Nullable [] getEncoded() { return null; }
+				@Override public @NonNull String toString() { return SECRET; }
+			};
+			JwsSigner signer = JwsSigner.fromMlDsaKeyPair(opaque, MlDsaTestKeys.encodedKey(set, raw),
+					JwsAlgorithm.ML_DSA_44);
+			add(Group.CONFIGURATION, "ML-DSA signer with a sentinel-bearing key pair is redacted", signer,
+					Check.RENDERING);
+			add(Group.CONFIGURATION, "ML-DSA public projection with a sentinel-bearing encoding is redacted",
+					signer.getPublicKey(), Check.RENDERING);
+			add(Group.CONFIGURATION, "ML-DSA public projection encoding is an explicit emission",
+					signer.getPublicKey().getEncoded(), Check.PRESENT);
+			byte[] truncated = Arrays.copyOf(set.encode(raw), set.getEncodedLength() - 1);
+			add(Group.CONFIGURATION, "ML-DSA signer refusal of a truncated sentinel-bearing public key",
+					thrownBy("ML-DSA truncated public key", () -> JwsSigner.fromMlDsaKeyPair(opaque,
+							MlDsaTestKeys.foreignKey(MlDsaTestKeys.FAMILY_NAME, "X.509", truncated),
+							JwsAlgorithm.ML_DSA_44)), Check.FAILURE, IllegalArgumentException.class);
+			add(Group.CONFIGURATION, "client assertion refusal of an ML-DSA signer with a sentinel-bearing key pair",
+					thrownBy("ML-DSA client assertion", () -> ClientAssertionSigningKey.withSigner(signer)),
+					Check.FAILURE, IllegalArgumentException.class);
+			add(Group.CONFIGURATION, "ML-DSA signer unavailable exception with sentinel keys, claims and identifiers",
+					thrownBy("ML-DSA signer unavailable", () -> signer.toCompactSerialization("JWT", KEY_ID, digest,
+							payload, Duration.ofSeconds(10))), Check.FAILURE,
+					JwsSigningException.Reason.SIGNING_UNAVAILABLE);
 		}
 
 		// -- Configuration --
@@ -2034,6 +2077,49 @@ final class RedactionTests {
 			add(Group.CONFIGURATION, "duplicate published key identifiers are redacted",
 					thrownBy("duplicate published identifiers", () -> JwksPublisher.fromKeys(List.of(key, key))),
 					Check.FAILURE, IllegalArgumentException.class);
+			mlDsaPublication();
+		}
+
+		/**
+		 * Walks ML-DSA publication with a sentinel inside the public key and as the key identifier: the builder and the
+		 * key are redacted, their JWK is an explicit emission, and no refusal around them carries either sentinel.
+		 */
+		private void mlDsaPublication() {
+			MlDsaParameterSet set = MlDsaParameterSet.ML_DSA_44;
+			byte[] raw = MlDsaTestKeys.publicKey(set, MlDsaTestKeys.seed(0x7d));
+			byte[] marker = utf8(SECRET);
+			System.arraycopy(marker, 0, raw, 32, marker.length);
+			java.security.PublicKey publicKey = MlDsaTestKeys.encodedKey(set, raw);
+			PublishedJwk.Builder keyBuilder = PublishedJwk.withPublicKey(publicKey).keyId(SECRET);
+			add(Group.CONFIGURATION, "ML-DSA published key refusal without an algorithm",
+					thrownBy("ML-DSA published key without an algorithm", keyBuilder::build), Check.FAILURE,
+					IllegalArgumentException.class);
+			PublishedJwk key = keyBuilder.algorithm(JwsAlgorithm.ML_DSA_44).build();
+			add(Group.CONFIGURATION, "ML-DSA published key builder with a sentinel-bearing key and identifier",
+					keyBuilder, Check.RENDERING);
+			add(Group.CONFIGURATION, "ML-DSA published key with a sentinel-bearing key and identifier", key,
+					Check.RENDERING);
+			add(Group.CONFIGURATION, "ML-DSA published JWK JSON is an explicit emission", key.toJson(), Check.PRESENT);
+			add(Group.CONFIGURATION, "ML-DSA published JWK JSON object is an explicit emission", key.toJsonObject(),
+					Check.PRESENT);
+			add(Group.CONFIGURATION, "ML-DSA published key refusal from fromPublicKey",
+					thrownBy("ML-DSA fromPublicKey", () -> PublishedJwk.fromPublicKey(publicKey)), Check.FAILURE,
+					IllegalArgumentException.class);
+			add(Group.CONFIGURATION, "ML-DSA published key refusal of a certificate chain",
+					thrownBy("ML-DSA certificate chain", () -> keyBuilder.certificateChain(List.of(
+							Fixture.IDP_SIGNING_RSA_2048.getCertificate().orElseThrow()))), Check.FAILURE,
+					IllegalArgumentException.class);
+			add(Group.CONFIGURATION, "ML-DSA published key refusal of another parameter set's algorithm",
+					thrownBy("ML-DSA other algorithm", () -> keyBuilder.algorithm(JwsAlgorithm.ML_DSA_65)),
+					Check.FAILURE, IllegalArgumentException.class);
+			add(Group.CONFIGURATION, "ML-DSA published key refusal of a sentinel key name",
+					thrownBy("ML-DSA sentinel key name", () -> PublishedJwk.withPublicKey(MlDsaTestKeys.foreignKey(
+							SECRET, "X.509", set.encode(raw)))), Check.FAILURE, IllegalArgumentException.class);
+			byte[] truncated = Arrays.copyOf(set.encode(raw), set.getEncodedLength() - 1);
+			add(Group.CONFIGURATION, "ML-DSA published key refusal of a truncated sentinel-bearing encoding",
+					thrownBy("ML-DSA truncated published key", () -> PublishedJwk.withPublicKey(MlDsaTestKeys.foreignKey(
+							MlDsaTestKeys.FAMILY_NAME, "X.509", truncated))), Check.FAILURE,
+					IllegalArgumentException.class);
 		}
 
 		private void configuration() {

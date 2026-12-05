@@ -22,9 +22,12 @@ import com.revetsec.internal.crypto.EcCurve;
 import com.revetsec.internal.crypto.EcPublicKeys;
 import com.revetsec.internal.crypto.Ed25519PublicKeys;
 import com.revetsec.internal.crypto.KeyRejectedException;
+import com.revetsec.internal.crypto.MlDsaParameterSet;
+import com.revetsec.internal.crypto.MlDsaPublicKeys;
 import com.revetsec.internal.crypto.RsaPublicKeys;
 import com.revetsec.internal.encoding.EncodingException;
 import com.revetsec.internal.encoding.StrictUtf8;
+import com.revetsec.internal.jose.Algorithms;
 import com.revetsec.internal.jose.JwkParser;
 import com.revetsec.internal.pem.Pem;
 import com.revetsec.internal.pem.PemException;
@@ -62,19 +65,29 @@ import static java.util.Objects.requireNonNull;
 
 /**
  * An immutable public signing key for publication in a JSON Web Key Set (RFC 7517). RSA, EC on P-256, P-384 or
- * P-521, and Ed25519 public keys are supported; shared secrets and private keys cannot be published here.
+ * P-521, Ed25519 and ML-DSA public keys are supported; shared secrets and private keys cannot be published here.
  * <p>
  * RSA publication requires generic RSA key material with algorithm RSA and no key-level PSS parameters.
  * RSASSA-PSS containers/restricted keys are outside this publication profile, even when a selected PSS signer
  * can use them. Publication does not erase or reinterpret key restrictions.
  * <p>
- * Only the public key is required. The key identifier, algorithm and certificate chain are optional. No algorithm
- * is inferred when it is absent. Every key advertises {@code use=sig}.
+ * Only the public key is required for RSA, EC and Ed25519 keys; their key identifier, algorithm and certificate chain
+ * are optional. An ML-DSA key is published with the {@code AKP} key type (RFC 9964 section 3), which requires its
+ * algorithm, so {@link Builder#build()} refuses one without {@link Builder#algorithm(JwsAlgorithm)}. Certificate
+ * chains are not supported for ML-DSA keys. No algorithm is inferred when it is absent. Every key advertises
+ * {@code use=sig}.
  * <p>
  * Public parameters are copied when the builder starts, and certificate DER is copied and checked when its setter
  * is called. Neither the builder nor the built key retains caller-owned key or certificate objects. A certificate
  * chain supplies {@code x5c}, {@code x5t} and {@code x5t#S256}; certificate trust and validity periods are the
  * application's responsibility.
+ * <p>
+ * An ML-DSA key is checked from its encoded form, without JCA: it must report the algorithm {@code ML-DSA} or its
+ * parameter set's name and format {@code X.509}, and encode exactly the SubjectPublicKeyInfo of one ML-DSA parameter
+ * set. A key in which at least half of the packed {@code t1} coefficients lie within 63 of 0, 512 or 1,023 is
+ * refused as weak (see {@link JwkSkipReason#WEAK_KEY}); the check covers only these three bands. Publishing an
+ * ML-DSA key needs no ML-DSA support in the Java runtime. ML-DSA keys are large: an ML-DSA-87 key adds about 3,500
+ * bytes to a key set.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  * @since 1.0.0
@@ -121,7 +134,9 @@ public final class PublishedJwk {
 	 * @param publicKey the public signing key
 	 * @return the immutable published key
 	 * @throws NullPointerException if {@code publicKey} is {@code null}
-	 * @throws IllegalArgumentException if the key is unsupported, malformed or refused by Revetsec's key policy
+	 * @throws IllegalArgumentException if the key is unsupported, malformed or refused by Revetsec's key policy, or is
+	 *                                  an ML-DSA key, which needs an algorithm that only
+	 *                                  {@link #withPublicKey(PublicKey)} can set
 	 * @since 1.0.0
 	 */
 	@CheckReturnValue
@@ -140,7 +155,8 @@ public final class PublishedJwk {
 	}
 
 	/**
-	 * Returns the optional JWK {@code alg} value. No algorithm is inferred from the public key.
+	 * Returns the JWK {@code alg} value, which is always present for an ML-DSA key and optional otherwise. No
+	 * algorithm is inferred from the public key.
 	 *
 	 * @return the configured algorithm, or empty
 	 * @since 1.0.0
@@ -223,6 +239,20 @@ public final class PublishedJwk {
 				return JsonObject.builder().put("kty", "OKP").put("crv", "Ed25519")
 						.put("x", base64Url(encoded)).build();
 			}
+			// ML-DSA (R-KEY-1, R-KEY-2): the format and the encoding are read once, and the decision and the published
+			// key use that one copy. The encoding alone selects the parameter set; the name only has to agree with it.
+			// No JCA provider is involved, so publication works on every runtime (R-RT-7).
+			Optional<byte[]> mlDsaEncoded = MlDsaPublicKeys.findEncoded(key);
+			if (mlDsaEncoded.isPresent()) {
+				MlDsaParameterSet set = MlDsaParameterSet.findByEncoded(mlDsaEncoded.get()).orElseThrow();
+				if (!Algorithms.isMlDsaKeyName(key.getAlgorithm(), set))
+					throw invalidKey();
+				byte[] raw = set.rawPublicKey(mlDsaEncoded.get());
+				// The degenerate-key rule that the key-set parser and the signer also apply; its refusal is WEAK, which
+				// the catch below reports with the one fixed message.
+				MlDsaPublicKeys.requireNotDegenerate(set, raw);
+				return JsonObject.builder().put("kty", Algorithms.AKP_KEY_TYPE).put("pub", base64Url(raw)).build();
+			}
 			throw invalidKey();
 		} catch (KeyRejectedException | RuntimeException invalid) {
 			throw invalidKey();
@@ -265,10 +295,25 @@ public final class PublishedJwk {
 			case ES384 -> "P-384".equals(material.getMembers().containsKey("crv") ? string(material, "crv") : null);
 			case ES512 -> "P-521".equals(material.getMembers().containsKey("crv") ? string(material, "crv") : null);
 			case ED25519, EDDSA -> string(material, "kty").equals("OKP");
+			case ML_DSA_44, ML_DSA_65, ML_DSA_87 -> isMlDsaMaterial(material,
+					Algorithms.findMlDsaParameterSet(algorithm).orElseThrow());
 			default -> false;
 		};
 		if (!compatible)
 			throw new IllegalArgumentException("The published algorithm is incompatible with the public key.");
+	}
+
+	/** Whether {@code material} is an ML-DSA key's; only an ML-DSA key's snapshot has the {@code AKP} type. */
+	private static boolean isMlDsaMaterial(@NonNull JsonObject material) {
+		return Algorithms.AKP_KEY_TYPE.equals(string(material, "kty"));
+	}
+
+	/**
+	 * Whether {@code material} is an ML-DSA key of {@code set}. Each parameter set's {@code pub} text has its own
+	 * exact length, so that length identifies the set.
+	 */
+	private static boolean isMlDsaMaterial(@NonNull JsonObject material, @NonNull MlDsaParameterSet set) {
+		return isMlDsaMaterial(material) && string(material, "pub").length() == set.getPublicKeyTextLength();
 	}
 
 	private static @NonNull JsonObject snapshotCertificates(@NonNull JsonObject material,
@@ -363,12 +408,15 @@ public final class PublishedJwk {
 		}
 
 		/**
-		 * Replaces the optional algorithm restriction. RSA supports RS256/384/512 and PS256/384/512; EC supports
-		 * ES256, ES384 or ES512 on its corresponding curve; Ed25519 supports ED25519 and the legacy EDDSA name.
+		 * Replaces the algorithm restriction. RSA supports RS256/384/512 and PS256/384/512; EC supports ES256, ES384 or
+		 * ES512 on its corresponding curve; Ed25519 supports ED25519 and the legacy EDDSA name; an ML-DSA key supports
+		 * exactly the algorithm of its own parameter set, and requires it.
 		 *
-		 * @param algorithm the JWK {@code alg}, or {@code null} to omit it
+		 * @param algorithm the JWK {@code alg}, or {@code null} to omit it, which {@link #build()} refuses for an ML-DSA
+		 *                  key
 		 * @return this builder
-		 * @throws IllegalArgumentException if the algorithm does not match the key, including every HMAC algorithm
+		 * @throws IllegalArgumentException if the algorithm does not match the key, including every HMAC algorithm and
+		 *                                  another ML-DSA parameter set
 		 * @since 1.0.0
 		 */
 		@CanIgnoreReturnValue
@@ -389,11 +437,15 @@ public final class PublishedJwk {
 		 *
 		 * @param certificateChain the leaf-first chain, or {@code null} or an empty list to clear certificate metadata
 		 * @return this builder
-		 * @throws IllegalArgumentException if the chain is oversized, malformed, inconsistent or mismatched
+		 * @throws IllegalArgumentException if the chain is oversized, malformed, inconsistent or mismatched, or is not
+		 *                                  empty for an ML-DSA key
 		 * @since 1.0.0
 		 */
 		@CanIgnoreReturnValue
 		public @NonNull Builder certificateChain(@Nullable List<@NonNull X509Certificate> certificateChain) {
+			// D11: refused before any certificate is read, so no ML-DSA certificate is parsed or checked.
+			if (isMlDsaMaterial(this.material) && certificateChain != null && !certificateChain.isEmpty())
+				throw new IllegalArgumentException("Certificate chains are not supported for ML-DSA public keys.");
 			this.certificates = snapshotCertificates(this.material, certificateChain);
 			return this;
 		}
@@ -402,9 +454,13 @@ public final class PublishedJwk {
 		 * Returns a published key with the builder's current public parameters and metadata.
 		 *
 		 * @return the immutable public signing key
+		 * @throws IllegalArgumentException if the key is an ML-DSA key and no algorithm is set
 		 * @since 1.0.0
 		 */
 		public @NonNull PublishedJwk build() {
+			// RFC 9964 section 3 requires alg on an AKP key, and none is inferred (D23).
+			if (isMlDsaMaterial(this.material) && this.algorithm == null)
+				throw new IllegalArgumentException("An ML-DSA public key requires its algorithm.");
 			return new PublishedJwk(this);
 		}
 	}

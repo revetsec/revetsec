@@ -184,10 +184,11 @@ final class IdTokenValidator {
 			Set<JwsAlgorithm> asymmetric = new java.util.HashSet<>(this.algorithms);
 			asymmetric.removeIf(IdTokenValidator::isHmac);
 			if (asymmetric.isEmpty()) asymmetric.add(JwsAlgorithm.RS256); // Template only; private profile replaces it.
-			JwtValidator validator = JwtValidator.withIssuer(this.issuer).jwksSource(this.jwksSource)
-					.expectedAudiences(Set.of(this.clientId)).allowedAlgorithms(asymmetric)
-					.requiredClaims(Set.of("iat")).clockSkew(this.clockSkew)
-					.clock(validationClock).observer(this.observer).build();
+			// OidcClient's build checked the allowed algorithms; a provider removed since then fails closed at
+			// verification.
+			JwtValidator validator = JwtValidationAccess.get().buildWithoutRuntimeProbe(JwtValidator.withIssuer(this.issuer)
+					.jwksSource(this.jwksSource).expectedAudiences(Set.of(this.clientId)).allowedAlgorithms(asymmetric)
+					.requiredClaims(Set.of("iat")).clockSkew(this.clockSkew).clock(validationClock).observer(this.observer));
 			if (this.hmacEnabled) {
 				if (clientSecret == null) throw failure(OidcValidationException.Reason.HMAC_SECRET_INVALID);
 				secret = StrictUtf8.encode(clientSecret);
@@ -278,10 +279,10 @@ final class IdTokenValidator {
 		if (asymmetric.isEmpty())
 			throw new IllegalStateException("The provider has no admitted asymmetric logout signing algorithm.");
 		ValidationClock validationClock = new ValidationClock(this.clock);
-		JwtValidator validator = JwtValidator.withIssuer(this.issuer).jwksSource(this.jwksSource)
-				.expectedAudiences(Set.of(this.clientId)).allowedAlgorithms(asymmetric)
+		JwtValidator validator = JwtValidationAccess.get().buildWithoutRuntimeProbe(JwtValidator.withIssuer(this.issuer)
+				.jwksSource(this.jwksSource).expectedAudiences(Set.of(this.clientId)).allowedAlgorithms(asymmetric)
 				.allowedTypes(Set.of("logout+jwt", "JWT")).requiredClaims(Set.of("iat", "events", "jti"))
-				.clockSkew(this.clockSkew).clock(validationClock).observer(this.observer).build();
+				.clockSkew(this.clockSkew).clock(validationClock).observer(this.observer));
 		JwtClaims claims;
 		try {
 			claims = JwtValidationAccess.get().validate(validator, compact, deadline::remainingNanos).getClaims();
@@ -349,12 +350,32 @@ final class IdTokenValidator {
 		JsonValue value = claims.getClaim(name).orElseThrow();
 		if (!(value instanceof JsonString string))
 			throw failure(reason);
+		checkHashValue(string.getValue(), algorithm, credential, reason, IdTokenHash::hash);
+	}
+
+	/**
+	 * Compares a hash claim's value with the credential's hash in constant time. A hash that cannot be computed for
+	 * the credential is {@code reason}; a digest the Java runtime no longer provides is
+	 * {@link OidcValidationException.Reason#ID_TOKEN_UNSUPPORTED}. The hash function is a test seam.
+	 */
+	static void checkHashValue(@NonNull String actual, @NonNull JwsAlgorithm algorithm, @NonNull String credential,
+			OidcValidationException.@NonNull Reason reason, @NonNull CredentialHasher hasher) {
 		try {
-			if (!sameSecret(IdTokenHash.hash(algorithm, credential), string.getValue()))
+			if (!sameSecret(hasher.hash(algorithm, credential), actual))
 				throw failure(reason);
 		} catch (IllegalArgumentException exception) {
 			throw failure(reason);
+		} catch (IllegalStateException unavailable) {
+			// The digest was checked at build; a provider removed since then fails closed.
+			throw failure(OidcValidationException.Reason.ID_TOKEN_UNSUPPORTED);
 		}
+	}
+
+	/** The ID token hash function ({@link IdTokenHash#hash(JwsAlgorithm, String)} outside tests). */
+	@FunctionalInterface
+	@ThreadSafe
+	interface CredentialHasher {
+		@NonNull String hash(@NonNull JwsAlgorithm algorithm, @NonNull String credential);
 	}
 
 	private static boolean sameSecret(@NonNull String expected, @NonNull String actual) {

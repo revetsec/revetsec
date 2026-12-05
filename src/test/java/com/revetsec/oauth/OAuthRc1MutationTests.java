@@ -312,6 +312,32 @@ final class OAuthRc1MutationTests {
     }
 
     @Test
+    void applicationClockBoundaryClassifiesOnlyClockFailures() {
+        com.revetsec.internal.http.RawResponse dated = new com.revetsec.internal.http.RawResponse(503,
+                java.net.http.HttpHeaders.of(Map.of("Retry-After", List.of("Thu, 01 Oct 2026 12:02:00 GMT")), (name, value) -> true),
+                new byte[0], null, false, Duration.ZERO);
+        java.time.Instant now = java.time.Instant.parse("2026-10-01T12:00:00Z");
+        assertEquals(java.util.Optional.of(Duration.ofMinutes(2)), com.revetsec.internal.oauth.OAuthClock.retryAfter(dated, () -> now));
+        // An unavailable clock leaves only the HTTP-date hint absent; the received response still stands.
+        assertEquals(java.util.Optional.empty(), com.revetsec.internal.oauth.OAuthClock.retryAfter(dated,
+                () -> { throw OAuthConfigurationException.fromReason(OAuthException.Reason.CLOCK_UNAVAILABLE); }));
+        // Any other configuration failure is not a missing hint, so the same exception reaches the caller.
+        OAuthConfigurationException mismatch = OAuthConfigurationException.fromReason(OAuthException.Reason.ISSUER_MISMATCH);
+        assertSame(mismatch, assertThrows(OAuthConfigurationException.class, () ->
+                com.revetsec.internal.oauth.OAuthClock.retryAfter(dated, () -> { throw mismatch; })));
+        // A failing clock reads as a fixed, cause-free CLOCK_UNAVAILABLE, but a virtual machine error is never translated.
+        java.time.InstantSource failing = () -> { throw new IllegalStateException("TEST-ONLY-clock"); };
+        OAuthConfigurationException unavailable = assertThrows(OAuthConfigurationException.class, () ->
+                com.revetsec.internal.oauth.OAuthClock.read(failing.withZone(java.time.ZoneOffset.UTC)));
+        assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, unavailable.getReason());
+        assertNull(unavailable.getCause());
+        InternalError fatal = new InternalError("TEST-ONLY-fatal");
+        java.time.InstantSource broken = () -> { throw fatal; };
+        assertSame(fatal, assertThrows(InternalError.class, () ->
+                com.revetsec.internal.oauth.OAuthClock.read(broken.withZone(java.time.ZoneOffset.UTC))));
+    }
+
+    @Test
     void pendingStoreReleasesBothSaveAndConsumeLocksAcrossFreshCallers() {
         InMemoryPendingAuthorizationStore store = InMemoryPendingAuthorizationStore.fromDefaults();
         java.time.Instant expiry = java.time.Instant.now().plusSeconds(60);

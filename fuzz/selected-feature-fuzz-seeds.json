@@ -555,6 +555,42 @@
       "meaning": "Selected algorithm8; zero original budget"
     },
     {
+      "path": "src/test/resources/com/revetsec/jose/SigningProfilesFuzzTestsInputs/allSelectedAlgorithmsMatchIndependentJcaAndPreservePayload/algorithm-9-mode-0.bin",
+      "bytes": 2,
+      "sha256": "a2c4aed1cf757cd9a509734a267ffc7b1166b55f4c8f9c3e3550c56e743328fc",
+      "meaning": "Selected algorithm9; correct pair"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/jose/SigningProfilesFuzzTestsInputs/allSelectedAlgorithmsMatchIndependentJcaAndPreservePayload/algorithm-9-mode-1.bin",
+      "bytes": 2,
+      "sha256": "1e41fa5a397c649fafed65eff53596d2a39f114b8142acb53a5cb5a7b564496e",
+      "meaning": "Selected algorithm9; same-family wrong public"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/jose/SigningProfilesFuzzTestsInputs/allSelectedAlgorithmsMatchIndependentJcaAndPreservePayload/algorithm-10-mode-0.bin",
+      "bytes": 2,
+      "sha256": "102b51b9765a56a3e899f7cf0ee38e5251f9c503b357b330a49183eb7b155604",
+      "meaning": "Selected algorithm10; correct pair"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/jose/SigningProfilesFuzzTestsInputs/allSelectedAlgorithmsMatchIndependentJcaAndPreservePayload/algorithm-10-mode-1.bin",
+      "bytes": 2,
+      "sha256": "426e75c2b5c719ae46005abc57144fde1b70294c0d2adf82a36a4de6e0578830",
+      "meaning": "Selected algorithm10; same-family wrong public"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/jose/SigningProfilesFuzzTestsInputs/allSelectedAlgorithmsMatchIndependentJcaAndPreservePayload/algorithm-11-mode-0.bin",
+      "bytes": 2,
+      "sha256": "cbe2268747c9c8072c7f9926f2288f270637dc55bb9d14d3368361d5e47d25be",
+      "meaning": "Selected algorithm11; correct pair"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/jose/SigningProfilesFuzzTestsInputs/allSelectedAlgorithmsMatchIndependentJcaAndPreservePayload/algorithm-11-mode-1.bin",
+      "bytes": 2,
+      "sha256": "1b696403d8982756c236afbc5b09c0f54dd0682ee534a75dc4b70a5d5ed0ba8f",
+      "meaning": "Selected algorithm11; same-family wrong public"
+    },
+    {
       "path": "src/test/resources/com/revetsec/webauthn/WebAuthnCeremonyFuzzTestsInputs/checkedReauthenticationPreservesEntryContextAndEffectClasses/mode-0.bin",
       "bytes": 1,
       "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",

@@ -24,6 +24,9 @@ import com.revetsec.internal.encoding.QueryParameters;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.HashSet;
 import java.util.Map;
@@ -99,6 +102,9 @@ final class AuthorizationRequestTests {
 				"code_challenge", "code_challenge_method", "resource", "request_uri", "dpop_jkt"))
 			assertThrows(IllegalArgumentException.class,
 					() -> AuthorizationRequestOptions.builder().additionalParameters(Map.of(reserved, "x")));
+		// A parameter needs a name.
+		assertThrows(IllegalArgumentException.class,
+				() -> AuthorizationRequestOptions.builder().additionalParameters(Map.of("", "x")));
 		assertThrows(IllegalArgumentException.class, () -> AuthorizationRequestOptions.builder()
 				.resources(List.of(URI.create("https://api.example/resource#fragment"))));
 		for (String badScope : List.of("", "two words", "quote\"", "backslash\\"))
@@ -154,7 +160,11 @@ final class AuthorizationRequestTests {
 
 	@Test
 	void tenThousandStatesAndVerifiersAreDistinctAndFullLength() throws Exception {
-		OAuthClient client = client(metadata());
+		// A fixed clock: begin refuses a wall clock that steps back between its two reads, which a loaded host can do
+		// at random over 10,000 iterations, and this test is about the states and verifiers only.
+		OAuthClient client = OAuthClient.withAuthorizationServerMetadata(metadata()).clientId("client")
+				.clientAuthentication(ClientAuthentication.noneInstance()).redirectUri(CALLBACK)
+				.clock(Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC)).build();
 		Set<String> states = new HashSet<>();
 		Set<String> verifiers = new HashSet<>();
 		for (int index = 0; index < 10_000; index++) {

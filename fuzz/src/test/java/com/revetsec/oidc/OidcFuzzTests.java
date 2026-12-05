@@ -57,6 +57,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** M4 input boundaries. No network, core test helpers or production credentials. */
 @ThreadSafe
@@ -68,6 +69,7 @@ public class OidcFuzzTests {
 	private static final String SECRET = "TEST-ONLY-HMAC-SECRET-0123456789abcdef";
 	private static final Instant NOW = Instant.parse("2026-09-30T12:00:00Z");
 	private static final long ORIGINAL_IAT = NOW.getEpochSecond() - 30;
+	private static final Pattern SESSION_SELECTOR = Pattern.compile("[\\x20-\\x7E]+");
 	private static final IdTokenValidator VALIDATOR = validator();
 	private static final OidcSessionReference ORIGINAL = original();
 
@@ -183,6 +185,9 @@ public class OidcFuzzTests {
 		if (!ISSUER.equals(text(c.get("iss"))) || !asciiSubject(text(c.get("sub")))) return false;
 		for (String name : List.of("iss", "sub", "jti", "nonce", "acr", "sid", "azp"))
 			if (c.containsKey(name) && !(c.get(name) instanceof JsonString)) return false;
+		// Neither profile admits a logout token's events claim. A present session ID is printable US-ASCII in both
+		// profiles; this validator does not require one.
+		if (c.containsKey("events") || (c.containsKey("sid") && !sessionSelector(text(c.get("sid"))))) return false;
 		JsonValue aud = c.get("aud");
 		if (!(aud instanceof JsonString s && CLIENT.equals(s.getValue()))
 				&& !(aud instanceof JsonArray a && a.getElements().size() == 1
@@ -202,7 +207,8 @@ public class OidcFuzzTests {
 		if (auth != null && auth.isAfter(NOW.plusSeconds(60))) return false;
 		if (!hashMatches(c, "at_hash", "access")) return false;
 		if (refresh) {
-			return SUBJECT.equals(text(c.get("sub"))) && !c.containsKey("azp")
+			// The azp must equal the original's and a present sid must equal the original's; original() has neither.
+			return SUBJECT.equals(text(c.get("sub"))) && !c.containsKey("azp") && !c.containsKey("sid")
 					&& !iat.isBefore(Instant.ofEpochSecond(ORIGINAL_IAT))
 					&& (!c.containsKey("auth_time") || Instant.ofEpochSecond(ORIGINAL_IAT).equals(auth))
 					&& (!c.containsKey("nonce") || NONCE.equals(text(c.get("nonce")))) && !c.containsKey("c_hash");
@@ -215,6 +221,10 @@ public class OidcFuzzTests {
 	private static boolean asciiSubject(@Nullable String subject) {
 		return subject != null && !subject.isEmpty() && subject.length() <= 255
 				&& subject.chars().allMatch(c -> c <= 127);
+	}
+	// One or more characters from U+0020 to U+007E, written as a pattern rather than the validator's character test.
+	private static boolean sessionSelector(@Nullable String value) {
+		return value != null && SESSION_SELECTOR.matcher(value).matches();
 	}
 
 	// NumericDate range and nanosecond floor, written with decimal arithmetic rather than JsonFields.

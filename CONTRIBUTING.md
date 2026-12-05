@@ -22,7 +22,7 @@ $ export PATH="$JAVA_HOME/bin:$PATH"
 $ mvn -B -ntp -Dmaven.javadoc.skip=true verify
 ```
 
-This compiles, runs every test (including the contract tests) and packages the JAR. Use `install` instead of `verify` to put `1.0.0` into your local Maven repository, for example to build an adapter repository against it.
+This compiles, runs every test (including the contract tests) and packages the JAR. Use `install` instead of `verify` to put `1.1.0` into your local Maven repository, for example to build an adapter repository against it.
 
 `-Dmaven.javadoc.skip=true` skips the Javadoc JAR, which the build otherwise generates with a separate JDK 26, the version the pom's offline Java API links are for. CI checks the Javadoc in its own job. To run that check locally, point `REVETSEC_JAVADOC_HOME` at a JDK 26 and leave the flag off:
 

@@ -44,7 +44,9 @@ import java.util.Map;
  * Seeds: the core JSON corpus and JSONTestSuite, mapped in by the fuzz pom as for the codec target (the corpus holds
  * a JWKS with RSA, EC and OKP keys), plus hand-written single JWKs in this method's inputs directory: one per key
  * type, one per failure (lowercase {@code kty}, a missing or non-string member, a value JSON must escape), and the
- * characters on either side of the escape rule (U+001F must be escaped; a space and U+007F need not be).
+ * characters on either side of the escape rule (U+001F must be escaped; a space and U+007F need not be). The
+ * {@code AKP} seeds carry a short stand-in {@code pub}, because this form copies values without decoding them, and
+ * add the members an {@code AKP} key also ignores ({@code priv}, {@code crv}).
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
@@ -57,16 +59,17 @@ public class Rfc7638FuzzTests {
 			"RSA", List.of("e", "kty", "n"),
 			"EC", List.of("crv", "kty", "x", "y"),
 			"OKP", List.of("crv", "kty", "x"),
+			"AKP", List.of("alg", "kty", "pub"),
 			"oct", List.of("k", "kty"));
 
 	/**
 	 * For every object in the parsed document, {@code canonicalJwk} gives exactly what an independent encoder gives:
-	 * the key type's required members (RFC 7638 section 3.2; RFC 7518 section 6; RFC 8037 section 2) in
-	 * lexicographic order, each value a JSON string written as is, with no whitespace; or, in the same order of checks,
-	 * {@link JsonFieldException} with the same {@link Kind} and its fixed message: {@code MISSING}, {@code WRONG_TYPE},
-	 * or {@code UNSUPPORTED} for an unknown {@code kty} or a value JSON must escape (section 3.3). Nothing else is
-	 * thrown (INV-G1). The result ignores member order and every other member, and it is a fixed point: it parses as a
-	 * JWK whose canonical form is itself.
+	 * the key type's required members (RFC 7638 section 3.2; RFC 7518 section 6; RFC 8037 section 2; RFC 9964 section
+	 * 6) in lexicographic order, each value a JSON string written as is, with no whitespace; or, in the same order of
+	 * checks, {@link JsonFieldException} with the same {@link Kind} and its fixed message: {@code MISSING},
+	 * {@code WRONG_TYPE}, or {@code UNSUPPORTED} for an unknown {@code kty} or a value JSON must escape (section 3.3).
+	 * Nothing else is thrown (INV-G1). The result ignores member order and every other member, and it is a fixed
+	 * point: it parses as a JWK whose canonical form is itself.
 	 *
 	 * @param input the fuzzed document
 	 */

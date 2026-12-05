@@ -94,8 +94,8 @@ import java.util.stream.Collectors;
  *   <li>javac-attributed checks for what text cannot see reliably: {@code synchronized} however it is spelled,
  *   banned methods and constructors reached through calls, method references, {@code new} or {@code super(...)},
  *   however the call is qualified (see {@link #MEMBER_BANS}), classes that extend or implement a banned
- *   supertype ({@link #SUPERTYPE_BANS}), mutable static fields ({@code mutable-static}, below), and the four M2
- *   checks below.</li>
+ *   supertype ({@link #SUPERTYPE_BANS}), mutable static fields ({@code mutable-static}, below), the four M2
+ *   checks below, and the string constants of {@code ml-dsa-engine-name} (1.1.0, below).</li>
  * </ul>
  * Most rules apply to every file. The scoped ones:
  * <ul>
@@ -112,7 +112,17 @@ import java.util.stream.Collectors;
  *   everywhere except {@link #OBSERVER_DISPATCH};</li>
  *   <li>{@code provided-annotation-with-element} applies to files whose declared package is exported (see
  *   {@link ContractSupport#EXPORTED_PACKAGES}), not to their subpackages;</li>
- *   <li>{@code for-tests-call} applies to every call, except one in the file that declares the method it calls.</li>
+ *   <li>{@code for-tests-call} applies to every call, except one in the file that declares the method it calls;</li>
+ *   <li>{@code jws-algorithm-enumeration} applies everywhere except {@link #OIDC_LOGOUT_SUPPORT}, whose structural
+ *   pre-parse of a stored ID token hint admits every algorithm name because the hint's real validation uses the
+ *   client's own algorithms;</li>
+ *   <li>{@code algorithm-set-complement} applies to {@code jose}, {@code internal.jose}, {@code oauth} and
+ *   {@code oidc}, where enum sets are algorithm and protocol allowlists;</li>
+ *   <li>{@code ml-dsa-engine-name}'s expression applies everywhere, and its attributed check everywhere except
+ *   {@link #ML_DSA_NAME_FILES}, the two files that define the parameter sets' JCA names and the JOSE wire
+ *   values;</li>
+ *   <li>{@code verification-key-construction} applies everywhere except {@link #JWK_PARSER}, and
+ *   {@code ml-dsa-verification-caller} everywhere except {@link #ML_DSA_VERIFICATION_CALLERS}.</li>
  * </ul>
  * <p>
  * The M2 attributed checks:
@@ -151,6 +161,36 @@ import java.util.stream.Collectors;
  *   called it from elsewhere would make it a production path. The check resolves static imports and calls through an
  *   instance, and ignores the names in strings and comments; a hook reached by reflection is not found, as with every
  *   other attributed ban.</li>
+ * </ul>
+ * <p>
+ * The 1.1.0 ML-DSA rules (R-PROT-3, R-PROT-5, R-KEY-3) keep algorithms that a later release adds out of existing
+ * allowlists, bind each ML-DSA lookup to one parameter set, and keep every ML-DSA verification key behind the
+ * degenerate-key rule:
+ * <ul>
+ *   <li>{@code jws-algorithm-enumeration} reports {@code JwsAlgorithm.values}, as a call, a method reference or a
+ *   static import, and {@code allOf} or {@code range} over {@code JwsAlgorithm}, however qualified: a set built from
+ *   every algorithm silently gains each one a later release adds.</li>
+ *   <li>{@code algorithm-set-complement} reports {@code complementOf}, which gains every constant a later release adds
+ *   in the same way.</li>
+ *   <li>{@code ml-dsa-engine-name} reports a {@code getInstance} call that uses {@code getWireValue} before the end of
+ *   its statement, because a JOSE wire value is not a JCA name. Its attributed check reports each string constant,
+ *   found and joined across runs of constant operands exactly as for {@code p1363-signature-name}, whose upper-case
+ *   form ({@link Locale#ROOT}, as the JCA folds names) without {@code -} and {@code _} is {@code MLDSA},
+ *   {@code MLDSA44}, {@code MLDSA65} or {@code MLDSA87}, or that is the OID of an ML-DSA parameter set,
+ *   {@code 2.16.840.1.101.3.4.3.17} to {@code .19}, with or without the JCA's {@code OID.} prefix. The family name
+ *   would let a provider accept another parameter set's key, and a hand-written set name could drift from
+ *   {@code MlDsaParameterSet}. So {@code ML_DSA_65}, {@code mldsa87}, a long s (U+017F, which upper-cases to S) in
+ *   place of the S, {@code "ML-DSA-" + 44}, and {@code "ML-DSA-" + size}, whose constant run is the family name with a
+ *   dash, are found; a message that mentions ML-DSA, a longer name such as {@code ML-DSA-65-ctx}, and a name whose
+ *   every part is computed at run time are not.</li>
+ *   <li>{@code verification-key-construction} reports a construction of {@code internal.jose.VerificationKey},
+ *   by {@code new} or a constructor reference, outside {@code JwkParser}. The verifier does not apply the ML-DSA
+ *   degenerate-key rule again (R-KEY-3): it relies on {@code JwkParser}, which checks an {@code AKP} key through
+ *   {@code MlDsaPublicKeys.fromRaw}, being the one place that builds a verification key.</li>
+ *   <li>{@code ml-dsa-verification-caller} reports a call or method reference to
+ *   {@code SignatureVerifier.verifyMlDsa} outside {@code JwsVerifier}, whose keys are those {@code JwkParser}
+ *   built, and the public {@code JwsSigner}, which verifies against the public key it checked at construction. Any
+ *   other caller could pass a key that never met the degenerate-key rule.</li>
  * </ul>
  * <p>
  * {@code mutable-static} (R4, G6-10) reports every static field that is not final, and every static final field
@@ -235,12 +275,56 @@ final class SourcePolicyTests {
 	private static final String SAML = "com/revetsec/saml/";
 	private static final String SCIM = "com/revetsec/scim/";
 	private static final String OAUTH = "com/revetsec/oauth/";
+	private static final String JOSE = "com/revetsec/jose/";
+	private static final String OIDC = "com/revetsec/oidc/";
 
 	/**
 	 * The files outside {@code internal.crypto} that hold sealing keys or open sealed state (R10).
 	 */
 	private static final Set<String> SEALER_FILES = Set.of("com/revetsec/StateSealer.java",
 			"com/revetsec/SealingKey.java", OAUTH + "PendingAuthorizationResolver.java");
+
+	/**
+	 * The one file exempt from {@code jws-algorithm-enumeration} (R-PROT-3): its structural pre-parse of a stored ID
+	 * token hint admits every {@code JwsAlgorithm}, because the hint's real validation checks the signature with the
+	 * client's own algorithms.
+	 */
+	static final String OIDC_LOGOUT_SUPPORT = OIDC + "OidcLogoutSupport.java";
+
+	/**
+	 * The files exempt from {@code ml-dsa-engine-name}'s attributed check (R-PROT-5): {@code MlDsaParameterSet}, which
+	 * holds each parameter set's JCA name, and {@code JwsAlgorithm}, whose wire values are the same strings. The rule's
+	 * expression applies to them too.
+	 */
+	static final Set<String> ML_DSA_NAME_FILES = Set.of(INTERNAL_CRYPTO + "MlDsaParameterSet.java",
+			JOSE + "JwsAlgorithm.java");
+
+	/**
+	 * The one file that may build a {@code VerificationKey} ({@code verification-key-construction}, R-KEY-3).
+	 */
+	static final String JWK_PARSER = INTERNAL_JOSE + "JwkParser.java";
+
+	/**
+	 * The files that may call {@code SignatureVerifier.verifyMlDsa} ({@code ml-dsa-verification-caller}, R-KEY-3):
+	 * {@code JwsVerifier}, with a key that {@link #JWK_PARSER} built, and {@code JwsSigner}, with the public key it
+	 * checked at construction.
+	 */
+	static final Set<String> ML_DSA_VERIFICATION_CALLERS = Set.of(INTERNAL_JOSE + "JwsVerifier.java",
+			JOSE + "JwsSigner.java");
+
+	/**
+	 * What {@code ml-dsa-engine-name} looks for in a string constant's upper-case form without {@code -} and
+	 * {@code _}: the family name and each parameter set's name.
+	 */
+	private static final Set<String> ML_DSA_ENGINE_NAMES = Set.of("MLDSA", "MLDSA44", "MLDSA65", "MLDSA87");
+
+	/**
+	 * The OIDs of ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9881), which the JCA also resolves with an {@code OID.}
+	 * prefix.
+	 */
+	private static final Set<String> ML_DSA_OIDS = Set.of("2.16.840.1.101.3.4.3.17", "2.16.840.1.101.3.4.3.18",
+			"2.16.840.1.101.3.4.3.19");
+	private static final String JCA_OID_PREFIX = "OID.";
 
 	/**
 	 * What {@code p1363-signature-name} looks for in a string constant's upper-case form: the suffix of SunEC's
@@ -301,6 +385,11 @@ final class SourcePolicyTests {
 	static final String JCA_PROVIDER_ARGUMENT = "jca-provider-argument";
 	static final String RAW_BASE64URL_DECODER = "raw-base64url-decoder";
 	static final String FOR_TESTS_CALL = "for-tests-call";
+	static final String JWS_ALGORITHM_ENUMERATION = "jws-algorithm-enumeration";
+	static final String ALGORITHM_SET_COMPLEMENT = "algorithm-set-complement";
+	static final String ML_DSA_ENGINE_NAME = "ml-dsa-engine-name";
+	static final String VERIFICATION_KEY_CONSTRUCTION = "verification-key-construction";
+	static final String ML_DSA_VERIFICATION_CALLER = "ml-dsa-verification-caller";
 
 	/**
 	 * Alternative IDs of the checks that are neither a regular expression nor a table entry.
@@ -327,6 +416,9 @@ final class SourcePolicyTests {
 			+ "the same name and arity takes a " + JCA_PROVIDER;
 	static final String FOR_TESTS_CALL_ALTERNATIVE = FOR_TESTS_CALL + " call or method reference to a method whose name "
 			+ "ends in " + FOR_TESTS_SUFFIX + ", declared outside the calling file";
+	static final String ML_DSA_ENGINE_NAME_ALTERNATIVE = ML_DSA_ENGINE_NAME + " string constant whose upper-case form "
+			+ "without - and _ is one of " + ML_DSA_ENGINE_NAMES.stream().sorted().toList() + ", or that is an ML-DSA "
+			+ "OID with or without " + JCA_OID_PREFIX + ", outside " + ML_DSA_NAME_FILES.stream().sorted().toList();
 
 	/**
 	 * One banned construct: an ID used in messages, the regular-expression alternatives that detect it textually
@@ -559,6 +651,29 @@ final class SourcePolicyTests {
 					"a *" + FOR_TESTS_SUFFIX + " method is a test hook, public only so that tests in other packages can "
 							+ "reach it; main code calls one only in the file that declares it, so a hook never becomes a "
 							+ "production path (G8-4)"),
+			new Rule(JWS_ALGORITHM_ENUMERATION, List.of(
+					"\\bJwsAlgorithm\\s*(?:\\.|::)\\s*values\\b",
+					"\\ballOf\\s*\\(\\s*(?:[\\w$]+\\s*\\.\\s*)*JwsAlgorithm\\s*\\.\\s*class\\b",
+					"\\brange\\s*\\(\\s*(?:[\\w$]+\\s*\\.\\s*)*JwsAlgorithm\\s*\\."),
+					path -> !path.equals(OIDC_LOGOUT_SUPPORT),
+					"name the algorithms of an allowlist: a set built from every JwsAlgorithm silently gains each "
+							+ "algorithm a later release adds (R-PROT-3)"),
+			new Rule(ALGORITHM_SET_COMPLEMENT, List.of("\\bcomplementOf\\b"),
+					path -> path.startsWith(JOSE) || path.startsWith(INTERNAL_JOSE) || path.startsWith(OAUTH)
+							|| path.startsWith(OIDC),
+					"a complement silently gains every constant a later release adds; name the members (R-PROT-3)"),
+			// The expression finds a JOSE wire value handed to the JCA; string constants are the attributed check's,
+			// because text cannot join them, and that check alone exempts ML_DSA_NAME_FILES.
+			new Rule(ML_DSA_ENGINE_NAME, List.of("\\bgetInstance\\s*\\([^;]*\\bgetWireValue\\b"),
+					SourcePolicyTests::everywhere,
+					"look up ML-DSA through MlDsaParameterSet.getStandardName(); the family name ML-DSA would accept "
+							+ "another parameter set's key (R-PROT-5)"),
+			new Rule(VERIFICATION_KEY_CONSTRUCTION, List.of(), path -> !path.equals(JWK_PARSER),
+					"only JwkParser builds a VerificationKey, after every key rule; the verifier relies on that and does "
+							+ "not apply the ML-DSA degenerate-key rule again (R-KEY-3)"),
+			new Rule(ML_DSA_VERIFICATION_CALLER, List.of(), path -> !ML_DSA_VERIFICATION_CALLERS.contains(path),
+					"verify ML-DSA through JwsVerifier, with a key JwkParser built, or in JwsSigner, against the public "
+							+ "key it checked; any other key may never have met the degenerate-key rule (R-KEY-3)"),
 			new Rule(PACKAGE_PATH_MISMATCH, List.of(), SourcePolicyTests::everywhere,
 					"a file must sit in the directory of its declared package, or path-based exemptions do not hold"),
 			new Rule(MARKDOWN_DOC_COMMENT, List.of(), SourcePolicyTests::everywhere,
@@ -644,7 +759,9 @@ final class SourcePolicyTests {
 			new MemberBan(LOGGING, "java.lang.System", "getLogger"),
 			new MemberBan(LOGGING, "java.lang.System.Logger", ".*"),
 			new MemberBan(LOGGING, "java.lang.System.LoggerFinder", ".*"),
-			new MemberBan(LOGGING, "java.util.logging.Logger", ".*"));
+			new MemberBan(LOGGING, "java.util.logging.Logger", ".*"),
+			new MemberBan(VERIFICATION_KEY_CONSTRUCTION, "com.revetsec.internal.jose.VerificationKey", "<init>"),
+			new MemberBan(ML_DSA_VERIFICATION_CALLER, "com.revetsec.internal.crypto.SignatureVerifier", "verifyMlDsa"));
 
 	/**
 	 * Banned supertypes for named classes (see {@link SupertypeBan}); instances of anonymous subclasses are caught by
@@ -841,8 +958,20 @@ final class SourcePolicyTests {
 				MUTABLE_STATIC_NON_FINAL_ALTERNATIVE, MUTABLE_STATIC_ARRAY_ALTERNATIVE, MUTABLE_STATIC_ATOMIC_ALTERNATIVE,
 				MUTABLE_STATIC_STRING_BUILDER_ALTERNATIVE, MUTABLE_STATIC_COLLECTION_ALTERNATIVE,
 				PROVIDED_ANNOTATION_WITH_ELEMENT_ALTERNATIVE, P1363_SIGNATURE_NAME_ALTERNATIVE,
-				JCA_PROVIDER_OBJECT_ALTERNATIVE, JCA_PROVIDER_NAME_ALTERNATIVE, FOR_TESTS_CALL_ALTERNATIVE));
+				JCA_PROVIDER_OBJECT_ALTERNATIVE, JCA_PROVIDER_NAME_ALTERNATIVE, FOR_TESTS_CALL_ALTERNATIVE,
+				ML_DSA_ENGINE_NAME_ALTERNATIVE));
 		return List.copyOf(alternativeIds);
+	}
+
+	/**
+	 * Returns whether {@code constant} names ML-DSA to the JCA as {@code ml-dsa-engine-name} sees it: its upper-case
+	 * form ({@link Locale#ROOT}, as the JCA folds names) without {@code -} and {@code _} is the family name or a
+	 * parameter set's, or that form is a parameter set's OID, with or without the JCA's {@code OID.} prefix.
+	 */
+	static boolean isMlDsaEngineName(@NonNull String constant) {
+		String upper = constant.toUpperCase(Locale.ROOT);
+		String oid = upper.startsWith(JCA_OID_PREFIX) ? upper.substring(JCA_OID_PREFIX.length()) : upper;
+		return ML_DSA_ENGINE_NAMES.contains(upper.replace("-", "").replace("_", "")) || ML_DSA_OIDS.contains(oid);
 	}
 
 	/**
@@ -898,7 +1027,8 @@ final class SourcePolicyTests {
 	/**
 	 * The javac-attributed checks: {@code synchronized}, {@link #MEMBER_BANS}, {@link #SUPERTYPE_BANS},
 	 * {@code mutable-static}, {@code provided-annotation-with-element}, {@code p1363-signature-name},
-	 * {@code jca-provider-argument}, {@code for-tests-call} and the package location of each file.
+	 * {@code jca-provider-argument}, {@code for-tests-call}, the string constants of {@code ml-dsa-engine-name} and the
+	 * package location of each file.
 	 */
 	private static @NonNull List<@NonNull Detection> findAttributedDetections(@NonNull SourceAnalysis analysis) {
 		List<Detection> detections = new ArrayList<>();
@@ -1021,7 +1151,7 @@ final class SourcePolicyTests {
 				public @Nullable Void visitLiteral(@NonNull LiteralTree node, @Nullable Void unused) {
 					if (node.getValue() instanceof String value
 							&& !isConcatenationOperand(getCurrentPath(), analysis, string))
-						checkSignatureName(value, node);
+						checkStringConstant(value, node);
 					return super.visitLiteral(node, null);
 				}
 
@@ -1033,13 +1163,16 @@ final class SourcePolicyTests {
 					if (isStringConcatenation(path, analysis, string)
 							&& !isConcatenationOperand(path, analysis, string))
 						for (Map.Entry<Tree, String> run : constantRuns(path, analysis, string))
-							checkSignatureName(run.getValue(), run.getKey());
+							checkStringConstant(run.getValue(), run.getKey());
 					return super.visitBinary(node, null);
 				}
 
-				private void checkSignatureName(@NonNull String constant, @NonNull Tree node) {
+				// p1363-signature-name everywhere, and ml-dsa-engine-name outside the files that define the names.
+				private void checkStringConstant(@NonNull String constant, @NonNull Tree node) {
 					if (constant.toUpperCase(Locale.ROOT).contains(P1363_SIGNATURE_SUFFIX))
 						detect(P1363_SIGNATURE_NAME, node, P1363_SIGNATURE_NAME_ALTERNATIVE);
+					if (!ML_DSA_NAME_FILES.contains(relativePath) && isMlDsaEngineName(constant))
+						detect(ML_DSA_ENGINE_NAME, node, ML_DSA_ENGINE_NAME_ALTERNATIVE);
 				}
 
 				private boolean isWritten(@NonNull Tree node) {
