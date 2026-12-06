@@ -256,6 +256,7 @@ jobs:
           distribution: corretto
           java-version: '21'
           cache: maven
+          cache-dependency-path: fuzz/pom.xml
 
       - name: Replay fuzz corpus
         run: mvn -B -ntp -f fuzz/pom.xml verify
