@@ -143,7 +143,15 @@ jobs:
         with:
           distribution: corretto
           java-version: '21'
-          cache: maven
+          cache-jdk: true
+
+      - name: Cache Maven dependencies for static analysis
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ github.job }}-${{ hashFiles('pom.xml', '.mvn/**') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ github.job }}-
 
       - name: Error Prone + NullAway
         run: mvn -B -ntp -Pstatic-analysis -Dmaven.javadoc.skip=true verify
@@ -164,7 +172,15 @@ jobs:
         with:
           distribution: corretto
           java-version: '21'
-          cache: maven
+          cache-jdk: true
+
+      - name: Cache Maven dependencies for static analysis
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ github.job }}-${{ hashFiles('pom.xml', '.mvn/**') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ github.job }}-
 
       - name: SpotBugs + FindSecBugs
         run: mvn -B -ntp -Pspotbugs -Dmaven.javadoc.skip=true verify
