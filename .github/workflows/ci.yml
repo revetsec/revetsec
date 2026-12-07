@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto ${{ matrix.jdk }}
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.jdk }}
@@ -106,7 +106,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
@@ -139,7 +139,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
@@ -168,7 +168,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
@@ -207,7 +207,7 @@ jobs:
 
       # No Maven cache: the isolated repository must hold only what this job resolves and installs.
       - name: Set up Corretto ${{ matrix.jdk }}
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.jdk }}
@@ -267,7 +267,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
@@ -408,7 +408,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up ${{ matrix.name }}
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: ${{ matrix.distribution }}
           java-version: ${{ matrix.jdk }}
@@ -449,7 +449,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up OpenJDK ${{ matrix.jdk }}
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: oracle-openjdk
           java-version: ${{ matrix.jdk }}
@@ -481,7 +481,7 @@ jobs:
           "${RUNNER_TEMP}/javadoc-java-distribution.txt"
 
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
@@ -521,7 +521,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.java }}
@@ -600,7 +600,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.java }}
@@ -641,7 +641,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
@@ -705,7 +705,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
@@ -826,7 +826,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.java }}
@@ -863,7 +863,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
@@ -987,7 +987,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
