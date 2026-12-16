@@ -21,7 +21,10 @@ lowercase hostnames and no path, trailing slash or explicit default port.
   through the sign-in form's redirect chain. Include the discovered authorization
   endpoint's origin and any provider origins to which it immediately redirects.
 - Set `OIDC_FORM_POST_ORIGIN` to the single origin that submits the callback form.
-  This controls the accepted callback Origin header.
+  This controls the accepted callback Origin header. The form callback also accepts
+  `Origin: null`, which browsers send when the provider's page uses
+  `Referrer-Policy: no-referrer`, Keycloak's default. State, the per-flow cookie, the
+  nonce and the code exchange still bind the login to the browser that began it.
 
 For example, a service can send the browser to `https://authorize.example.com`
 and accept a callback from `https://login.example.com`. The issuer still
@@ -35,7 +38,7 @@ java -Djavax.net.ssl.trustStore=/private/tls/java-trust.p12 \
   -jar examples/barebones-oidc/target/revetsec-barebones-oidc-1.0.0.jar
 ```
 
-The callback is exactly `https://localhost:8445/callback`. A public client omits `OIDC_CLIENT_SECRET`; its registration must use `token_endpoint_auth_method=none`.
+The callback is exactly `https://localhost:8445/callback`. A public client omits `OIDC_CLIENT_SECRET`; its registration must use `token_endpoint_auth_method=none`. Every sign-in sends a fresh S256 PKCE challenge. Configure the provider to enforce it: the application does not require the provider's metadata to advertise PKCE, because several large providers omit that field.
 
 The application uses `OidcClient` and the thin Soklet callback/redirect helpers. It owns bounded atomic pending transactions and bounded expiring sessions, source/browser binding, rotating `__Host-` cookies, CSRF, the exact Host and the [browser request-origin policy](../../docs/browser-request-origin-policy.md). Replay against its atomic pending store rejects locally before another code POST. The checked identity is pseudonymized with a fresh per-process HMAC key. Tokens, cookies and raw claims are never rendered or logged.
 

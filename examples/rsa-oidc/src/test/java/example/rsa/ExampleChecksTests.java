@@ -134,6 +134,7 @@ public final class ExampleChecksTests {
 			assertEquals(0, tenantCalls.get()); assertEquals(0, fixture.posts.get());
 			AuthorizationRedirect redirect = client.beginAuthentication();
 			Map<String,String> query = LocalProvider.form(redirect.getAuthorizationUri().getRawQuery());
+			assertEquals("S256", query.get("code_challenge_method")); assertEquals(43, query.get("code_challenge").length());
 			InMemoryPendingAuthorizationStore pending = InMemoryPendingAuthorizationStore.builder().clock(LocalProvider.CLOCK).build();
 			assertEquals(com.revetsec.oauth.PendingAuthorizationSaveResult.SAVED,
                     redirect.getPendingAuthorization().saveToResult(pending, BINDING));

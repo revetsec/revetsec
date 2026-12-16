@@ -27,7 +27,9 @@ import java.util.UUID;
 import static java.util.Objects.requireNonNull;
 
 /** Engine-created proof of a committed credential enrollment for an app-approved account.
- * This does not create an application session.
+ * This does not create an application session. It does not say whether the credential is discoverable:
+ * the request requires a discoverable credential, but not every browser reports whether it created one.
+ * A completed sign-in shows that the credential can be used without a credential list.
  * @since 1.0.0 */
 @Immutable
 public final class WebAuthnRegistration {

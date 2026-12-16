@@ -27,31 +27,56 @@ is rejected rather than silently inferred.
 
 | Surface | Current profile |
 | --- | --- |
-| Registration `clientExtensionResults` | Exactly `{"credProps":{"rk":true}}`. Missing/false/mistyped `rk`, missing/nonobject results and any additional member at either object level reject. |
-| Authentication `clientExtensionResults` | Exactly `{}`. Any extra output, including `credProps`, PRF, large-blob or unknown results, rejects. |
+| Registration `clientExtensionResults` | May be absent; otherwise an object. `credProps` may be absent; otherwise an object. `credProps.rk` may be absent; otherwise it must be `true`. An explicit `rk: false`, or a value of another type (including `null`) for any of the three, rejects. Other members of `credProps` and results of other extensions are ignored. |
+| Sign-in and reauthentication `clientExtensionResults` | May be absent; otherwise an object. `appid` may be absent or `false`; `appid: true` or a value of another type rejects. Other results, including `credProps`, PRF, large-blob and unknown ones, are ignored. |
 | Registration authenticator extension data | No ED flag, or the bounded exact CBOR map `credProtect: 1`, `2` or `3`. Other keys, extra members, invalid values or malformed CBOR reject. This does not establish authenticator model trust or replace UV. |
 | Authentication authenticator extension data | ED is not supported in this profile; unexpected extension/trailing bytes reject. |
 | Attestation with conveyance `none` | Only the `none` format and empty `attStmt` are accepted. Packed self-attestation is not accepted by the current parser, even if returned in response to a `none` request. |
 
-These are explicit library choices, not a claim that WebAuthn requires rejection of every
-additional client output. Byte/node/decoded-data bounds, duplicate-key rejection, challenge,
-exact configured origin, RP-ID hash, UP/UV, COSE/algorithm and authoritative commit/signature
-checks still apply. The unsigned client `credProps` result alone is no proof or permission.
-Synthetic negative cases verify that rejection leaves the original ceremony usable and stored
-credential/counter state unchanged. The table concerns extension objects and consumed binary
-structures; it is not a new universal allowlist for every JSON member.
+Client extension results are unsigned: any script on the page can write them. Revetsec never uses
+one as proof or permission, and the application should not either. An ignored result still counts
+toward the response-body, nesting, value-count and string limits, and duplicate member names reject
+wherever they appear. Challenge, exact configured origin, RP-ID hash, UP/UV, COSE/algorithm and
+authoritative commit/signature checks are unaffected by these results. A rejected extension result
+leaves the original ceremony usable and stored credential/counter state unchanged.
+
+Revetsec does not request the `appid` extension, which lets a security key registered through the
+older U2F API sign in under its AppID. Safari can still add `appid: false` for a hardware security
+key, so that value is accepted. An assertion made for an AppID is signed over the AppID's hash
+instead of the RP ID's hash and is rejected for that reason, whatever `appid` says.
 
 Registration requests the COSE algorithms -7 (ES256), -8 (EdDSA with Ed25519) and -257
 (RS256), in that order, and verification accepts only those three. All three are classical
 signature algorithms; an ML-DSA credential is refused. See the
 [post-quantum guide](post-quantum.md).
 
+## Discoverable credentials and `credProps.rk`
+
+Registration sends `residentKey: "required"`, `requireResidentKey: true` and
+`extensions: {"credProps": true}`. An authenticator that cannot create a discoverable credential
+should therefore fail the ceremony in the browser. The `credProps.rk` result is the browser's report
+of what was created:
+
+| Browser result | Meaning | Registration |
+| --- | --- | --- |
+| `rk: true` | The browser reports a discoverable credential. | Accepted |
+| `rk` absent, for example `{}`, `{"credProps":{}}` or no `clientExtensionResults` | The browser did not say whether the credential is discoverable. | Accepted |
+| `rk: false` | The browser reports a credential that is not discoverable. | Rejected: sign-in sends no `allowCredentials` list, so the credential could never be used |
+
+Safari, and browsers on iPhone and iPad, do not return `rk` for a real passkey. Some other
+combinations of browser, operating system and passkey provider omit it too. WebKit's virtual
+authenticator does return `rk: true`, so an automated WebKit or Safari test that uses it does not show
+what a real device sends. Check registration and sign-in on a real iPhone, iPad or Mac.
+
+A successful `WebAuthnRegistration` and the stored credential record do not state whether the
+credential is discoverable, and Revetsec does not report `rk` to the application. Treat a new passkey
+as confirmed for sign-in after its first successful sign-in, and keep the account's other sign-in or
+recovery method until then.
+
 The `credProps.authenticatorDisplayName` member came from an older draft:
 the working group [removed it in November 2024](https://github.com/w3c/webauthn/pull/2194).
 The [Level 3 Recommendation's credential-properties definition](https://www.w3.org/TR/webauthn-3/#sctn-authenticator-credential-properties-extension)
-defines `rk`, not that display-name member. Current rejection of that historical field is pinned
-by conformance tests, not a newly implemented Level 3 requirement. The broader forward-compatibility
-limit remains real: legitimate extra outputs outside this selected profile still reject.
+defines `rk`, not that display-name member. Revetsec ignores it.
 See also the standard's [JSON serialization contract](https://www.w3.org/TR/webauthn-3/#sctn-publickeycredential-tojson).
 
 ## Origin, binding and extension policy
@@ -91,11 +116,10 @@ pass the retained carrier. The carrier correlates credential work only. It is no
 permission, freshness, uniqueness or a one-use action grant; the application still checks its
 current session/account/purpose and atomically consumes its own pending action.
 
-Provider behavior for `credProps.rk`, packed attestation under conveyance `none`,
-platform/synced credentials and conditional sign-in is unproven for this profile. Accepting any
-further extension output would require its own bounded grammar, trust meaning,
-malformed/duplicate/oversized handling, and signature and store-mutation controls. Revetsec does
-not silently ignore extra outputs.
+Packed attestation under conveyance `none`, platform/synced credentials and conditional sign-in
+are unproven for this profile. Using the result of any further client extension, rather than
+ignoring it, would require its own bounded grammar, trust meaning, malformed/duplicate/oversized
+handling, and signature and store-mutation controls.
 
 Compatibility with a particular browser, physical key, platform authenticator or synced provider
 is not established by this page. Test the combinations your users rely on; the

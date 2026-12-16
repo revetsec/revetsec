@@ -26,7 +26,6 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,17 +63,20 @@ final class LocalInputs {
         return request.getHeaders().entrySet().stream().filter(e -> e.getKey().equalsIgnoreCase(name))
                 .flatMap(e -> e.getValue().stream()).toList();
     }
+    /**
+     * Reads one cookie from the raw field, so duplicate names cannot be normalized away. Only the named cookie is
+     * checked: it must appear exactly once and match its format. Other applications on this host choose the remaining
+     * names and values, such as the JSON in Google's g_state cookie, and they carry no authority here.
+     */
     static @Nullable String cookie(@NonNull Request request,@NonNull String selected) {
-        List<String> fields=headers(request,"Cookie"); if(fields.size()!=1 || fields.get(0).length()>4096) return null;
-        String raw=fields.get(0); if(raw.endsWith(";") || raw.chars().anyMatch(c -> c<32 || c>126)) return null;
-        Set<String> names=new HashSet<>(); String found=null;
-        for(String pair:raw.split(";",-1)) {
-            if(names.size()==16) return null;
-            String item=pair.strip(); int eq=item.indexOf('='); if(eq<1) return null;
-            String name=item.substring(0,eq),value=item.substring(eq+1);
-            if(!name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}") || !names.add(name)
-                    || value.length()>512 || value.chars().anyMatch(c -> c<33 || c>126 || c=='"' || c==',' || c=='\\')) return null;
-            if(name.equals(selected)) found=value;
+        List<String> fields=headers(request,"Cookie"); if(fields.size()!=1 || fields.get(0).length()>16_384) return null;
+        String found=null;
+        // Remove only the separator's spaces and tabs. Trimming other characters could turn another cookie into this one.
+        for(String pair:fields.get(0).split(";[ \\t]*",-1)) {
+            if(!pair.startsWith(selected+"=")) continue;
+            String value=pair.substring(selected.length()+1);
+            if(found!=null || !value.matches("[A-Za-z0-9_-]{43}")) return null;
+            found=value;
         }
         return found;
     }

@@ -103,7 +103,8 @@ final class PlaygroundOidc {
         synchronized (session) {
             Flow flow = session.flow;
             if (flow == null) return PlaygroundResources.fixed(400, "Pending authorization is unavailable.");
-            if (!(SokletBrowserRequestOrigins.browserRequestOriginResultFor(flow.returnOriginPolicy, request)
+            if (!opaqueFormPost(request)
+                    && !(SokletBrowserRequestOrigins.browserRequestOriginResultFor(flow.returnOriginPolicy, request)
                     instanceof BrowserRequestOriginResult.Allowed))
                 return PlaygroundResources.fixed(403, "Request denied.");
             var parsed = SokletOAuth.authorizationResponseResultFor(request);
@@ -185,6 +186,16 @@ final class PlaygroundOidc {
                 return JsonObject.builder().put("boundary", boundary).put("outcome", "Provider unavailable").build();
             }
         }
+    }
+
+    /**
+     * A provider page sent with Referrer-Policy: no-referrer, as Keycloak does by default, posts its form with the
+     * literal Origin "null". Accept that one value on this callback only. It grants no trust: state, the per-flow
+     * cookie, the nonce and the code exchange still bind the login to this browser.
+     */
+    private static boolean opaqueFormPost(@NonNull Request request) {
+        return request.getHttpMethod() == HttpMethod.POST
+                && PlaygroundAdmission.headerValues(request, "Origin").equals(List.of("null"));
     }
 
     private static @NonNull ResponseCookie clearCookie(@NonNull String name) {

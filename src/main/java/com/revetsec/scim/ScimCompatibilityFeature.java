@@ -27,11 +27,17 @@ import javax.annotation.concurrent.Immutable;
 public enum ScimCompatibilityFeature {
     /** Accept ASCII case variants of PATCH operation names. */
     PATCH_OPERATION_NAME_CASE_INSENSITIVE,
-    /** Accept true/false strings only in Boolean-bound positions. */
+    /** Accept the strings {@code true} and {@code false}, in any ASCII letter case, only where the schema type is
+     * Boolean: in resource and PATCH values, PATCH value selectors and filters. Every other string is still refused,
+     * including an empty string and one with surrounding whitespace. */
     BOOLEAN_STRINGS,
     /** Accept reviewed member-removal value shapes. */
     PATCH_REMOVE_WITH_VALUE,
-    /** Accept reviewed email type-selector upsert shapes. */
+    /** Let a PATCH add or replace create the value that its path names when no existing value matches. The path must
+     * be {@code emails[type eq "..."].value}, {@code phoneNumbers[type eq "..."].value}, or
+     * {@code addresses[type eq "..."]} followed by {@code formatted}, {@code streetAddress}, {@code locality},
+     * {@code region}, {@code postalCode} or {@code country}, on the built-in User schema, and the supplied value must
+     * be a nonempty string. No other attribute, selector or sub-attribute creates a value, and remove never does. */
     PATCH_VALUE_PATH_UPSERT,
     /** Accept dotted or qualified keys in reviewed PATCH objects. */
     PATCH_VALUE_OBJECT_ATTRIBUTE_PATHS,

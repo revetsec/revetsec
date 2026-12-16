@@ -27,12 +27,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -232,24 +230,21 @@ final class PasskeySessions {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
+    /**
+     * Reads one cookie from the raw field, so duplicate names cannot be normalized away. Only the named cookie is
+     * checked: it must appear exactly once and match its format. Other applications on this host choose the remaining
+     * names and values, such as the JSON in Google's g_state cookie, and they carry no authority here.
+     */
     private static @Nullable String cookieValue(@NonNull Request request) {
         List<String> fields = PasskeyApp.headers(request, "Cookie");
-        if (fields.size() != 1 || fields.get(0).length() > 4096) return null;
-        String raw = fields.get(0);
-        if (raw.isEmpty() || raw.endsWith(";") || raw.chars().anyMatch(c -> c < 32 || c > 126)) return null;
-        Set<String> names = new HashSet<>();
+        if (fields.size() != 1 || fields.get(0).length() > 16_384) return null;
         String selected = null;
-        for (String part : raw.split(";", -1)) {
-            if (names.size() >= 16) return null;
-            String item = part.strip();
-            int equals = item.indexOf('=');
-            if (equals < 1) return null;
-            String name = item.substring(0, equals);
-            String value = item.substring(equals + 1);
-            if (!name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}") || !names.add(name)
-                    || value.length() > 512 || value.chars().anyMatch(c -> c < 33 || c > 126
-                    || c == '"' || c == ',' || c == '\\')) return null;
-            if (name.equals(COOKIE)) selected = value;
+        // Remove only the separator's spaces and tabs. Trimming other characters could turn another cookie into this one.
+        for (String pair : fields.get(0).split(";[ \\t]*", -1)) {
+            if (!pair.startsWith(COOKIE + "=")) continue;
+            String value = pair.substring(COOKIE.length() + 1);
+            if (selected != null || !value.matches("[A-Za-z0-9_-]{43}")) return null;
+            selected = value;
         }
         return selected;
     }

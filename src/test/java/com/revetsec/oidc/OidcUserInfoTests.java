@@ -190,9 +190,12 @@ final class OidcUserInfoTests {
 			OidcAuthentication auth = authenticate(server, jsonClient, ACCESS, 300);
 			respond(server, 200, "application/jwt", sign(claims(server), false)); assertEquals(OidcValidationException.Reason.USERINFO_FORMAT_MISMATCH, assertInstanceOf(OidcUserInfoResult.Rejected.class, jsonClient.fetchUserInfoResult(auth)).getReason());
 			respond(server, 200, "application/json", json()); assertEquals(OidcValidationException.Reason.USERINFO_FORMAT_MISMATCH, assertInstanceOf(OidcUserInfoResult.Rejected.class, signedClient.fetchUserInfoResult(auth)).getReason());
-			for (String media : List.of("text/plain", "application/json; charset=iso-8859-1")) {
+			for (String media : List.of("text/plain", "application/json; charset=iso-8859-1; charset=iso-8859-1")) {
 				respond(server, 200, media, json()); assertEquals(OAuthException.Reason.UNEXPECTED_CONTENT_TYPE, assertThrows(OAuthException.class, () -> jsonClient.fetchUserInfoResult(auth)).getReason());
 			}
+			// A charset label is ignored on JSON and still checked on a signed response.
+			respond(server, 200, "application/json; charset=iso-8859-1", json()); assertEquals(SUBJECT, assertInstanceOf(OidcUserInfoResult.Succeeded.class, jsonClient.fetchUserInfoResult(auth)).getUserInfo().getSubject());
+			respond(server, 200, "application/jwt; charset=iso-8859-1", sign(claims(server), false)); assertEquals(OAuthException.Reason.UNEXPECTED_CONTENT_TYPE, assertThrows(OAuthException.class, () -> signedClient.fetchUserInfoResult(auth)).getReason());
 			server.script("/userinfo", TestHttpsServer.Script.fromRedirect(302, server.uri("/attack").toString()));
 			assertEquals(OAuthException.Reason.REDIRECT_NOT_FOLLOWED, assertThrows(OAuthException.class, () -> jsonClient.fetchUserInfoResult(auth)).getReason()); assertEquals(0, server.getHitCount("/attack"));
 			respond(server, 200, "application/json", " ".repeat(256 * 1024 + 1)); assertEquals(OAuthException.Reason.TOO_LARGE, assertThrows(OAuthException.class, () -> jsonClient.fetchUserInfoResult(auth)).getReason());

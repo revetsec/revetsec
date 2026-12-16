@@ -16,7 +16,11 @@ the applications with `java -jar`; see the
 [setup instructions](examples/README.md#build-with-maven). Python is only needed
 for optional verification fixtures.
 
-### What's new in 1.1.0
+### What's new in 1.1
+
+Version 1.1.1 fixes passkey registration in Safari and on iPhone and iPad, disabling users from Microsoft Entra ID over SCIM, and sign-in with several providers, including GitHub Apps. It is recommended for everyone on 1.0 or 1.1.0.
+
+Version 1.1.0 added:
 
 - OAuth and OIDC browser flows can use [pushed authorization requests](docs/oauth-client.md#pushed-authorization-requests). OIDC also supports [provider-hosted signup](docs/oidc-flow-assurance.md#provider-hosted-signup) when the provider advertises it.
 - Terminals and limited-input devices can use [OAuth device authorization](docs/oauth-client.md#device-authorization-for-terminal-applications), with an opt-in profile for Google. Providers that issue device-grant ID tokens can also support [verified OIDC device sign-in](docs/oauth-client.md#sign-in-with-a-verified-openid-connect-identity).
@@ -119,7 +123,7 @@ Attributions are kept in [`NOTICE`](NOTICE).
 
 Revetsec is a single JAR. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3. ML-DSA signing and verification need a Java runtime that provides it; everything else, including publishing ML-DSA public keys, keeps the Java 17.0.3 floor. See the [post-quantum guide](docs/post-quantum.md#sign-and-verify-jwts-with-ml-dsa).
 
-The examples below use `com.revetsec:revetsec:1.1.0`. See the [available versions on Maven Central](https://central.sonatype.com/artifact/com.revetsec/revetsec/versions).
+The examples below use `com.revetsec:revetsec:1.1.1`. See the [available versions on Maven Central](https://central.sonatype.com/artifact/com.revetsec/revetsec/versions).
 
 #### Maven
 
@@ -127,7 +131,7 @@ The examples below use `com.revetsec:revetsec:1.1.0`. See the [available version
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec</artifactId>
-  <version>1.1.0</version>
+  <version>1.1.1</version>
 </dependency>
 ```
 
@@ -139,7 +143,7 @@ repositories {
 }
 
 dependencies {
-  implementation 'com.revetsec:revetsec:1.1.0'
+  implementation 'com.revetsec:revetsec:1.1.1'
 }
 ```
 

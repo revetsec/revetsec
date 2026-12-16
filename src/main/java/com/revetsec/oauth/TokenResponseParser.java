@@ -21,6 +21,7 @@ import com.revetsec.internal.http.RawResponse;
 import com.revetsec.internal.json.JsonCodec;
 import com.revetsec.internal.json.JsonLimits;
 import com.revetsec.internal.json.JsonParseException;
+import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonNumber;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
@@ -32,9 +33,11 @@ import org.jspecify.annotations.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 import java.time.DateTimeException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -87,8 +90,9 @@ final class TokenResponseParser {
 					? requiredString(members, "refresh_token") : null;
 			String idToken = members.get("id_token") instanceof JsonString idTokenValue
 					? idTokenValue.getValue() : null;
-			String scope = members.containsKey("scope") ? requiredString(members, "scope") : null;
-			Set<String> scopes = scope == null ? requestedScopes : scopeSet(scope);
+			List<String> granted = members.containsKey("scope") ? scopeTokens(members.get("scope")) : null;
+			String scope = granted == null ? null : String.join(" ", granted);
+			Set<String> scopes = granted == null ? requestedScopes : Set.copyOf(granted);
 			Map<String, JsonValue> safe = new LinkedHashMap<>();
 			members.forEach((name, member) -> {
 				if (!SENSITIVE.contains(name)) safe.put(name, member);
@@ -176,13 +180,30 @@ final class TokenResponseParser {
 		}
 	}
 
-	private static @NonNull Set<@NonNull String> scopeSet(@NonNull String scope) {
-		Set<String> result = new LinkedHashSet<>();
-		for (String token : scope.split(" ", -1)) {
+	/**
+	 * Reads the scope member's tokens in the order the server sent them. RFC 6749 section 5.1 defines one
+	 * space-separated string. GitHub Apps send an empty string, and Twitch sends an array with one token per element.
+	 * An empty string or array grants nothing. It never falls back to the requested scopes.
+	 */
+	private static @NonNull List<@NonNull String> scopeTokens(@Nullable JsonValue value) {
+		List<String> tokens = new ArrayList<>();
+		if (value instanceof JsonString text) {
+			if (!text.getValue().isEmpty()) tokens.addAll(List.of(text.getValue().split(" ", -1)));
+		} else if (value instanceof JsonArray array) {
+			for (JsonValue element : array.getElements()) {
+				if (!(element instanceof JsonString token))
+					throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
+				tokens.add(token.getValue());
+			}
+		} else {
+			throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
+		}
+		Set<String> distinct = new HashSet<>();
+		for (String token : tokens) {
 			if (token.isEmpty() || token.chars().anyMatch(c -> c <= 0x20 || c == 0x22 || c == 0x5C || c >= 0x7F)
-					|| !result.add(token))
+					|| !distinct.add(token))
 				throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 		}
-		return Set.copyOf(result);
+		return tokens;
 	}
 }

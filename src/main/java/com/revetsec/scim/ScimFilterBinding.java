@@ -16,6 +16,7 @@
 
 package com.revetsec.scim;
 
+import com.revetsec.json.JsonBoolean;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -287,10 +288,10 @@ final class ScimFilterBinding {
         if (kind == ScimAttributeType.BOOLEAN
                 && value instanceof ScimFilterValue.StringValue string
                 && compatibility.getFeatures().contains(ScimCompatibilityFeature.BOOLEAN_STRINGS)) {
-            String folded = string.getValue();
-            if (folded.equals("true") || folded.equals("false")) {
+            JsonBoolean bool = ScimResourceValidation.booleanString(string.getValue());
+            if (bool != null) {
                 state.used.add(ScimCompatibilityFeature.BOOLEAN_STRINGS);
-                return new ScimFilterValue.BooleanValue(folded.equals("true"));
+                return new ScimFilterValue.BooleanValue(bool.getValue());
             }
         }
         return switch (kind) {

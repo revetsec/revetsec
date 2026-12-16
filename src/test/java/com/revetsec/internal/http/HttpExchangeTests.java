@@ -162,16 +162,18 @@ final class HttpExchangeTests {
 
 	// G6-7 frozen table, with the Content-Types Keycloak 26.7.4 and node-oidc-provider 9.12.2 actually sent (WP-5a
 	// record): charset absent or utf-8 on every allowlisted type, compared case-insensitively (RFC 9110 section
-	// 8.3.1).
+	// 8.3.1). Other charset labels, which some providers put on JSON, pass on the JSON types.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> acceptsEveryAllowlistedMediaTypeTheProvidersSend() {
 		List<Object[]> cases = new ArrayList<>();
 		for (ResponseProfile profile : List.of(ResponseProfile.METADATA, ResponseProfile.TOKEN,
 				ResponseProfile.INTROSPECTION, ResponseProfile.JWKS, ResponseProfile.USERINFO))
 			for (String contentType : List.of("application/json", "application/json; charset=utf-8",
-					"Application/JSON; Charset=\"UTF-8\"", "application/json;charset=utf-8"))
+					"Application/JSON; Charset=\"UTF-8\"", "application/json;charset=utf-8",
+					"application/json;charset=ISO-8859-1", "application/json; charset=\"EUC-KR\""))
 				cases.add(new Object[]{profile, contentType, "application/json"});
-		for (String contentType : List.of("application/jwk-set+json", "application/jwk-set+json; charset=utf-8"))
+		for (String contentType : List.of("application/jwk-set+json", "application/jwk-set+json; charset=utf-8",
+				"application/jwk-set+json;charset=iso-8859-1"))
 			cases.add(new Object[]{ResponseProfile.JWKS, contentType, "application/jwk-set+json"});
 		for (String contentType : List.of("application/jwt", "application/jwt; charset=utf-8", "APPLICATION/JWT"))
 			cases.add(new Object[]{ResponseProfile.USERINFO, contentType, "application/jwt"});

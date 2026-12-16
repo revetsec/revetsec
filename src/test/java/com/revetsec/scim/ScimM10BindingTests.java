@@ -94,7 +94,8 @@ class ScimM10BindingTests {
         used.clear();
         assertEquals("userName eq \"true\"",assertInstanceOf(ScimFilterParseResult.Succeeded.class,binding.bind("userName eq \"true\"",used,new ScimWork(10000))).getFilter().toScimString());
         assertTrue(used.isEmpty());
-        for (String value : new String[]{"TRUE","False","yes","1"}) rejected(binding,"active eq \""+value+"\"");
+        assertEquals("active eq true",accepted(binding,"active eq \"TRUE\"")); assertEquals("active eq false",accepted(binding,"active eq \"False\""));
+        for (String value : new String[]{"yes","1",""," true"}) rejected(binding,"active eq \""+value+"\"");
     }
 
     @Test void rewriteKeepsPredicateAndComparisonWithinSameElementAndChecksNormalizedPolicy() {

@@ -160,12 +160,13 @@ final class ScimM11PatchParsingTests {
         assertEquals(1,append.getElements().size());
         assertInstanceOf(ScimPatchParseResult.Succeeded.class,parse(USER,"{\"op\":\"replace\",\"path\":\"userName\",\"value\":null}"));
     }
-    @Test void enabledBooleanStringsAreExactAtTypedValuesAndSelectors() {
+    @Test void enabledBooleanStringsIgnoreOnlyAsciiCaseAtTypedValuesAndSelectors() {
         String operation="{\"op\":\"replace\",\"path\":\"active\",\"value\":\"false\"}";
         Set<ScimCompatibilityFeature> used=new LinkedHashSet<>();
         assertInstanceOf(JsonBoolean.class,request(parse(USER,operation,ScimCompatibility.microsoftEntraIdInstance(),ScimLimits.fromDefaults(),used)).getOperations().get(0).getValue().orElseThrow());
         assertEquals(Set.of(ScimCompatibilityFeature.BOOLEAN_STRINGS),used);
-        assertSame(ScimError.invalidValueInstance(),rejected(parse(USER,operation.replace("false","FALSE"),ScimCompatibility.microsoftEntraIdInstance(),ScimLimits.fromDefaults(),new LinkedHashSet<>())));
+        assertEquals(JsonBoolean.fromValue(false),request(parse(USER,operation.replace("false","FALSE"),ScimCompatibility.microsoftEntraIdInstance(),ScimLimits.fromDefaults(),new LinkedHashSet<>())).getOperations().get(0).getValue().orElseThrow());
+        assertSame(ScimError.invalidValueInstance(),rejected(parse(USER,operation.replace("false","fals\u00e9"),ScimCompatibility.microsoftEntraIdInstance(),ScimLimits.fromDefaults(),new LinkedHashSet<>())));
         used.clear();
         ScimPatchOperation selector=request(parse(USER,"{\"op\":\"remove\",\"path\":\"emails[primary eq \\\"true\\\"]\"}",ScimCompatibility.microsoftEntraIdInstance(),ScimLimits.fromDefaults(),used)).getOperations().get(0);
         assertEquals("primary eq true",selector.getValueFilter().orElseThrow().toScimString());
@@ -273,13 +274,13 @@ final class ScimM11PatchParsingTests {
     }
     @Test void selectorBooleanCompatibilityDoesNotBroadenOtherLiteralFamilies() {
         ScimResourceType type=selectorType();
-        for(String literal:List.of("true","false")) {
+        for(String literal:List.of("true","false","TRUE","False")) {
             Set<ScimCompatibilityFeature> used=new LinkedHashSet<>();
             ScimPatchOperation operation=request(parse(type,selectorOperation("flag eq \""+literal+"\""),ScimCompatibility.microsoftEntraIdInstance(),ScimLimits.fromDefaults(),used)).getOperations().get(0);
-            assertEquals("flag eq "+literal,operation.getValueFilter().orElseThrow().toScimString());
+            assertEquals("flag eq "+literal.toLowerCase(java.util.Locale.ROOT),operation.getValueFilter().orElseThrow().toScimString());
             assertEquals(Set.of(ScimCompatibilityFeature.BOOLEAN_STRINGS),used);
         }
-        for(String predicate:List.of("flag eq \"TRUE\"","flag eq \"yes\"","count eq \"true\"","binary eq \"true\"")) {
+        for(String predicate:List.of("flag eq \"TRUE \"","flag eq \"yes\"","count eq \"true\"","binary eq \"true\"")) {
             ScimPatchParseResult result=parse(type,selectorOperation(predicate),ScimCompatibility.microsoftEntraIdInstance(),ScimLimits.fromDefaults(),new LinkedHashSet<>());
             if(predicate.equals("binary eq \"true\"")) assertInstanceOf(ScimPatchParseResult.Succeeded.class,result); // Four valid Base64 alphabet units.
             else assertSame(ScimError.invalidPathInstance(),rejected(result),predicate);

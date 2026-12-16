@@ -2,7 +2,7 @@
 
 <a id="oauth-authorization-server-application-contracts"></a>
 
-**Pre-release:** `com.revetsec.oauth.server` implements an application-integrated OAuth authorization-code issuer with strict refresh rotation, revocation, resource introspection, online access-token validation, metadata/JWKS publication and opt-in client-ID metadata documents (CIMD). Qualification and release acceptance remain open for the current deployment profile. Use matching core, adapter and store contracts; see [shared-clock storage and consumer rules](shared-clock-stores.md).
+`com.revetsec.oauth.server` implements an application-integrated OAuth authorization-code issuer with strict refresh rotation, revocation, resource introspection, online access-token validation, metadata/JWKS publication and opt-in client-ID metadata documents (CIMD). Core ships no issuer store. Your application implements `OAuthAuthorizationServerStore`; the stores in this repository are unpublished examples. Running several nodes on one shared store needs trusted time and recovery procedures that you test in your own deployment. See [shared-clock storage and consumer rules](shared-clock-stores.md), and use matching core, adapter and store versions.
 
 The application supplies users, login/session handling, CSRF defenses, permission decisions and storage. Revetsec's issuer validates the protocol, binds those decisions and manages credentials. An application decision is trusted configuration, not a Revetsec-verified authentication proof.
 
@@ -133,7 +133,7 @@ OAuthServerClientRepository clients = (clientId, remainingTime) ->
 
 Public authentication, authorization-code permission, and no refresh permission are the defaults. The configuration version is required; update it when security configuration changes. Registry absence means a genuinely unknown client. A callback that throws, returns null or exceeds its cooperative budget is an infrastructure fault. Revetsec cannot forcibly interrupt an arbitrary synchronous app callback.
 
-Confidential registrations use `OAuthServerClientAuthentication.fromClientSecretVerifier(verifier)` with an application-owned `OAuthClientSecretVerifier`. That selects `client_secret_basic`. The issuer decodes the credentials, rejects duplicate/mixed authentication and clears the temporary secret bytes after the callback. The app performs constant-time verification and must not retain those bytes. Construction never calls the verifier.
+Confidential registrations use `OAuthServerClientAuthentication.fromClientSecretVerifier(verifier)` with an application-owned `OAuthClientSecretVerifier`. That selects `client_secret_basic`. The issuer decodes the credentials, rejects duplicate/mixed authentication and clears the temporary secret bytes after the callback. A client may also send its `client_id` in the form body if it exactly equals the client ID in the Basic header; any other value is refused. The app performs constant-time verification and must not retain those bytes. Construction never calls the verifier.
 
 ### Resource-only registrations
 
@@ -195,6 +195,26 @@ exact option. A document listing IP literals and localhost requires its applicab
 forms. Scheme, host, raw path and query stay exact under either port exception. Code redemption
 remains bound to the exact redirect actually admitted. All options default off; false or null disables
 the selected option without changing the others. Redirect spellings are preserved, and current ingress capacities still apply.
+
+Installed MCP clients listen on a loopback address and list it in their metadata document. One listed redirect
+whose option is off refuses the whole document, so the client cannot connect even through another redirect
+that is allowed. These clients need the following options on `OAuthAuthorizationServer.Builder`:
+
+| Client | Loopback redirects in its document | Options to enable |
+|---|---|---|
+| Claude Code, Codex | `http://127.0.0.1/callback` and `http://localhost/callback` | `allowNativeLoopbackRedirects` and `allowLocalhostAnyPortRedirects` |
+| Cursor | `http://127.0.0.1:8787/callback` and `http://localhost:8787/callback` | `allowNativeLoopbackRedirects` and `allowLocalhostRedirects` |
+| Visual Studio Code | `http://127.0.0.1:33418/` | `allowNativeLoopbackRedirects` |
+| Zed | `http://127.0.0.1/callback` | `allowNativeLoopbackRedirects` |
+| Claude.ai and ChatGPT on the web | None; HTTPS only | None |
+
+Cursor and Visual Studio Code also list HTTPS redirects. Those need the same options, because the document
+as a whole must be accepted first. The client vendor controls its document and can change it, so check the current
+one when a client stops connecting. An observer sees such a refusal as `INVALID_CLIENT`. A redirect that is
+not in the document, or differs in its port without the any-port option, is refused as `MALFORMED_REQUEST`.
+
+Any program on the user's computer can listen on a loopback port. S256 PKCE keeps a program that only
+receives the redirect from redeeming the code, and the consent page should show the exact return address.
 
 Recognized optional fields have checked JSON types. The optional application type retains its checked `web`/`native` values and conservative fingerprint binding; it does not enable a redirect policy. Scope, software statements and public key
 descriptions confer no application authorization, trusted scopes or authentication authority.
@@ -352,7 +372,7 @@ Raw query/form parsing retains duplicate occurrences until validation. Recognize
 
 For authorization requests, nonempty `state` is restricted to ASCII U+0020–U+007E before client lookup or store access; its exact decoded value is preserved, with no normalization. Existing absent/empty handling is unchanged. An individually valid set of fields can still exceed the configured sealed-record capacity. New interactions are refused with a fixed local `400 invalid_request` before mutation when their pending or completed representation cannot fit, including full nanosecond floor precision. This admission bound performs no sealing and does not reclassify authenticated stored-row decode failures. Previously stored Unicode state remains readable; no record format, address or migration changes are introduced.
 
-Authorization admission accepts GET with an empty body. Form endpoints accept POST with one `application/x-www-form-urlencoded` Content-Type and UTF-8 or absent charset; content encoding and query security parameters are rejected. Authorization and Content-Type duplicates include differently cased header names. Basic credentials use percent-decoded exact client IDs and UTF-8 secret bytes. This profile rejects body client IDs combined with Basic, secret-post, assertions and public-client fallback. A false verifier result is a client rejection; a null result, nonfatal callback failure, interruption or exhausted cooperative deadline is an infrastructure fault. Temporary decoded arrays are cleared on every exit, including a fatal VM error; decoded secrets are never materialized as immutable Strings.
+Authorization admission accepts GET with an empty body. Form endpoints accept POST with one `application/x-www-form-urlencoded` Content-Type and UTF-8 or absent charset; content encoding and query security parameters are rejected. Authorization and Content-Type duplicates include differently cased header names. Basic credentials use percent-decoded exact client IDs and UTF-8 secret bytes. A body `client_id` sent with Basic must exactly equal the decoded Basic client ID; a different or empty value is a malformed request, refused before the client repository or secret verifier is called. A malformed Basic header is still a client rejection, whatever the body says. This profile rejects secret-post, client assertions (with or without Basic) and public-client fallback. A false verifier result is a client rejection; a null result, nonfatal callback failure, interruption or exhausted cooperative deadline is an infrastructure fault. Temporary decoded arrays are cleared on every exit, including a fatal VM error; decoded secrets are never materialized as immutable Strings.
 
 Registered redirect matching preserves every component's spelling. HTTPS redirects match exactly. Explicit native IP-loopback policy can vary only the port of literal `127.0.0.1` or `[::1]`; the exact localhost policy matches its configured port. The separate `allowLocalhostAnyPortRedirects(true)`
 option permits port variation only for registered port-less `http://localhost` redirects. Its scheme, host,
@@ -597,7 +617,7 @@ OAuthServerException directly extends RevetsecException and is sealed to validat
 
 Generic admission dependency/budget failures use `OAuthServerTransportException` with `SERVICE_UNAVAILABLE`, a nontransient reason. This includes client-repository, client-secret-verifier and grant-policy throws or null results, including failures while constructing a callback result. It does not imply that the authoritative store failed. CIMD transport failures retain the specific `CLIENT_METADATA_UNAVAILABLE` reason, store failures retain their store reasons and signing failures retain `SIGNING_FAILED`. A returned trusted consent or continuing-policy decision that violates the checked resource/scope/subject/refresh constraints uses `CONFIGURATION_INVALID`; it is not a client `invalid_request`. Both classes produce the same fixed local 503 `server_error` through `responseForFailure`, without consuming the pending credential. Known/uncertain earlier commit effects still take precedence over a later failure classification. Generic failures do not authorize automatic retries or metadata fallback.
 
-The local HTTP boundary emits fixed JSON errors with no Location, no reflected error description, no-store/no-cache/no-referrer and bounded bodies/headers. Infrastructure fallback is always 503 server_error. Invalid and unknown clients share invalid_client; Basic authentication failure uses401 with a fixed Basic challenge, while public-client rejection uses400. Introspection caller failure uses401. Invalid/replayed grants and PKCE mismatch share invalid_grant. Unsupported methods use405 and endpoint-specific GET/POST Allow. Consent denial redirects still require the existing authenticated, prepared-before-commit path.
+The local HTTP boundary emits fixed JSON errors with no Location, no reflected error description, no-store/no-cache/no-referrer and bounded bodies/headers. Infrastructure fallback is always 503 server_error. Invalid and unknown clients share invalid_client; Basic authentication failure uses401 with a fixed Basic challenge, while public-client rejection uses400. A body `client_id` that differs from a well-formed Basic header uses 400 `invalid_request` without a challenge. Introspection caller failure uses401. Invalid/replayed grants and PKCE mismatch share invalid_grant. Unsupported methods use405 and endpoint-specific GET/POST Allow. Consent denial redirects still require the existing authenticated, prepared-before-commit path.
 
 OAuthServerObserver has synchronous caller-thread hooks and fixed operation kinds, including trusted grant/subject/issuer invalidation and store resealing. The internal dispatcher emits one will and one terminal hook during ordinary completion, contains hook failures through the existing dispatcher, restores interruption, and propagates VirtualMachineError. Events carry no request, URL, client, subject, grant, credential, key identifier or claims. The engine dispatches these hooks outside locks and store transactions. Terminal hooks describe the processing checkpoint before their callback runs. A final pure release guard runs after the terminal callback; callback delay can still withhold a service return, without a second terminal event. Raw receipts preserve effect truth despite such delay.
 
@@ -663,11 +683,17 @@ For an established namespace or a restored backup, keep serving admission closed
 ### Configuration changes across restarts and nodes
 
 A rebuilt issuer reads the existing authenticated grants; it does not migrate them to its new settings.
-For 1.0.0, incompatible changes require revocation and new authorization. There is no persisted policy-budget
+In this release, incompatible changes require revocation and new authorization. There is no persisted policy-budget
 upgrade or automatic reissue. Use the same settings and registration security versions on all serving nodes.
 A successful build checks local settings, not their compatibility with grants already in the store.
 
 #### Retention and lifetime settings
+
+**Warning:** raising `accessTokenLifetime`, `clockSkew`, `totalDeadline` or `publicMetadataHttpCacheMaxAge`
+on an issuer with existing grants normally makes the next refresh of each grant fail with `invalid_grant`
+and revokes that grant, including its current access tokens. Restoring the old value protects only grants
+that have not refreshed since the change; it does not bring back a revoked grant, whose user must authorize again.
+Choose these values before launch, or plan such an increase as a forced sign-in. The exact rule follows.
 
 First code redemption pins the family's absolute expiry, maximum access lifetime and retention horizon H.
 For an otherwise eligible authenticated refresh, the current retention requirement is the whole-second ceiling of:
@@ -753,4 +779,4 @@ When permanent invalidation is required, use trusted management revocation as we
 
 The [unpublished issuer PostgreSQL fixture](../verification/issuer-store/README.md) documents selected independent-JVM races, uncertain COMMIT and logical restore on one primary and host. Its receipts are bound to their exact artifacts and profiles; it supplies no shipped backend and does not qualify replica failover, cross-host recovery, power loss, live witness integration or arbitrary application stores. The self-issued example is explicitly volatile and disposable.
 
-Historical reviews, browser/client receipts and release-owner API acceptance apply to their recorded artifacts. They do not establish current shared-profile, retained migration, deployment recovery or release approval. Use the current contracts above and preserve those evidence limits when selecting a deployment. Current release qualification remains open.
+Historical reviews, browser/client receipts and release-owner API acceptance apply to their recorded artifacts. They do not establish current shared-profile, retained migration, deployment recovery or release approval. Use the current contracts above and preserve those evidence limits when selecting a deployment.

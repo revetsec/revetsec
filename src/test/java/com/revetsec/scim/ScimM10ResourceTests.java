@@ -84,7 +84,9 @@ class ScimM10ResourceTests {
         ScimUser view = ScimUser.fromResource(accepted(create(ScimResourceType.userInstance(),bool,
                 compatibility(ScimCompatibilityFeature.BOOLEAN_STRINGS))).getResource());
         assertTrue(view.isActive().orElseThrow()); assertEquals("true",view.getUserName());
-        rejected(create(ScimResourceType.userInstance(),bool.replace("\"active\":\"true\"","\"active\":\"TRUE\""),
+        assertTrue(ScimUser.fromResource(accepted(create(ScimResourceType.userInstance(),bool.replace("\"active\":\"true\"","\"active\":\"TRUE\""),
+                compatibility(ScimCompatibilityFeature.BOOLEAN_STRINGS))).getResource()).isActive().orElseThrow());
+        rejected(create(ScimResourceType.userInstance(),bool.replace("\"active\":\"true\"","\"active\":\"yes\""),
                 compatibility(ScimCompatibilityFeature.BOOLEAN_STRINGS)),ScimErrorType.INVALID_VALUE);
         String scalar = "{\"schemas\":[\""+USER+"\",\""+ENTERPRISE+"\"],\"userName\":\"a\",\""+ENTERPRISE+"\":{\"manager\":\"m-1\"}}";
         rejected(create(ScimTestResourceTypes.userWithEnterpriseInstance(),scalar),ScimErrorType.INVALID_VALUE);
@@ -243,7 +245,7 @@ class ScimM10ResourceTests {
         rejected(ScimResources.create(ScimResourceType.userInstance(),document("{\"schemas\":[\""+USER+"\",\"not a URI\"],\"userName\":\"a\"}"),flags,new ScimWork(10000),CONTEXT,used),ScimErrorType.INVALID_VALUE);
         assertTrue(used.isEmpty());
         used.clear();
-        rejected(ScimResources.create(ScimResourceType.userInstance(),document("{\"schemas\":[\""+USER+"\"],\"userName\":\"a\",\"active\":\"TRUE\"}"),flags,new ScimWork(10000),CONTEXT,used),ScimErrorType.INVALID_VALUE);
+        rejected(ScimResources.create(ScimResourceType.userInstance(),document("{\"schemas\":[\""+USER+"\"],\"userName\":\"a\",\"active\":\"yes\"}"),flags,new ScimWork(10000),CONTEXT,used),ScimErrorType.INVALID_VALUE);
         assertTrue(used.isEmpty());
         rejected(create(ScimResourceType.groupInstance(),"{\"schemas\":[\""+GROUP+"\"],\"displayName\":\"g\",\"members\":[{\"value\":\"containsBULKIDreserved\"}]}"),ScimErrorType.INVALID_VALUE);
         assertThrows(IllegalArgumentException.class,() -> trusted(ScimResourceType.userInstance(),"{\"schemas\":[\""+USER+"\"],\"userName\":\"a\",\"id\":\"prefixbulkIdsuffix\"}"));

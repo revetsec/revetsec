@@ -53,7 +53,8 @@ import static java.util.Objects.requireNonNull;
 @Immutable
 public final class MediaType {
 	/**
-	 * The one charset Revetsec accepts on a checked response (M1 plan, G6-7), in lower case.
+	 * The one charset Revetsec accepts where the parameter has a meaning, in lower case. {@link ResponseProfile} ignores
+	 * the parameter on JSON responses.
 	 */
 	public static final String UTF_8_CHARSET = "utf-8";
 
@@ -210,9 +211,9 @@ public final class MediaType {
 	}
 
 	/**
-	 * Whether the charset is absent or {@code utf-8} in any ASCII case (M1 plan, G6-7).
+	 * Whether the charset is absent or {@code utf-8} in any ASCII case.
 	 *
-	 * @return {@code true} if a UTF-8 JSON or JWT parser may read the body
+	 * @return {@code true} if the value names no charset other than UTF-8
 	 */
 	public boolean hasUtf8OrNoCharset() {
 		@Nullable String charset = this.parameters.get(CHARSET_PARAMETER);

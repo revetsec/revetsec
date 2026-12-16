@@ -84,9 +84,9 @@ def main():
             "leaf.crt", expected=2)
 
     ambiguous = chr(96) + " || ".join("{http.request.header." + name + '}.contains(",")'
-                                      for name in ("Origin", "Cookie", "Content-Type", "X-CSRF-Token",
+                                      for name in ("Origin", "Content-Type", "X-CSRF-Token",
                                                    "X-Ceremony-Id", "X-Credential-Id", "X-Demo-Access-Key")) + chr(96)
-    caddyfile = ("{\n admin off\n auto_https off\n servers { protocols h1 h2 }\n}\n\n"
+    caddyfile = ("{\n admin off\n auto_https off\n servers {\n  protocols h1 h2\n }\n}\n\n"
                  + "https://" + args.rp_id + ":" + str(args.https_port) + " {\n"
                  + " bind 127.0.0.1\n"
                  + " tls " + json.dumps(str(work / "leaf.crt")) + " "

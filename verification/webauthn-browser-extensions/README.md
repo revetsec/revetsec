@@ -28,11 +28,17 @@ profiles, removes each virtual authenticator and closes owned peers/browsers; re
 TLS/output directories after checking.
 Never use its fixed synthetic sealing key for real account data.
 
-At this checkpoint four native profiles pass: exact RP host and explicitly configured child
-origin in Chrome 156 and Chromium 149. Both registration and authentication succeed in each,
-with twelve no-mutation injected rejections per profile (48 total). Parent and child profiles
-use singleton exact allowlists, proving that another eligible origin is not implicitly trusted.
-The report status is `PASS_NATIVE_ORIGIN_PROFILES`. Firefox/WebKit runs are capability-only
+The harness checks an exact RP host and an explicitly configured child origin in each of the two
+browsers. In each profile, registration and sign-in with the browser's unmodified output must
+succeed, and each injected wrong value (extension results, origin, challenge, RP ID hash) must
+reject without changing a stored record. Parent and child profiles use singleton exact allowlists,
+so another eligible origin must not be implicitly trusted. The harness then registers a second
+credential with the extension results replaced by `{}`, as Safari sends them, and signs in with
+`appid: false`, with an unrequested result and with no extension results at all.
+Chrome's virtual authenticator reports `credProps.rk: true`, and so does WebKit's; a real iPhone,
+iPad or Safari passkey does not. No virtual authenticator shows that difference.
+
+A passing report has the status `PASS_NATIVE_ORIGIN_PROFILES`. Firefox/WebKit runs are capability-only
 and deliberately use context-local TLS verification bypass; they claim no WebAuthn ceremony or
 interop and patched WebKit is not installed Safari. Conditional mediation availability is only a
 feature probe. Physical/platform/synced providers and installed Safari remain unproven; the

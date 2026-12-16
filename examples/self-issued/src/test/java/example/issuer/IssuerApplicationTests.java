@@ -227,6 +227,59 @@ final class IssuerApplicationTests {
   var redeemed=app.token(request(app,HttpMethod.POST,"/token",form(Map.of("grant_type","authorization_code","client_id","demo-public","code",code,"code_verifier",VERIFIER,"redirect_uri",actual.toString(),"resource",app.config.resource.toString())),null));
   assertEquals(200,redeemed.getStatusCode());
  }
+ @Test void localhostRegistrationWithoutAPortAcceptsTheClientsOwnPort() throws Exception {
+  var base=config(8089,8090);var app=localhostApp(base,URI.create("http://localhost/callback"));
+  for(String actual:List.of("http://localhost/callback","http://localhost:33418/callback","http://localhost:65535/callback"))
+   assertEquals(200,redeemReturn(app,actual),actual);
+  for(String refused:List.of("http://127.0.0.1:33418/callback","http://[::1]:33418/callback","https://localhost:33418/callback",
+    "http://localhost.example:33418/callback","http://LOCALHOST:33418/callback","http://localhost.:33418/callback",
+    "http://user@localhost:33418/callback","http://localhost:33418/other","http://localhost:33418/callback/",
+    "http://localhost:33418/callback?extra=1","http://localhost:0/callback","http://localhost:65536/callback"))
+   assertReturnRefused(app,refused);
+ }
+ @Test void localhostRegistrationWithAPortStaysExact() throws Exception {
+  var base=config(8089,8090);var app=localhostApp(base,URI.create("http://localhost:8787/callback"));
+  assertEquals(200,redeemReturn(app,"http://localhost:8787/callback"));
+  for(String refused:List.of("http://localhost:8788/callback","http://localhost/callback","http://127.0.0.1:8787/callback",
+    "https://localhost:8787/callback","http://localhost:8787/other"))
+   assertReturnRefused(app,refused);
+ }
+ @Test void localhostRegistrationStartsWithItsOwnBrowserOrigin() {
+  var base=config(8089,8090);
+  for(String registered:List.of("http://localhost/callback","http://localhost:8787/callback")) {
+   URI redirect=URI.create(registered);
+   var config=new IssuerConfig(base.origin,base.resource,redirect,8089,8090,base.loginKey,base.clientKey,base.resourceKey,true);
+   assertEquals(redirect.getScheme()+"://"+redirect.getRawAuthority(),config.browserOrigin.toString());
+  }
+  for(String refused:List.of("http://user@localhost/callback","http://localhost.evil.example/callback","http://localhost:0/callback","http://192.0.2.1/callback"))
+   assertThrows(IllegalArgumentException.class,()->new IssuerConfig(base.origin,base.resource,URI.create(refused),8089,8090,base.loginKey,base.clientKey,base.resourceKey,true),refused);
+  // The issuer and resource themselves still need HTTPS or the numeric loopback address.
+  assertThrows(IllegalArgumentException.class,()->new IssuerConfig(URI.create("http://localhost:8089"),base.resource,base.redirect,8089,8090,base.loginKey,base.clientKey,base.resourceKey,true));
+  assertThrows(IllegalArgumentException.class,()->new IssuerConfig(base.origin,URI.create("http://localhost:8090/mcp"),base.redirect,8089,8090,base.loginKey,base.clientKey,base.resourceKey,true));
+ }
+ private static @NonNull IssuerResources localhostApp(@NonNull IssuerConfig base,@NonNull URI registered) throws Exception {
+  return new IssuerResources(new IssuerConfig(base.origin,base.resource,registered,base.origin,8089,8090,base.loginKey,base.clientKey,base.resourceKey,true),Clock.systemUTC());
+ }
+ private static @NonNull String selecting(@NonNull IssuerResources app,@NonNull String redirect) {
+  return query(app,"demo-public","mcp:discover").replace(URLEncoder.encode(app.config.redirect.toString(),StandardCharsets.UTF_8),URLEncoder.encode(redirect,StandardCharsets.UTF_8));
+ }
+ private static void assertReturnRefused(@NonNull IssuerResources app,@NonNull String redirect) {
+  var session=app.sessions.begin();session.authenticated=true;
+  var refused=app.authorize(request(app,HttpMethod.GET,"/authorize?"+selecting(app,redirect),null,"RevetsecIssuerDev="+session.id));
+  assertEquals(400,refused.getStatusCode(),redirect);assertFalse(refused.getHeaders().containsKey("Location"),redirect);
+ }
+ /** Complete one consent for the actual return address, and prove the code is bound to that exact address. */
+ private static int redeemReturn(@NonNull IssuerResources app,@NonNull String redirect) {
+  var session=app.sessions.begin();session.authenticated=true;String cookie="RevetsecIssuerDev="+session.id;
+  var consent=app.authorize(request(app,HttpMethod.GET,"/authorize?"+selecting(app,redirect),null,cookie));assertEquals(200,consent.getStatusCode(),redirect);
+  assertTrue(consent.getHeaders().get("Content-Security-Policy").iterator().next().contains("form-action 'self' http://"+URI.create(redirect).getRawAuthority()+";"));
+  var completed=app.complete(request(app,HttpMethod.POST,"/consent",form(Map.of("csrf",session.csrf,"flow",session.pending.get().nonce,"decision","approve")),cookie));
+  assertEquals(303,completed.getStatusCode());String location=completed.getHeaders().get("Location").iterator().next();assertTrue(location.startsWith(redirect+"?code="));
+  String code=location.substring(location.indexOf("code=")+5,location.indexOf("&state="));
+  Map<String,String> token=new LinkedHashMap<>(Map.of("grant_type","authorization_code","client_id","demo-public","code",code,"code_verifier",VERIFIER,"redirect_uri","http://localhost:1/callback","resource",app.config.resource.toString()));
+  assertEquals(400,app.token(request(app,HttpMethod.POST,"/token",form(token),null)).getStatusCode());token.put("redirect_uri",redirect);
+  return app.token(request(app,HttpMethod.POST,"/token",form(token),null)).getStatusCode();
+ }
  @Test void ipv6NativeReturnUsesCheckedLinkAndKeepsConsentFormsSameOrigin() throws Exception {
   URI registered=URI.create("http://[::1]:6273/oauth/callback"),actual=URI.create("http://[::1]:43123/oauth/callback");
   for(String decision:List.of("approve","deny")) {

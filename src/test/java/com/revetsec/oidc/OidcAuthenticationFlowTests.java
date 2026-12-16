@@ -504,6 +504,34 @@ final class OidcAuthenticationFlowTests {
 	}
 
 	@Test
+	void devicePollingContinuesOnHttp200ErrorsAndAcceptsAnEmptyScope() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var client = deviceBuilder(server).build();
+			String details = ",\"error_description\":\"The authorization request is still pending.\",\"error_uri\":\"https://docs.example/errors\"";
+			var claims = claims(server, "unused");
+			claims.remove("nonce");
+			String tokens = response(sign(claims, false), "bearer");
+			var grant = beginDevice(server, client);
+			// Credentials beside an error are never released.
+			respond(server, "/token", 200, "application/json", "{\"error\":\"authorization_pending\"" + details + "," + tokens.substring(1));
+			assertEquals(DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING,
+					assertInstanceOf(OidcDevicePollResult.Retryable.class, pollWhenDue(grant)).getReason());
+			respond(server, "/token", 200, "application/json", tokens.substring(0, tokens.length() - 1) + ",\"scope\":\"\"}");
+			var authentication = assertInstanceOf(OidcDevicePollResult.Succeeded.class, pollWhenDue(grant)).getAuthentication();
+			assertEquals("subject", authentication.getSubject());
+			assertEquals("", authentication.getTokens().getScope().orElseThrow());
+			assertEquals(Set.of(), authentication.getTokens().getGrantedScopes().orElseThrow());
+
+			var denied = beginDevice(server, client);
+			respond(server, "/token", 200, "application/json", "{\"error\":\"access_denied\"," + tokens.substring(1));
+			assertEquals(OAuthEndpointError.ACCESS_DENIED, assertInstanceOf(OidcDevicePollResult.Rejected.class, pollWhenDue(denied)).getError());
+			var expired = beginDevice(server, client);
+			respond(server, "/token", 200, "application/json", "{\"error\":\"expired_token\"}");
+			assertEquals(DeviceTokenPollResult.Reason.EXPIRED, assertInstanceOf(OidcDevicePollResult.Closed.class, pollWhenDue(expired)).getReason());
+		}
+	}
+
+	@Test
 	void cancellationDuringDeviceIdentityValidationSuppressesIdentityAndCredentials() throws Exception {
 		try (var server = TestHttpsServer.start()) {
 			var active = new AtomicReference<OidcDeviceAuthentication>();

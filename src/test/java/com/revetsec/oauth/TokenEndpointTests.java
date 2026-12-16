@@ -40,6 +40,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -182,6 +183,65 @@ final class TokenEndpointTests {
 			assertEquals(Set.of(), empty.getGrantedScopes().orElseThrow());
 			QueryParameters second = QueryParameters.parse(server.getRequests("/token").get(1).getBodyAsString());
 			assertTrue(!second.getValuesByName().containsKey("scope"));
+		}
+	}
+
+	@Test
+	void anEmptyScopeSurvivesEveryTokenRequestAndTheTokenSource() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			OAuthClient client = client(server);
+			for (String scope : List.of("\"\"", "[]")) {
+				server.script("/token", TestHttpsServer.Script.fromResponse(json(200,
+						"{\"access_token\":\"token-value\",\"token_type\":\"bearer\",\"expires_in\":28800,\"scope\":" + scope + "}")));
+				TokenRequestOptions options = TokenRequestOptions.builder().scopes(Set.of("requested")).build();
+				for (OAuthTokenRequestResult result : List.of(client.requestClientCredentialsResult(options),
+						client.refreshResult(RefreshToken.fromValue("TEST-ONLY-refresh"), options))) {
+					TokenResponse tokens = assertInstanceOf(OAuthTokenRequestResult.Succeeded.class, result).getTokens();
+					assertEquals("", tokens.getScope().orElseThrow());
+					assertEquals(Set.of(), tokens.getGrantedScopes().orElseThrow());
+				}
+				ClientCredentialsTokenSource source = ClientCredentialsTokenSource.withClient(client).scopes(Set.of("requested")).build();
+				int hits = server.getHitCount("/token");
+				AccessToken token = assertInstanceOf(AccessTokenAcquisitionResult.Succeeded.class, source.getAccessTokenResult()).getAccessToken();
+				assertEquals("token-value", token.getValue());
+				assertSame(token, assertInstanceOf(AccessTokenAcquisitionResult.Succeeded.class, source.getAccessTokenResult()).getAccessToken());
+				assertEquals(hits + 1, server.getHitCount("/token"));
+			}
+		}
+	}
+
+	// Some providers label UTF-8 JSON with another charset. The label is not used, and the bytes must be UTF-8.
+	@Test
+	void jsonCharsetLabelsAreIgnoredAndTheBodyIsStrictUtf8() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			OAuthClient client = client(server);
+			TokenRequestOptions options = TokenRequestOptions.builder().build();
+			String body = "{\"access_token\":\"token-value\",\"token_type\":\"Bearer\",\"name\":\"Zo\u00eb \uc774\"}";
+			for (String charset : List.of("ISO-8859-1", "EUC-KR", "utf-16", "\"unknown\"")) {
+				server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.withStatus(200)
+						.header("Content-Type", "application/json;charset=" + charset)
+						.body(body.getBytes(StandardCharsets.UTF_8)).build()));
+				TokenResponse tokens = assertInstanceOf(OAuthTokenRequestResult.Succeeded.class,
+						client.requestClientCredentialsResult(options)).getTokens();
+				assertEquals(com.revetsec.json.JsonString.fromValue("Zo\u00eb \uc774"), tokens.getParameter("name").orElseThrow());
+			}
+			server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.withStatus(200)
+					.header("Content-Type", "application/json;charset=ISO-8859-1")
+					.body(body.replace(" \uc774", "").getBytes(StandardCharsets.ISO_8859_1)).build()));
+			assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED, assertThrows(OAuthResponseException.class,
+					() -> client.requestClientCredentialsResult(options)).getReason());
+			server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.withStatus(200)
+					.header("Content-Type", "application/json;charset=utf-16")
+					.body(body.getBytes(StandardCharsets.UTF_16)).build()));
+			assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED, assertThrows(OAuthResponseException.class,
+					() -> client.requestClientCredentialsResult(options)).getReason());
+			for (String type : List.of("application/json;charset=utf-8;charset=utf-8", "application/json;charset=",
+					"application/json;charset", "text/plain;charset=utf-8")) {
+				server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.withStatus(200)
+						.header("Content-Type", type).body(body.getBytes(StandardCharsets.UTF_8)).build()));
+				assertEquals(OAuthException.Reason.UNEXPECTED_CONTENT_TYPE, assertThrows(OAuthResponseException.class,
+						() -> client.requestClientCredentialsResult(options), type).getReason(), type);
+			}
 		}
 	}
 

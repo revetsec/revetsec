@@ -106,17 +106,20 @@ public final class TokenResponse {
 	}
 
 	/**
-	 * Returns the authorization server's scope member exactly when it supplied one. Use
-	 * {@link #getGrantedScopes()} for the request-specific fallback when it was absent.
+	 * Returns the authorization server's scope member when it supplied one. A string is returned exactly, and an empty
+	 * string stays empty. Some servers send a JSON array with one scope per element; its elements are returned in
+	 * order, joined with one space, and an empty array as an empty string. Use {@link #getGrantedScopes()} for the
+	 * request-specific fallback when the member was absent.
 	 *
-	 * @return the response's scope member
+	 * @return the response's scopes as one space-separated string
 	 * @since 1.0.0
 	 */
 	public @NonNull Optional<@NonNull String> getScope() { return Optional.ofNullable(this.scope); }
 
 	/**
 	 * Returns granted scopes. When the response omitted scope, this request's scopes are used; no client-wide defaults
-	 * are inferred for a refresh request that omitted scope.
+	 * are inferred for a refresh request that omitted scope. An empty scope member is a present, empty set: the server
+	 * named no scope, and the requested scopes are not used in its place.
 	 *
 	 * @return the scopes when known
 	 * @since 1.0.0

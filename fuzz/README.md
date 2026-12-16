@@ -412,11 +412,12 @@ ML-DSA seed is reproduced byte for byte on every JDK, those without ML-DSA inclu
   octet short with a `kid` that names no key, hints past the limit, a changed payload, an
   untrusted key, a composite `alg` name, an expired token and another issuer;
 - key sets for the JWK Set target: the fixture key set, every fixture key with its certificate,
-  certificates of other keys, and damaged copies (a leading zero octet, an even modulus,
-  exponents 3, 65,535, 65,536 and 2<sup>32</sup> + 1, the RSA-1024 key, a coordinate one octet
-  short, a point off the curve or at the field prime, the Ed25519 points of order 1, 2 and 4 and
-  encodings that do not decode, and malformed optional members, among them `kid`s of 256 and 257
-  characters). Keys computed by the generator sit at the key rules' bounds: moduli of 2,047,
+  certificates of other keys, the encodings that some providers publish (one zero sign octet on
+  `n`, an `x5c` wrapped into lines) beside their refused neighbors, and damaged copies (a leading
+  zero octet on `e`, an even modulus, exponents 3, 65,535, 65,536 and 2<sup>32</sup> + 1, the
+  RSA-1024 key, a coordinate one octet short, a point off the curve or at the field prime, the
+  Ed25519 points of order 1, 2 and 4 and encodings that do not decode, and malformed optional
+  members, among them `kid`s of 256 and 257 characters). Keys computed by the generator sit at the key rules' bounds: moduli of 2,047,
   16,384 and 16,385 bits drawn from SHA-256, moduli that carry the ROCA fingerprint for every prime
   or for all but the first or the last, a point on each NIST curve whose `x` is written as the
   field prime, and Ed25519's four points of order 8. A seed that needs a private member carries a

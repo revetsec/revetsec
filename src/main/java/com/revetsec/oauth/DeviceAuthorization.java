@@ -184,7 +184,9 @@ public final class DeviceAuthorization {
 	/**
 	 * Makes at most one token request. When polling can continue, the retryable result carries
 	 * the reason and a delay bounded by the remaining grant lifetime. Early and concurrent calls
-	 * send no additional token request. Each slow-down response adds five seconds to the provider's minimum
+	 * send no additional token request. A pending, slow-down, denied or expired answer is recognized on HTTP 200
+	 * and on every 4xx status, because providers differ in the status they send. A response with an error member
+	 * never releases credentials. Each slow-down response adds five seconds to the provider's minimum
 	 * interval. A network failure after submission doubles the polling interval until the next pending or
 	 * slow-down response. Interruption throws an exception and preserves the thread's interrupt status.
 	 * An interruption after submission closes the grant.
@@ -277,7 +279,8 @@ public final class DeviceAuthorization {
 				// Microsoft Entra uses authorization_declined when the user denies the device request.
 				OAuthEndpointError error = "authorization_declined".equals(code)
 						? OAuthEndpointError.ACCESS_DENIED : OAuthEndpointError.fromWireValue(code);
-				if (shouldContinuePolling(response.getStatus(), error)) {
+				boolean deviceOutcome = isDeviceOutcomeStatus(response.getStatus());
+				if (deviceOutcome && (error == OAuthEndpointError.AUTHORIZATION_PENDING || error == OAuthEndpointError.SLOW_DOWN)) {
 					DeviceTokenPollResult.RetryReason reason = DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING;
 					if (error == OAuthEndpointError.SLOW_DOWN) {
 						reason = DeviceTokenPollResult.RetryReason.SLOW_DOWN;
@@ -289,11 +292,11 @@ public final class DeviceAuthorization {
 					long delay = retryAfter.compareTo(Duration.ofNanos(this.lifetime)) >= 0 ? this.lifetime : retryAfter.toNanos();
 					return scheduleRetry(reason, Math.max(this.interval, delay), now);
 				}
-				if (error == OAuthEndpointError.EXPIRED_TOKEN && (response.getStatus() == 400 || response.getStatus() == 403))
+				if (deviceOutcome && error == OAuthEndpointError.EXPIRED_TOKEN)
 					return close(DeviceTokenPollResult.Reason.EXPIRED);
 				close(DeviceTokenPollResult.Reason.FINISHED);
-				if (response.isEndpointRejection() && error != OAuthEndpointError.AUTHORIZATION_PENDING
-						&& error != OAuthEndpointError.SLOW_DOWN) return new DeviceTokenPollResult.Rejected(error);
+				if (response.isEndpointRejection() || (deviceOutcome && error == OAuthEndpointError.ACCESS_DENIED))
+					return new DeviceTokenPollResult.Rejected(error);
 				throw response;
 			}
 			if (failure instanceof OAuthTransportException transport && transport.getReason() == OAuthException.Reason.NETWORK_FAILURE) {
@@ -305,13 +308,12 @@ public final class DeviceAuthorization {
 		} finally { this.lock.unlock(); }
 	}
 
-	private boolean shouldContinuePolling(int status, @NonNull OAuthEndpointError error) {
-		boolean google = this.client.usesGoogleDeviceAuthorizationCompatibility();
-		return switch (error) {
-			case AUTHORIZATION_PENDING -> status == 400 || status == 403 || (google && status == 428);
-			case SLOW_DOWN -> status == 400 || status == 429 || (google && status == 403);
-			default -> false;
-		};
+	/**
+	 * Whether a recognized device-grant error code decides the poll at this status. RFC 8628 section 3.5 uses HTTP 400,
+	 * but GitHub answers 200, and Auth0 and Google use 403, 428 and 429. A server error never carries a grant outcome.
+	 */
+	private static boolean isDeviceOutcomeStatus(int status) {
+		return status == 200 || (status >= 400 && status < 500);
 	}
 
 	private <T> @Nullable T submitIfActive(@NonNull Supplier<@NonNull T> send) {

@@ -1003,7 +1003,7 @@ final class FrozenLimitsTests {
 	}
 
 	// M2-7 and plan 9.3: an RSA key is usable only with a modulus of 2,048 to 16,384 bits that is odd and written
-	// minimally; any other key is skipped, and never fails its key set.
+	// minimally, or with the one zero sign octet of a signed encoding; any other key is skipped, and never fails its key set.
 	@Test
 	void rsaKeysNeedAnOddMinimalModulusOf2048To16384Bits() {
 		Random random = new Random(20_260_927L);
@@ -1013,7 +1013,8 @@ final class FrozenLimitsTests {
 		assertUsable(false, "one bit long", rsaWithModulus(oddModulus(random, RSA_MAXIMUM_MODULUS_BITS + 1)));
 		assertUsable(false, "an even modulus", rsaWithModulus(oddModulus(random, RSA_MINIMUM_MODULUS_BITS).clearBit(0)));
 		assertUsable(true, "the fixture", rsaKey());
-		assertUsable(false, "a leading zero octet", TestJwk.rsaWithLeadingZeroModulus().kid(KEY_ID).toJson());
+		assertUsable(true, "one zero sign octet", TestJwk.rsaWithLeadingZeroModulus().kid(KEY_ID).toJson());
+		assertUsable(false, "two zero octets", TestJwk.rsaWithModulusOctetsPrefixed(new byte[2]).kid(KEY_ID).toJson());
 		assertUsable(false, "RSA-1024", TestJwk.withFixture(Fixture.NEGATIVE_RSA_1024).kid(KEY_ID).toJson());
 	}
 

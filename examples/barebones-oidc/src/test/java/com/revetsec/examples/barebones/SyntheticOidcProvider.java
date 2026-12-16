@@ -74,10 +74,8 @@ final class SyntheticOidcProvider implements AutoCloseable {
 
     @NonNull OidcApplication application(int sessions, @NonNull PendingStore store,
                                          AuthorizationRequestOptions.@NonNull ResponseMode mode) {
-        OidcClient client = OidcClient.withIssuer(issuer().toString()).clientId("example-client")
-                .redirectUri(APP_ORIGIN.resolve("/callback")).clock(this.clock).clockSkew(Duration.ZERO)
-                .pendingAuthorizationLifetime(Duration.ofMinutes(5)).allowInsecureLoopback(true)
-                .requirePkceAdvertised(true).build();
+        OidcClient client = BarebonesOidc.clientBuilder(issuer(), APP_ORIGIN, Map.of("OIDC_CLIENT_ID", "example-client"), this.clock)
+                .clockSkew(Duration.ZERO).allowInsecureLoopback(true).build();
         client.warmUp();
         return new OidcApplication(client, APP_ORIGIN, Set.of(AUTHORIZATION_ORIGIN), LOGIN_ORIGIN, this.clock, sessions, store, mode);
     }
@@ -115,13 +113,14 @@ final class SyntheticOidcProvider implements AutoCloseable {
                 + "\",\"token_type\":\"Bearer\"" + (this.mode == Mode.OMIT_ID_TOKEN ? "" : ",\"id_token\":\"" + jwt + "\"") + "}");
     }
 
+    /** Like many providers that accept S256, this metadata omits code_challenge_methods_supported. */
     private @NonNull String discovery() {
         String base = issuer().toString();
         URI authorization = mode == Mode.MOVED_AUTHORIZATION_ENDPOINT ? URI.create("https://new.example") : AUTHORIZATION_ORIGIN;
         return "{\"issuer\":\"" + base + "\",\"authorization_endpoint\":\"" + authorization + "/authorize\","
                 + "\"token_endpoint\":\"" + base + "/token\",\"jwks_uri\":\"" + base + "/jwks\","
                 + "\"response_types_supported\":[\"code\"],\"subject_types_supported\":[\"public\"],"
-                + "\"id_token_signing_alg_values_supported\":[\"RS256\"],\"code_challenge_methods_supported\":[\"S256\"],"
+                + "\"id_token_signing_alg_values_supported\":[\"RS256\"],"
                 + "\"token_endpoint_auth_methods_supported\":[\"none\"],\"authorization_response_iss_parameter_supported\":true}";
     }
 

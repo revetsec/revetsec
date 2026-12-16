@@ -664,6 +664,99 @@ final class SamlServiceProviderTests {
         assertTrue(success.getAuthentication().isUnsolicited());
     }
 
+    @Test void unsolicitedLoginTreatsAnEmptyRelayStateFieldAsAbsent() throws Exception {
+        KeyPair key = rsa();
+        SamlServiceProvider sp = SamlServiceProvider.withEntityId(SP)
+                .assertionConsumerServiceUrl(ACS).replayCache(InMemorySamlReplayCache.fromLimit(CLOCK, 4))
+                .clock(CLOCK).build();
+        SamlIdentityProvider disabled = SamlIdentityProvider.withEntityId(IDP).connectionId("tenant-one")
+                .redirectSingleSignOnService(URI.create("https://idp.example.test/sso"))
+                .signingKeys(List.of(key.getPublic())).build();
+        SamlIdentityProvider enabled = SamlIdentityProvider.withEntityId(IDP).connectionId("tenant-one")
+                .redirectSingleSignOnService(URI.create("https://idp.example.test/sso"))
+                .signingKeys(List.of(key.getPublic())).allowUnsolicitedResponses(true).build();
+        String requested = SamlResponseSemanticsTests.BASE.replace("2026-10-09T00:00:00Z", "2026-10-09T00:01:00Z");
+        String signed = SamlResponseSemanticsTests.signedXml(requested.replace(" InResponseTo='_request'", ""),
+                true, false, key.getPrivate());
+        SamlPostBindingMessage empty = message(signed, "");
+        assertEquals("", empty.getRelayState().orElseThrow());
+
+        assertRequestBinding(sp.completeUnsolicitedAuthenticationResult(empty, disabled));
+        for (String relay : List.of("%20", "+", "%00", "%0A", "0", "null", "%2Fapp", "https%3A%2F%2Fapp.example.test%2F"))
+            assertRequestBinding(sp.completeUnsolicitedAuthenticationResult(message(signed, relay), enabled));
+        // The empty field does not turn a response to some request into an IdP-initiated one.
+        assertRequestBinding(sp.completeUnsolicitedAuthenticationResult(message(SamlResponseSemanticsTests.signedXml(
+                requested, true, false, key.getPrivate()), ""), enabled));
+
+        SamlAuthenticationResult.Succeeded success = assertInstanceOf(SamlAuthenticationResult.Succeeded.class,
+                sp.completeUnsolicitedAuthenticationResult(empty, enabled));
+        assertTrue(success.getAuthentication().isUnsolicited());
+        assertTrue(success.getApplicationData().isEmpty());
+        for (SamlPostBindingMessage replay : List.of(empty, unsolicitedMessage(signed)))
+            assertEquals(SamlAuthenticationResult.Reason.REPLAYED,
+                    assertInstanceOf(SamlAuthenticationResult.Rejected.class,
+                            sp.completeUnsolicitedAuthenticationResult(replay, enabled)).getReason());
+    }
+
+    @Test void repeatedRelayStateFieldsAreRefusedEvenWhenEmpty() {
+        for (String relay : List.of("&RelayState=&RelayState=", "&RelayState=&RelayState=x", "&RelayState=x&RelayState=",
+                "&RelayState=&%52elayState=", "&RelayState"))
+            for (String body : List.of("SAMLResponse=PGEvPg%3D%3D" + relay, relay.substring(1) + "&SAMLResponse=PGEvPg%3D%3D"))
+                assertEquals(SamlPostBindingParseResult.Reason.PARAMETERS,
+                        assertInstanceOf(SamlPostBindingParseResult.Rejected.class,
+                                SamlPostBindingMessage.fromFormBodyResult(body.getBytes(StandardCharsets.UTF_8),
+                                        List.of("application/x-www-form-urlencoded"), null)).getReason(), body);
+        assertEquals(SamlPostBindingParseResult.Reason.QUERY,
+                assertInstanceOf(SamlPostBindingParseResult.Rejected.class,
+                        SamlPostBindingMessage.fromFormBodyResult("SAMLResponse=PGEvPg%3D%3D&RelayState=".getBytes(StandardCharsets.UTF_8),
+                                List.of("application/x-www-form-urlencoded"), "RelayState=")).getReason());
+    }
+
+    @Test void requestedLoginStillRefusesAnEmptyOrAbsentRelayState() throws Exception {
+        KeyPair key = rsa();
+        SamlServiceProvider sp = SamlServiceProvider.withEntityId(SP)
+                .assertionConsumerServiceUrl(ACS).replayCache(InMemorySamlReplayCache.fromLimit(CLOCK, 4))
+                .clock(CLOCK).build();
+        // The IdP-initiated opt-in on the same connection changes nothing for a requested login.
+        SamlIdentityProvider idp = SamlIdentityProvider.withEntityId(IDP).connectionId("tenant-one")
+                .redirectSingleSignOnService(URI.create("https://idp.example.test/sso"))
+                .signingKeys(List.of(key.getPublic())).allowUnsolicitedResponses(true).build();
+        StateSealer sealer = StateSealer.withActiveKey(TestSealers.fixedKey("saml-empty-relay")).clock(CLOCK).build();
+        PendingSamlAuthentication pending = assertInstanceOf(SamlAuthenticationRequestResult.Prepared.class,
+                sp.beginAuthenticationResult(idp)).getPendingAuthentication();
+        String signed = SamlResponseSemanticsTests.signedXml(SamlResponseSemanticsTests.BASE
+                .replace("_request", pending.getRequestId()).replace("2026-10-09T00:00:00Z", "2026-10-09T00:01:00Z"),
+                true, false, key.getPrivate());
+        AtomicInteger consumes = new AtomicInteger();
+        PendingSamlAuthenticationStore store = new PendingSamlAuthenticationStore() {
+            @Override public @NonNull SamlPendingSaveResult save(@NonNull String browser, @NonNull String handle,
+                    @NonNull String sealed, @NonNull Instant expires, @NonNull Duration remaining) {
+                return SamlPendingSaveResult.UNAVAILABLE;
+            }
+            @Override public @NonNull SamlPendingConsumeResult consume(@NonNull String browser,
+                    @NonNull String handle, @NonNull Duration remaining) {
+                consumes.incrementAndGet();
+                return SamlPendingConsumeResult.Missing.INSTANCE;
+            }
+        };
+        PendingSamlAuthenticationSource sealed = PendingSamlAuthenticationSource.fromSealedForm(
+                pending.toSealedForm(sealer, "saml-cookie"), sealer, "saml-cookie");
+        for (PendingSamlAuthenticationSource source : List.of(sealed,
+                PendingSamlAuthenticationSource.fromStore(store, "browser-secret", sealer, "saml-cookie")))
+            for (SamlPostBindingMessage refused : List.of(message(signed, ""), unsolicitedMessage(signed)))
+                assertEquals(SamlAuthenticationResult.Reason.PENDING,
+                        assertInstanceOf(SamlAuthenticationResult.Rejected.class,
+                                sp.completeAuthenticationResult(refused, source, idp)).getReason());
+        assertEquals(0, consumes.get());
+        assertInstanceOf(SamlAuthenticationResult.Succeeded.class, sp.completeAuthenticationResult(
+                message(signed, pending.getRelayStateHandle()), sealed, idp));
+    }
+
+    private static void assertRequestBinding(@NonNull SamlAuthenticationResult result) {
+        assertEquals(SamlAuthenticationResult.Reason.REQUEST_BINDING,
+                assertInstanceOf(SamlAuthenticationResult.Rejected.class, result).getReason());
+    }
+
     @Test void unsolicitedLoginHonorsTheShorterOfConfiguredAndTwoMinuteResponseAge() throws Exception {
         KeyPair key = rsa();
         AtomicInteger writes = new AtomicInteger();

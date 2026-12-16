@@ -289,29 +289,23 @@ final class BrowserSessions {
     synchronized int size() { cleanup(); return entries.size(); }
     synchronized long chargedBytes() { cleanup(); return entries.size() * SESSION_CHARGE_BYTES; }
 
-    /** Parse the raw field once, before a cookie-pair convenience map loses duplicate names. */
+    /**
+     * Reads one cookie from the raw field, so duplicate names cannot be normalized away. Only the named cookie is
+     * checked: it must appear exactly once and match its format. Other applications on this host choose the remaining
+     * names and values, such as the JSON in Google's g_state cookie, and they carry no authority here.
+     */
     static @NonNull Optional<@NonNull String> cookieValue(@NonNull Request request, @NonNull String selectedName) {
         java.util.List<String> fields = PlaygroundAdmission.headerValues(request, "Cookie");
-        if (fields.size() != 1 || fields.get(0).length() > 8192) return Optional.empty();
-        String raw = fields.get(0);
-        if (raw.endsWith(";") || raw.chars().anyMatch(c -> c < 32 || c > 126)) return Optional.empty();
-        java.util.Set<String> names = new HashSet<>();
+        if (fields.size() != 1 || fields.get(0).length() > 16_384) return Optional.empty();
         String selected = null;
-        int start = 0;
-        while (start < raw.length()) {
-            if (names.size() == 32) return Optional.empty();
-            int end = raw.indexOf(';', start);
-            if (end < 0) end = raw.length();
-            String pair = raw.substring(start, end).strip();
-            int equals = pair.indexOf('=');
-            if (equals < 1) return Optional.empty();
-            String name = pair.substring(0, equals);
-            String value = pair.substring(equals + 1);
-            if (name.length() > 128 || !name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+") || !names.add(name)
-                    || value.length() > 4096 || value.chars().anyMatch(c -> c < 33 || c > 126 || c == '"' || c == ',' || c == '\\'))
+        // Remove only the separator's spaces and tabs. Trimming other characters could turn another cookie into this one.
+        for (String pair : fields.get(0).split(";[ \\t]*", -1)) {
+            if (!pair.startsWith(selectedName + "=")) continue;
+            String value = pair.substring(selectedName.length() + 1);
+            if (selected != null || value.length() > 4096
+                    || value.chars().anyMatch(c -> c < 33 || c > 126 || c == '"' || c == ',' || c == '\\'))
                 return Optional.empty();
-            if (name.equals(selectedName)) selected = value;
-            start = end + 1;
+            selected = value;
         }
         return Optional.ofNullable(selected);
     }

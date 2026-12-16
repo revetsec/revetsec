@@ -788,6 +788,37 @@ final class SamlPostLogoutTests {
                 .signingPrivateKey(key.getPrivate()).replayCache(counting(new AtomicInteger())).build());
     }
 
+    @Test void logoutKeepsAnEmptyRelayStateDistinctFromAnAbsentOne() throws Exception {
+        KeyPair key = rsa();
+        SamlServiceProvider sp = provider(key, InMemorySamlReplayCache.fromLimit(CLOCK, 8));
+        SamlIdentityProvider idp = identityProvider(key);
+        SamlLogoutRequest checked = assertInstanceOf(SamlLogoutRequestResult.Accepted.class,
+                sp.acceptLogoutRequestResult(post("SAMLRequest", signed(request("_empty-relay"), key.getPrivate()), ""), idp)).getRequest();
+        assertEquals("", assertInstanceOf(SamlLogoutResponsePostResult.Prepared.class,
+                sp.respondToPostLogoutRequestResult(checked, idp, SamlLogoutStatus.SUCCESS)).getPostForm()
+                .getFields().get("RelayState"));
+        PendingSamlLogout pending = begin(sp, idp).getPendingLogout();
+        String response = signed(response("_empty-relay-response", pending.getRequestId(), SamlLogoutStatus.SUCCESS), key.getPrivate());
+        for (String relay : java.util.Arrays.asList("", null))
+            assertInstanceOf(SamlLogoutResult.Rejected.class,
+                    sp.completeLogoutResult(post("SAMLResponse", response, relay), source(pending), idp));
+        assertInstanceOf(SamlLogoutResult.Succeeded.class, sp.completeLogoutResult(
+                post("SAMLResponse", response, pending.getRelayStateHandle()), source(pending), idp));
+    }
+
+    @Test void logoutRequestWithAnEncryptedNameIdIsRefusedOverBothBindings() throws Exception {
+        KeyPair key = rsa();
+        AtomicInteger admissions = new AtomicInteger();
+        SamlServiceProvider sp = provider(key, counting(admissions));
+        for (boolean usePost : List.of(true, false))
+            assertInstanceOf(SamlLogoutRequestResult.Rejected.class, acceptLogout(sp, identityProvider(key),
+                    request("_encrypted-name-id").replace(NAME, "<a:EncryptedID/>"), key, usePost));
+        assertEquals(0, admissions.get());
+        for (boolean usePost : List.of(true, false))
+            assertInstanceOf(SamlLogoutRequestResult.Accepted.class, acceptLogout(sp, identityProvider(key),
+                    request("_plain-name-id-" + usePost), key, usePost));
+    }
+
     @Test void postLogoutIsStrictByDefaultButHonorsExplicitSha1Compatibility() throws Exception {
         KeyPair key = rsa();
         SamlServiceProvider sp = provider(key, InMemorySamlReplayCache.fromLimit(CLOCK, 8));

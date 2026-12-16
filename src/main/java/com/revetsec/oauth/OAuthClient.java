@@ -1069,9 +1069,11 @@ public final class OAuthClient {
 		}
 
 		/**
-		 * Enables Google's device authorization request and response conventions for this client's device grants.
+		 * Enables Google's conventions for starting this client's device grants. The initial device request sends the
+		 * client identifier and scopes without the client secret. Its response can name the verification page
+		 * {@code verification_url} and report an exceeded request quota in {@code error_code}.
 		 * Configure client-secret POST for the token endpoint and select at least one scope for the grant.
-		 * The initial device request sends the client identifier and scopes. The default uses RFC 8628.
+		 * The default uses RFC 8628. Polling follows the same rules with and without this setting.
 		 * @param value whether to enable Google compatibility, or null to restore the default
 		 * @return this builder
 		 * @since 1.1.0

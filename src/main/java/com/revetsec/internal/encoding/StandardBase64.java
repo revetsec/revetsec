@@ -27,7 +27,7 @@ import static java.util.Objects.requireNonNull;
 /**
  * Canonical padded standard Base64 (RFC 4648 section 4), with no line breaks and no whitespace.
  * <p>
- * {@code SealingKey} uses it for its 44-character, 32-byte keys, {@link SamlBase64} after stripping line breaks, and
+ * {@code SealingKey} uses it for its 44-character, 32-byte keys, {@link SamlBase64} after stripping whitespace, and
  * {@code internal.pem} for PEM bodies. Decoding is strict:
  * <ol>
  *   <li>the alphabet: only {@code A-Z}, {@code a-z}, {@code 0-9}, {@code +} and {@code /}, followed by at most two

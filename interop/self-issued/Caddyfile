@@ -10,7 +10,7 @@
  bind ::1
  tls {$REVETSEC_TLS_CERT} {$REVETSEC_TLS_KEY}
  route {
-  @ambiguous expression `{http.request.header.Authorization}.contains(",") || {http.request.header.Origin}.contains(",") || {http.request.header.Content-Type}.contains(",") || {http.request.header.Cookie}.contains(",")`
+  @ambiguous expression `{http.request.header.Authorization}.contains(",") || {http.request.header.Origin}.contains(",") || {http.request.header.Content-Type}.contains(",")`
   respond @ambiguous "" 400
   @mcp path /mcp /mcp/* /mcp-second /mcp-second/*
   handle @mcp {

@@ -28,12 +28,16 @@ import java.util.function.Predicate;
 public final class EntraLogin {
 	private EntraLogin() { }
 
-	/** Use exactly the public-cloud common or organizations v2.0 issuer, never a callback-derived issuer. */
+	/**
+	 * Use exactly the public-cloud common or organizations v2.0 issuer, never a callback-derived issuer. Every login
+	 * sends S256 PKCE. Entra accepts it without listing it in its metadata, so do not add
+	 * {@code requirePkceAdvertised(true)}: every login would fail.
+	 */
 	public static OidcClient.@NonNull Builder withIssuer(@NonNull String configuredIssuer,
 			@NonNull String registeredClientId, @NonNull URI registeredCallback,
 			@NonNull Predicate<@NonNull String> allowedTenant, @NonNull ClientAuthentication authentication) {
 		OidcIssuerPolicy policy = OidcIssuerPolicy.fromMicrosoftEntraMultiTenant(allowedTenant);
 		return OidcClient.withIssuer(configuredIssuer).issuerPolicy(policy).clientId(registeredClientId)
-				.redirectUri(registeredCallback).clientAuthentication(authentication).requirePkceAdvertised(true);
+				.redirectUri(registeredCallback).clientAuthentication(authentication);
 	}
 }

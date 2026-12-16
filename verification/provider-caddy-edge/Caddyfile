@@ -31,7 +31,7 @@ https://:18443 {
 		@fixtureCredential header X-Fixture-Credential *
 		respond @fixtureCredential "" 400
 
-		@ambiguous expression `{http.request.header.Authorization}.contains(",") || {http.request.header.Origin}.contains(",") || {http.request.header.Content-Type}.contains(",") || {http.request.header.Cookie}.contains(",")`
+		@ambiguous expression `{http.request.header.Authorization}.contains(",") || {http.request.header.Origin}.contains(",") || {http.request.header.Content-Type}.contains(",")`
 		respond @ambiguous "" 400
 
 		@providerRoutes path /google/begin /google/complete /apple/begin /apple/complete /session /native/session /account/* /native/account/* /logout /native/logout

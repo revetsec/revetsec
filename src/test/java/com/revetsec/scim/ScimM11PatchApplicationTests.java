@@ -319,7 +319,7 @@ class ScimM11PatchApplicationTests {
                 .getResource().getDocument().find("rows").orElseThrow()).getElements().size());
     }
 
-    @Test void compatibilityUpsertIsLimitedToEmailTypeValueShape() {
+    @Test void compatibilityUpsertIsLimitedToListedTypeSelectorFields() {
         ScimResource old=user("");
         ScimCompatibility compatibility=ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.PATCH_VALUE_PATH_UPSERT)).build();
         Set<ScimCompatibilityFeature> features=new LinkedHashSet<>();
@@ -329,7 +329,10 @@ class ScimM11PatchApplicationTests {
         assertEquals(Set.of(ScimCompatibilityFeature.PATCH_VALUE_PATH_UPSERT),features);
         for (ScimPatchOperation operation : List.of(filtered(0,ScimPatchOperationType.ADD,"emails","value eq \"a\"","value","\"b\""),
                 filtered(0,ScimPatchOperationType.ADD,"emails","type eq \"home\"",null,"{\"value\":\"a\"}"),
-                filtered(0,ScimPatchOperationType.ADD,"phoneNumbers","type eq \"home\"","value","\"a\"")))
+                filtered(0,ScimPatchOperationType.ADD,"phoneNumbers","type eq \"home\"","display","\"a\""),
+                filtered(0,ScimPatchOperationType.ADD,"addresses","type eq \"home\"","type","\"a\""),
+                filtered(0,ScimPatchOperationType.ADD,"roles","type eq \"home\"","value","\"a\""),
+                filtered(0,ScimPatchOperationType.ADD,"entitlements","type eq \"home\"","value","\"a\"")))
             rejected(apply(old,request(old.getResourceType(),operation),compatibility,EXACT,new ScimWork(1_000_000)),ScimErrorType.NO_TARGET);
     }
 
@@ -537,6 +540,30 @@ class ScimM11PatchApplicationTests {
             assertTrue(old.getDocument().find("emails").isEmpty());
         }
         assertTrue(completed);
+    }
+
+    @Test void phoneAndAddressUpsertsAreOneAtomicUpdateAtEveryInsufficientWorkBoundary() {
+        ScimResource old=user("\"active\":true");
+        ScimPatchRequest request=request(old.getResourceType(),op(0,ScimPatchOperationType.REPLACE,"active","false"),
+                filtered(1,ScimPatchOperationType.ADD,"phoneNumbers","type eq \"mobile\"","value","\"1\""),
+                filtered(2,ScimPatchOperationType.ADD,"addresses","type eq \"work\"","locality","\"Boston\""),
+                filtered(3,ScimPatchOperationType.ADD,"addresses","type eq \"work\"","region","\"MA\""));
+        ScimCompatibility compatibility=ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.PATCH_VALUE_PATH_UPSERT)).build();
+        int required=0;
+        for (int budget=0;budget<5000 && required==0;budget++) {
+            ScimPatchApplicationResult outcome=apply(old,request,compatibility,EXACT,new ScimWork(budget));
+            if (outcome instanceof ScimPatchApplicationResult.Succeeded success) {
+                JsonObject document=success.getPatchResult().getResource().getDocument();
+                assertEquals(json("false"),document.getMembers().get("active"));
+                assertEquals(json("[{\"value\":\"1\",\"type\":\"mobile\"}]"),document.getMembers().get("phoneNumbers"));
+                assertEquals(json("[{\"locality\":\"Boston\",\"region\":\"MA\",\"type\":\"work\"}]"),document.getMembers().get("addresses"));
+                required=budget;
+            } else {
+                rejected(outcome,ScimError.requestTooLargeInstance());
+                assertEquals(json("true"),old.getDocument().getMembers().get("active"));
+            }
+        }
+        assertTrue(required>0);
     }
 
     private record BudgetCase(@NonNull ScimResource resource,@NonNull ScimPatchOperation operation) { }

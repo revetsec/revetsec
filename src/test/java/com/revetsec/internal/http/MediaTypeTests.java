@@ -118,7 +118,7 @@ final class MediaTypeTests {
 						() -> Assertions.assertEquals(Optional.empty(), MediaType.parse(value))));
 	}
 
-	// G6-7: only charset utf-8 (in any ASCII case), or no charset, is accepted; other parameters are ignored.
+	// Where a charset has a meaning, only utf-8 (in any ASCII case) or no charset passes; other parameters are ignored.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> acceptsOnlyAUtf8OrAbsentCharset() {
 		Map<String, Boolean> cases = new LinkedHashMap<>();
@@ -139,7 +139,8 @@ final class MediaTypeTests {
 	}
 
 	// G6-7 frozen table: METADATA, TOKEN, INTROSPECTION application/json; JWKS adds application/jwk-set+json;
-	// USERINFO adds application/jwt; REVOCATION is not checked. Every allowed type takes charset absent or utf-8.
+	// USERINFO adds application/jwt; REVOCATION is not checked. The charset's value is ignored on a JSON type, and a
+	// JWT takes charset absent or utf-8.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> enforcesTheFrozenMediaTypeTable() {
 		List<String> candidates = List.of("application/json", "application/jwk-set+json", "application/jwt",
@@ -162,10 +163,12 @@ final class MediaTypeTests {
 				Assertions.assertEquals(!row.getValue().isEmpty(), profile.isMediaTypeChecked());
 			}));
 			for (String candidate : candidates)
-				for (String parameters : List.of("", "; charset=utf-8", "; charset=UTF-8", "; charset=iso-8859-1")) {
+				for (String parameters : List.of("", "; charset=utf-8", "; charset=UTF-8", "; charset=iso-8859-1",
+						"; charset=\"EUC-KR\"", "; charset=utf-16")) {
 					String value = candidate + parameters;
 					boolean expected = !profile.isMediaTypeChecked()
-							|| (row.getValue().contains(candidate) && !parameters.contains("iso"));
+							|| (row.getValue().contains(candidate) && (!candidate.equals("application/jwt")
+							|| parameters.isEmpty() || parameters.toLowerCase(java.util.Locale.ROOT).endsWith("utf-8")));
 					tests.add(DynamicTest.dynamicTest(profile + " " + value, () -> Assertions.assertEquals(expected,
 							profile.accepts(MediaType.parse(value).orElseThrow()))));
 				}

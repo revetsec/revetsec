@@ -34,6 +34,11 @@ import java.util.Set;
  */
 @NotThreadSafe
 final class ScimPatchEngine {
+    // The only User attributes and text fields that a "type eq" path may create. Never list roles, entitlements or
+    // memberships here: creating one of those could grant access.
+    private static final @NonNull Map<@NonNull String,@NonNull Set<@NonNull String>> UPSERT_FIELDS=Map.of(
+            "emails",Set.of("value"),"phoneNumbers",Set.of("value"),
+            "addresses",Set.of("formatted","streetAddress","locality","region","postalCode","country"));
     private final @NonNull ScimResourceType type;
     private final @NonNull ScimCompatibility compatibility;
     private final @NonNull ScimStringMatching matching;
@@ -302,21 +307,24 @@ final class ScimPatchEngine {
         return protectParent(definition,old,primary(definition,output,preferred));
     }
 
+    /** Creates the one value that a "type eq" path names when no element matched; null keeps noTarget. Later
+     * operations of the same request see the created element in the draft, so they match it instead of adding more. */
     @SuppressWarnings("ReferenceEquality") // Compatibility applies to the trusted standard User schema.
     private @Nullable JsonObject upsert(@NonNull ScimAttributePath top,@NonNull ScimFilter filter,
             @Nullable String suffix,@Nullable JsonValue incoming) {
         if (!compatibility.getFeatures().contains(ScimCompatibilityFeature.PATCH_VALUE_PATH_UPSERT)
                 || type.getSchema() != ScimSchema.userInstance()
-                || top.getSchemaId().isPresent() || !top.getAttributeName().equals("emails")
+                || top.getSchemaId().isPresent()
                 || !(filter instanceof ScimFilter.Comparison comparison)
                 || !comparison.getAttributePath().getAttributeName().equals("type")
                 || comparison.getAttributePath().getSubAttributeName().isPresent()
                 || comparison.getOperator() != ScimComparisonOperator.EQ
                 || !(comparison.getValue() instanceof ScimFilterValue.StringValue label)) return null;
-        if (!"value".equals(suffix) || !(incoming instanceof JsonString string) || string.getValue().isEmpty()) return null;
+        if (suffix == null || !UPSERT_FIELDS.getOrDefault(top.getAttributeName(),Set.of()).contains(suffix)
+                || !(incoming instanceof JsonString string) || string.getValue().isEmpty()) return null;
         if (!spend(2L+label.getValue().length())) return null;
         LinkedHashMap<String,JsonValue> result=new LinkedHashMap<>();
-        result.put("value",incoming);
+        result.put(suffix,incoming);
         result.put("type",JsonString.fromValue(label.getValue()));
         usedFeatures.add(ScimCompatibilityFeature.PATCH_VALUE_PATH_UPSERT);
         return JsonObject.fromMembers(result);

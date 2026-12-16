@@ -146,6 +146,28 @@ while retaining bounded internal diagnostics. In particular, avoid exposing
 account existence, hash format or upgrade policy through response text or
 noticeable timing differences.
 
+### When the account does not exist
+
+Hashing takes long enough to measure, so a login that skips it for an unknown name reveals which accounts exist. Create one decoy hash at startup with the current policy, and verify against it when the lookup finds no account:
+
+```java
+// At startup. Nobody knows this password, and the hash is not stored as a credential.
+byte[] random = new byte[32];
+new SecureRandom().nextBytes(random);
+char[] decoyPassword = Base64.getEncoder().encodeToString(random).toCharArray();
+if (!(passwords.hashResult(decoyPassword) instanceof PasswordHashResult.Succeeded decoy))
+    throw new IllegalStateException("Password hashing is unavailable");
+String decoyForm = decoy.getPasswordHash().getStoredForm();
+
+// At login.
+var result = passwords.verifyResult(
+    password, account == null ? decoyForm : account.storedForm());
+boolean matched = account != null
+    && result instanceof PasswordVerificationResult.Matched;
+```
+
+Never sign anyone in on the decoy branch, whatever the result. Send the same response and apply the same attempt limits for known and unknown names. The decoy costs the same as hashes made under the current policy only: accounts still on bcrypt, PBKDF2 or older Argon2id costs take a different time until they are upgraded. Create a new decoy when you change the policy or the active pepper key.
+
 ## Legacy migration is explicit
 
 New credentials use Argon2id. Existing bcrypt and PBKDF2 hashes are accepted

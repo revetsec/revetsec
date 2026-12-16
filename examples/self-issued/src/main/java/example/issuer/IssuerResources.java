@@ -108,7 +108,10 @@ public final class IssuerResources {
                                 .refreshTokenPermitted(context.isRefreshTokenPermitted()).build()
                         : OAuthAuthorizationDecision.deniedInstance())
                 .clientMetadataPolicy(config.metadataPolicy).clock(clock).clockSkew(Duration.ZERO).publicMetadataHttpCacheMaxAge(Duration.ZERO).accessTokenLifetime(Duration.ofMinutes(2)).refreshTokensEnabled(true)
-                .allowInsecureLoopback(config.loopback).allowNativeLoopbackRedirects(true);
+                .allowInsecureLoopback(config.loopback)
+                // Installed MCP clients listen on this computer. Their metadata documents list 127.0.0.1, localhost with a
+                // fixed port, or localhost without a port, and a document that lists a form left off here is refused whole.
+                .allowNativeLoopbackRedirects(true).allowLocalhostRedirects(true).allowLocalhostAnyPortRedirects(true);
         var diagnostics=serverBuilder.configurationDiagnostics();
         if(!diagnostics.isEmpty()) throw new IllegalStateException("Issuer builder configuration: "+diagnostics);
         this.server=serverBuilder.build();

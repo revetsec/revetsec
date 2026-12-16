@@ -271,11 +271,71 @@ final class OAuthServerIngressTests {
 		assertSame(publicClient, OAuthServerClientAdmission.authenticate(post("client_id=client", null), repository(publicClient), deadline(), LIMITS));
 		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(post("client_id=client", null), repository(confidential), deadline(), LIMITS));
 		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(post("", basic("client:secret")), repository(publicClient), deadline(), LIMITS));
-		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(post("client_id=client", basic("client:secret")), repository(confidential), deadline(), LIMITS));
+		assertSame(confidential, OAuthServerClientAdmission.authenticate(post("client_id=client", basic("client:secret")), repository(confidential), deadline(), LIMITS));
+		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(post("client_id=client", basic("client:secret")), repository(publicClient), deadline(), LIMITS));
 		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(post("", null), repository(publicClient), deadline(), LIMITS));
 		fails(INVALID_REQUEST, () -> OAuthServerClientAdmission.authenticate(query(""), repository(publicClient), deadline(), LIMITS));
 		var introspection = OAuthServerRequest.parse(INTROSPECTION, "POST", null, "client_id=client".getBytes(StandardCharsets.UTF_8), headers(null), LIMITS);
 		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(introspection, repository(publicClient), deadline(), LIMITS));
+	}
+	private static @NonNull OAuthServerRequest form(OAuthServerRequest.@NonNull Endpoint endpoint, @NonNull String raw, @NonNull String auth) {
+		return OAuthServerRequest.parse(endpoint, "POST", null, raw.getBytes(StandardCharsets.UTF_8), headers(auth), LIMITS);
+	}
+	@TestFactory @NonNull Stream<@NonNull DynamicTest> basicAcceptsABodyClientIdEqualToItsDecodedClientId() {
+		return Stream.of(TOKEN, REVOCATION, INTROSPECTION).flatMap(endpoint -> Stream.of(
+				List.of("client", "client:secret", "client_id=client"),
+				List.of("client", "%63lient:secret", "client_id=clien%74"),
+				List.of("id:+ \u2713", "id%3A%2B+%E2%9C%93:secret", "client_id=id:%2B%20%E2%9C%93"),
+				List.of("https://client.example/metadata", "https%3A%2F%2Fclient.example%2Fmetadata:secret", "client_id=https://client.example/metadata"),
+				List.of("a%2Bb", "a%252Bb:secret", "client_id=a%252Bb"))
+				.map(sample -> DynamicTest.dynamicTest(endpoint + " " + sample.get(2), () -> {
+					AtomicInteger lookups = new AtomicInteger(), verifications = new AtomicInteger();
+					var value = client(sample.get(0), (id, secret, budget) -> {
+						assertEquals(sample.get(0), id); verifications.incrementAndGet();
+						return java.util.Arrays.equals(secret, "secret".getBytes(StandardCharsets.UTF_8));
+					});
+					OAuthServerClientRepository counted = (id, budget) -> { lookups.incrementAndGet(); return repository(value).findRegisteredClient(id, budget); };
+					assertSame(value, OAuthServerClientAdmission.authenticate(form(endpoint, sample.get(2), basic(sample.get(1))), counted, deadline(), LIMITS));
+					assertEquals(1, lookups.get()); assertEquals(1, verifications.get());
+					fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(form(endpoint, sample.get(2),
+							basic(sample.get(1).replace(":secret", ":wrong"))), counted, deadline(), LIMITS));
+					assertEquals(2, verifications.get(), "a matching body client_id never replaces secret verification");
+				})));
+	}
+	@TestFactory @NonNull Stream<@NonNull DynamicTest> differentBodyClientIdIsRefusedBeforeRepositoryAndVerifier() {
+		return Stream.of(TOKEN, REVOCATION, INTROSPECTION).flatMap(endpoint -> Stream.of(
+				"client_id=", "client_id", "client_id=other", "client_id=Client", "client_id=client+", "client_id=+client", "client_id=clien",
+				"client_id=client2", "client_id=client%00", "client_id=client%3Asecret", "client_id=%2563lient", "client_id=%EF%BD%83lient")
+				.map(body -> DynamicTest.dynamicTest(endpoint + " " + body, () -> {
+					OAuthServerClientRepository unreachable = (id, budget) -> { throw new AssertionError("repository reached"); };
+					fails(INVALID_REQUEST, () -> OAuthServerClientAdmission.authenticate(form(endpoint, body, basic("client:secret")), unreachable, deadline(), LIMITS));
+				})));
+	}
+	@Test void bodyClientIdIsComparedWithTheDecodedRatherThanTheEncodedBasicValue() {
+		var value = client("a+b", (id, secret, budget) -> true);
+		assertSame(value, OAuthServerClientAdmission.authenticate(post("client_id=a%2Bb", basic("a%2Bb:secret")), repository(value), deadline(), LIMITS));
+		fails(INVALID_REQUEST, () -> OAuthServerClientAdmission.authenticate(post("client_id=a%252Bb", basic("a%2Bb:secret")), repository(value), deadline(), LIMITS));
+		fails(INVALID_REQUEST, () -> OAuthServerClientAdmission.authenticate(post("client_id=a%2Bb", basic("a+b:secret")), repository(value), deadline(), LIMITS));
+	}
+	@TestFactory @NonNull Stream<@NonNull DynamicTest> malformedBasicStaysInvalidClientWhateverTheBodyClientIdSays() {
+		return Stream.of("Bearer abc", "Basic ", "Basic YTpi,", "Basic YTpi=", basic("no-colon"), basic("client:%"), basic("client:%FF"),
+				basic("%:secret"), basic("%FF:secret"), basic(":secret"), basic("client%0A:secret"), basic("a".repeat(257) + ":secret"))
+				.flatMap(header -> Stream.of("client_id=", "client_id=client", "client_id=client%0A", "client_id=other")
+						.map(body -> DynamicTest.dynamicTest(header + " " + body, () -> {
+							var narrow = new OAuthServerIngressLimits(1024, 1024, 1024, 128, 256, 64, 32, 32, 128);
+							OAuthServerClientRepository unreachable = (id, budget) -> { throw new AssertionError("repository reached"); };
+							fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(post(body, header), unreachable, deadline(), narrow));
+						})));
+	}
+	@Test void repeatedClientIdAndBodyCredentialsStayRefusedWithBasic() {
+		var confidential = client("client", (id, secret, budget) -> true); String auth = basic("client:secret");
+		for (OAuthServerRequest.Endpoint endpoint : List.of(TOKEN, REVOCATION, INTROSPECTION)) for (String body : List.of(
+				"client_id=client&client_id=client", "client_id=client&client%5Fid=client", "client_id=client&client_id=", "client_id=client&client_id=other",
+				"client_id=client&client_secret=secret", "client_secret=secret", "client_id=client&client_secret="))
+			fails(INVALID_REQUEST, () -> form(endpoint, body, auth));
+		fails(INVALID_REQUEST, () -> OAuthServerRequest.parse(TOKEN, "POST", "client_id=client", new byte[0], headers(auth), LIMITS));
+		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(post("client_id=client&client_assertion=header.payload.signature&client_assertion_type="
+				+ encode("urn:ietf:params:oauth:client-assertion-type:jwt-bearer"), auth), repository(confidential), deadline(), LIMITS));
 	}
 	@Test void repositoryAbsenceBrokenSpiWrongIdentityAndTimeoutHaveFixedClassifications() {
 		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.registered("absent", (id, budget) -> Optional.empty(), deadline(), LIMITS));

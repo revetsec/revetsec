@@ -46,9 +46,19 @@ import static java.util.Objects.requireNonNull;
  * The app owns account approval, sessions, CSRF, durable storage, and the external recovery
  * barrier. Only confirmed, admitted store transitions can produce a browser request or proof.
  * Construction performs no application callback or storage I/O.
- * The current browser profile requires exactly {@code credProps: {rk: true}} client-extension
- * output during registration and an empty client-extension object during authentication.
- * Additional outputs reject; submit the browser's unmodified JSON rather than stripping fields.
+ * <p>
+ * Submit the browser's unmodified {@code PublicKeyCredential.toJSON()} output. Registration asks for
+ * a discoverable credential and for the {@code credProps} result that reports whether one was
+ * created. Safari and browsers on iPhone and iPad do not return that report, and others can omit it,
+ * so {@code clientExtensionResults}, {@code credProps} and {@code rk} may each be absent. A
+ * registration with {@code rk: false} is rejected, because sign-in sends no credential list and could
+ * never use that credential. A successful registration therefore does not say that the credential is
+ * discoverable; a completed sign-in shows that it can be used without a credential list.
+ * <p>
+ * Sign-in and reauthentication request no client extensions. They reject an {@code appid} result
+ * other than {@code false}, which Safari can add for a hardware security key. Any other extension
+ * result that was not requested is ignored in every ceremony; extension results are unsigned and are
+ * never evidence. The signed RP ID hash must always match the RP ID.
  * Browser/provider compatibility and origin support require the documented profile checks.
  *
  * @since 1.0.0

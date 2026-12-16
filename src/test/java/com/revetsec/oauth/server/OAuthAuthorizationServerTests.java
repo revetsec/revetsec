@@ -927,6 +927,67 @@ final class OAuthAuthorizationServerTests {
   assertEquals(List.of("Basic realm=\"oauth\""),
    rejected.getResponse().getHeaders().get("WWW-Authenticate"));
  }
+ private static @NonNull Map<@NonNull String,@NonNull List<@NonNull String>> basicHeaders(@NonNull String credentials) {
+  Map<String,List<String>> headers=new LinkedHashMap<>(headers());
+  headers.put("Authorization",List.of("Basic "+Base64.getEncoder().encodeToString(bytes(credentials))));return headers;
+ }
+ private static @NonNull String text(@NonNull JsonObject object,@NonNull String name) {
+  return object.find(name).map(value->((com.revetsec.json.JsonString)value).getValue()).orElseThrow();
+ }
+ private static void refusedAsInvalidRequest(@NonNull OAuthServerResponse response) {
+  assertEquals(400,response.getStatusCode());assertEquals("{\"error\":\"invalid_request\"}",json(response).toJson());
+  assertEquals(List.of("no-store"),response.getHeaders().get("Cache-Control"));assertEquals(List.of("no-cache"),response.getHeaders().get("Pragma"));
+  assertEquals(List.of("no-referrer"),response.getHeaders().get("Referrer-Policy"));assertEquals(List.of("application/json"),response.getHeaders().get("Content-Type"));
+  assertFalse(response.getHeaders().containsKey("WWW-Authenticate"));assertTrue(response.getLocationWithCredentials().isEmpty());
+ }
+ @Test void confidentialClientMayRepeatItsBasicClientIdInTheBody() {
+  AtomicInteger verified=new AtomicInteger();
+  this.client=OAuthServerClientRegistration.withClientId("client").configurationVersion("v1").redirectUris(List.of(URI.create(REDIRECT)))
+   .allowedScopesByResource(resources()).refreshTokenPermitted(true).authentication(OAuthServerClientAuthentication.fromClientSecretVerifier((id,secret,budget)->{
+    verified.incrementAndGet();return java.util.Arrays.equals(secret,bytes("client-secret"));})).build();
+  List<String> events=new ArrayList<>();int[] lookups={0};
+  this.server=builder().clientRepository((id,budget)->{lookups[0]++;return Optional.of(id.equals("resource")?resourceClient():this.client);})
+   .observer(new OAuthServerObserver(){
+    @Override public void didRejectEndpoint(@NonNull Endpoint kind,OAuthServerException.@NonNull Reason reason,
+      @Nullable Integer status,@NonNull Duration elapsed){events.add(kind+":"+reason+":"+status);}
+   }).build();
+  initialized();Map<String,List<String>> authenticated=basicHeaders("client:client-secret");
+  Map<String,String> exchange=new LinkedHashMap<>(Map.of("grant_type","authorization_code","client_id","client","resource",RESOURCE,
+   "code",code(),"code_verifier",VERIFIER,"redirect_uri",REDIRECT));
+  // A refused request reaches neither the registry, the verifier nor the store, so the code stays usable.
+  int reads=this.store.reads,commits=this.store.commits;lookups[0]=0;
+  for(String different:List.of("","other","Client")) {
+   Map<String,String> changed=new LinkedHashMap<>(exchange);changed.put("client_id",different);
+   var rejected=assertInstanceOf(OAuthTokenResult.Rejected.class,this.server.tokenResult("POST",null,bytes(form(changed)),authenticated));
+   assertEquals(MALFORMED_REQUEST,rejected.getReason());refusedAsInvalidRequest(rejected.getResponse());
+  }
+  for(String body:List.of("&client_id=client","&client_secret=client-secret"))
+   refusedAsInvalidRequest(assertInstanceOf(OAuthTokenResult.Rejected.class,this.server.tokenResult("POST",null,bytes(form(exchange)+body),authenticated)).getResponse());
+  assertEquals(0,lookups[0]);assertEquals(0,verified.get());assertEquals(reads,this.store.reads);assertEquals(commits,this.store.commits);
+  var wrong=assertInstanceOf(OAuthTokenResult.Rejected.class,this.server.tokenResult("POST",null,bytes(form(exchange)),basicHeaders("client:wrong")));
+  assertEquals(INVALID_CLIENT,wrong.getReason());assertEquals(401,wrong.getResponse().getStatusCode());
+  var malformed=assertInstanceOf(OAuthTokenResult.Rejected.class,this.server.tokenResult("POST",null,bytes(form(exchange)),basicHeaders("client")));
+  assertEquals(INVALID_CLIENT,malformed.getReason());assertEquals(401,malformed.getResponse().getStatusCode());
+  JsonObject first=json(assertInstanceOf(OAuthTokenResult.Succeeded.class,this.server.tokenResult("POST",null,bytes(form(exchange)),authenticated)).getResponse());
+  JsonObject second=json(assertInstanceOf(OAuthTokenResult.Succeeded.class,this.server.tokenResult("POST",null,bytes(form(Map.of(
+   "grant_type","refresh_token","client_id","client","resource",RESOURCE,"refresh_token",text(first,"refresh_token")))),authenticated)).getResponse());
+  String token=text(second,"access_token");
+  var inspected=assertInstanceOf(OAuthIntrospectionResult.Succeeded.class,this.server.introspectionResult("POST",null,
+   bytes(form(Map.of("token",token,"client_id","resource"))),basicHeaders("resource:secret")));
+  assertTrue(json(inspected.getResponse()).toJson().contains("\"active\":true"));
+  var introspection=assertInstanceOf(OAuthIntrospectionResult.Rejected.class,this.server.introspectionResult("POST",null,
+   bytes(form(Map.of("token",token,"client_id","client"))),basicHeaders("resource:secret")));
+  assertEquals(MALFORMED_REQUEST,introspection.getReason());refusedAsInvalidRequest(introspection.getResponse());
+  var revocation=assertInstanceOf(OAuthRevocationResult.Rejected.class,this.server.revokeResult("POST",null,
+   bytes(form(Map.of("token",token,"client_id","resource"))),authenticated));
+  assertEquals(MALFORMED_REQUEST,revocation.getReason());refusedAsInvalidRequest(revocation.getResponse());
+  assertInstanceOf(OAuthIssuerAccessTokenResult.Succeeded.class,this.server.validateAccessTokenResult(bearer(token),RESOURCE));
+  assertInstanceOf(OAuthRevocationResult.Succeeded.class,this.server.revokeResult("POST",null,bytes(form(Map.of("token",token,"client_id","client"))),authenticated));
+  assertInstanceOf(OAuthIssuerAccessTokenResult.Rejected.class,this.server.validateAccessTokenResult(bearer(token),RESOURCE));
+  assertEquals(List.of("TOKEN:MALFORMED_REQUEST:400","TOKEN:MALFORMED_REQUEST:400","TOKEN:MALFORMED_REQUEST:400","TOKEN:MALFORMED_REQUEST:400",
+   "TOKEN:MALFORMED_REQUEST:400","TOKEN:INVALID_CLIENT:401","TOKEN:INVALID_CLIENT:401","INTROSPECTION:MALFORMED_REQUEST:400",
+   "REVOCATION:MALFORMED_REQUEST:400","ACCESS_TOKEN_VALIDATION:TOKEN_REVOKED:null"),events);
+ }
  @Test void accessTokenAtTheExactIngressLengthReachesValidation() {
   this.server=builder().maximumRequestBodyBytes(4096).build();
   initialized();

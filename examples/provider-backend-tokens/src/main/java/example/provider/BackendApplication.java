@@ -26,6 +26,8 @@ import static java.util.Objects.requireNonNull;
 public final class BackendApplication {
     public static final @NonNull String LOGIN_COOKIE="__Host-provider-login",SESSION_COOKIE="__Host-provider-session";
     private static final long LOGIN_NANOS=Duration.ofMinutes(5).toNanos(),SESSION_NANOS=Duration.ofMinutes(30).toNanos();
+    /** Limit for all Cookie text. Other applications on this host add to it, so it exceeds the limit for other headers. */
+    private static final int COOKIE_LIMIT=16_384;
     public enum Provider { GOOGLE,APPLE }
     public record Configuration(@NonNull URI origin,@NonNull String googleClientId,@NonNull String appleAppId,
             @Nullable String googleHostedDomain,int maximumEntries,long maximumStateBytes){
@@ -56,13 +58,18 @@ public final class BackendApplication {
         public Request{
             requireNonNull(method);requireNonNull(path);requireNonNull(headers);requireNonNull(body);checked(peerKey,128);
             if(body.length>32768||headers.size()>32||path.length()>1024)throw new IllegalArgumentException("Bounded complete request required");
-            Map<String,List<String>> copy=new LinkedHashMap<>();long size=0;
+            Map<String,List<String>> copy=new LinkedHashMap<>();long size=0,cookies=0;
             for(var item:headers.entrySet()){
                 String name=item.getKey().toLowerCase(Locale.ROOT);if(!name.matches("[a-z0-9-]{1,64}"))throw new IllegalArgumentException("Invalid header");
                 List<String> values=copy.computeIfAbsent(name,ignored->new ArrayList<>());
-                for(String value:item.getValue()){if(value.length()>4096||!value.chars().allMatch(c->c>=0x20&&c<=0x7e))throw new IllegalArgumentException("Invalid header");size+=name.length()+value.length();values.add(value);}
+                boolean cookie=name.equals("cookie");
+                for(String value:item.getValue()){
+                    if(cookie){if(value.length()>COOKIE_LIMIT||!value.chars().allMatch(c->c=='\t'||c>=0x20&&c!=0x7f))throw new IllegalArgumentException("Invalid header");cookies+=value.length();}
+                    else{if(value.length()>4096||!value.chars().allMatch(c->c>=0x20&&c<=0x7e))throw new IllegalArgumentException("Invalid header");size+=name.length()+value.length();}
+                    values.add(value);
+                }
             }
-            if(size>8192||copy.values().stream().mapToInt(List::size).sum()>32)throw new IllegalArgumentException("Header budget exceeded");
+            if(size>8192||cookies>COOKIE_LIMIT||copy.values().stream().mapToInt(List::size).sum()>32)throw new IllegalArgumentException("Header budget exceeded");
             Map<String,List<String>> immutable=new LinkedHashMap<>();copy.forEach((name,values)->immutable.put(name,List.copyOf(values)));headers=Map.copyOf(immutable);body=body.clone();
         }
         @Override public byte @NonNull [] body(){return this.body.clone();}
@@ -237,9 +244,11 @@ public final class BackendApplication {
     private static @NonNull List<@NonNull String> values(@NonNull Request request,@NonNull String name){return request.headers().getOrDefault(name,List.of());}
     private static @NonNull String header(@NonNull Request request,@NonNull String name){List<String> values=values(request,name);if(values.size()!=1)throw new Denied(400);return values.get(0);}
     private static @Nullable String cookieValue(@NonNull Request request,@NonNull String name){
-        String found=null;for(String line:values(request,"cookie"))for(String rawPair:line.split(";",-1)){
-            String pair=rawPair.stripLeading();int equal=pair.indexOf('=');if(equal<=0)throw new Denied(400);String key=pair.substring(0,equal),value=pair.substring(equal+1);
-            if(key.equals(name)){if(found!=null||value.length()>512||!value.chars().allMatch(c->c==0x21||(c>=0x23&&c<=0x2b)||(c>=0x2d&&c<=0x3a)||(c>=0x3c&&c<=0x5b)||(c>=0x5d&&c<=0x7e)))throw new Denied(400);found=value;}
+        // Check only the named cookie. Other applications on this host choose the rest, such as the JSON in Google's
+        // g_state cookie, and they carry no authority here. Remove only the separator's spaces and tabs: trimming
+        // other characters could turn another cookie into this one.
+        String found=null;for(String line:values(request,"cookie"))for(String pair:line.split(";[ \t]*",-1)){
+            if(pair.startsWith(name+'=')){String value=pair.substring(name.length()+1);if(found!=null||value.length()>512||!value.chars().allMatch(c->c==0x21||(c>=0x23&&c<=0x2b)||(c>=0x2d&&c<=0x3a)||(c>=0x3c&&c<=0x5b)||(c>=0x5d&&c<=0x7e)))throw new Denied(400);found=value;}
         }return found;
     }
     private static @NonNull String field(@NonNull Map<@NonNull String,@NonNull String> form,@NonNull String name,int maximum){String value=form.get(name);if(value==null||value.isEmpty()||value.length()>maximum)throw new Denied(400);return value;}

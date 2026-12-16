@@ -311,8 +311,11 @@ final class ScimPatchParsing {
         if (value instanceof ScimFilterValue.NullValue) return operator==ScimComparisonOperator.EQ || operator==ScimComparisonOperator.NE ? value : null;
         if (value instanceof ScimFilterValue.StringValue string && !spend(string.getValue().length())) return null;
         if (definition.getType()==ScimAttributeType.BOOLEAN && value instanceof ScimFilterValue.StringValue string
-                && enabled(ScimCompatibilityFeature.BOOLEAN_STRINGS) && (string.getValue().equals("true") || string.getValue().equals("false"))) {
-            used.add(ScimCompatibilityFeature.BOOLEAN_STRINGS); return new ScimFilterValue.BooleanValue(string.getValue().equals("true"));
+                && enabled(ScimCompatibilityFeature.BOOLEAN_STRINGS)) {
+            JsonBoolean bool=ScimResourceValidation.booleanString(string.getValue());
+            if (bool != null) {
+                used.add(ScimCompatibilityFeature.BOOLEAN_STRINGS); return new ScimFilterValue.BooleanValue(bool.getValue());
+            }
         }
         return switch(definition.getType()) {
             case BOOLEAN -> value instanceof ScimFilterValue.BooleanValue ? value : null;

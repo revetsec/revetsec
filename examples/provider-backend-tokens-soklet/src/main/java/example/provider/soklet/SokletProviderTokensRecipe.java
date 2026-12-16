@@ -45,8 +45,8 @@ public final class SokletProviderTokensRecipe {
  public @NonNull SokletConfig configuration(int port){
   if(port<1024||port>65535)throw new IllegalArgumentException("Invalid private backend port");var recipe=this;
   return SokletConfig.withHttpServer(HttpServer.withPort(port).host("127.0.0.1")
-   .maximumRequestSizeInBytes(49152).maximumRequestBodySizeInBytes(32768)
-   .maximumHeadersSizeInBytes(8192).maximumHeaderCount(32).maximumRequestTargetLengthInBytes(2048)
+   .maximumRequestSizeInBytes(65536).maximumRequestBodySizeInBytes(32768)
+   .maximumHeadersSizeInBytes(24576).maximumHeaderCount(32).maximumRequestTargetLengthInBytes(2048)
    .concurrentConnectionLimit(64).requestHandlerConcurrency(8).requestHandlerQueueCapacity(16)
    .requestHeaderTimeout(Duration.ofSeconds(3)).requestBodyTimeout(Duration.ofSeconds(3))
    .requestHandlerTimeout(Duration.ofSeconds(6)).responseWriteIdleTimeout(Duration.ofSeconds(3)).build())

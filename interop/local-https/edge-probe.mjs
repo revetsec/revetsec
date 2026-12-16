@@ -74,9 +74,13 @@ try {
   const deadline=Date.now()+10000;let ready=false;
   while(Date.now()<deadline&&!caddyClosed){try{if((await request('GET /ready HTTP/1.1\r\nHost: localhost:8443\r\nConnection: close\r\n\r\n')).status===200){ready=true;break;}}catch{}await pause();}
   if(!ready)throw new Error('EDGE_START_FAILED');
-  const cases=[{name:'absent-sensitive-headers',fields:[],status:200}];
+  // Another application's cookie can hold commas. The edge forwards it, and the applications refuse more than one Cookie field.
+  const cookie='first=one; second=two',otherApplicationCookie='first=one; other={"a":0,"b":1}';
+  const cases=[{name:'absent-sensitive-headers',fields:[],status:200},{name:'single-Cookie',fields:['Cookie: '+cookie],status:200},
+    {name:'single-Cookie-with-commas',fields:['Cookie: '+otherApplicationCookie],status:200,cookie:otherApplicationCookie},
+    {name:'duplicate-Cookie-reaches-the-application',fields:['Cookie: '+cookie,'cookie: '+cookie],status:200}];
   for(const [name,value]of [['Authorization','Bearer public-edge-control'],['Origin','https://localhost:8443'],
-    ['Content-Type','application/x-www-form-urlencoded; charset=UTF-8'],['Cookie','first=one; second=two']]) {
+    ['Content-Type','application/x-www-form-urlencoded; charset=UTF-8']]) {
     cases.push({name:'single-'+name,fields:[name+': '+value],status:200});
     cases.push({name:'identical-duplicate-'+name,fields:[name+': '+value,name+': '+value],status:400});
     cases.push({name:'mixed-case-identical-duplicate-'+name,fields:[name+': '+value,name.toLowerCase()+': '+value],status:400});
@@ -86,7 +90,8 @@ try {
   for(const row of cases) {
     const before=observed.length;
     const result=await request('GET /header-control HTTP/1.1\r\nHost: localhost:8443\r\n'+row.fields.map(x=>x+'\r\n').join('')+'Connection: close\r\n\r\n');
-    const passed=result.status===row.status&&(row.status!==400||observed.length===before)
+    const passed=result.status===row.status&&(row.status===400?observed.length===before:observed.length===before+1)
+      &&(!row.cookie||observed.at(-1)?.cookie===row.cookie)
       &&(row.status!==400||row.nativeParser||result.emptyBody);
     report.cases.push({name:row.name,status:result.status,expected:row.status,backendReached:observed.length!==before,
       fixedEmptyEdgeBody:row.status===400&&!row.nativeParser?result.emptyBody:null,passed});

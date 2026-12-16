@@ -1,6 +1,6 @@
 # Compatibility Modes
 
-This registry covers the 1.0.0 release and additions on the 1.1.0 development branch.
+This registry covers the 1.0 and 1.1 releases.
 
 A compatibility mode is a named, explicit relaxation that lets Revetsec work with a provider or a deployment that departs from a specification or from Revetsec's defaults. The rules for every mode:
 
@@ -102,10 +102,10 @@ The old-version checks inject `Runtime.Version` values on the test JVM; they do 
 
 ### [`SamlCompatibilityMode`](https://javadoc.revetsec.com/com/revetsec/saml/SamlCompatibilityMode.html)`.UNSOLICITED_RESPONSES`
 
-- **Where:** the same per-IdP builder; `allowUnsolicitedResponses(true)` is the equivalent older spelling during pre-release development.
-- **Effect:** allows IdP-initiated POST SSO without a pending AuthnRequest. RelayState is rejected and the response age is capped at two minutes before clock skew. Signature, issuer, destination, audience, bearer, replay and subject checks still apply.
+- **Where:** the same per-IdP builder; `allowUnsolicitedResponses(true)` is the equivalent older spelling.
+- **Effect:** allows IdP-initiated POST SSO without a pending AuthnRequest. A non-empty RelayState is rejected, an empty RelayState field counts as absent, and the response age is capped at two minutes before clock skew. Signature, issuer, destination, audience, bearer, replay and subject checks still apply.
 - **Risk:** there is no initiating browser request to bind. The application must apply its own session and account-linking policy.
-- **Tests:** `saml.SamlIndependentFixtureTests` and `saml.SamlScriptedMintedFixtureTests` replay fixed-clock unsolicited assertions; `saml.SamlServiceProviderTests` exercises the disabled path.
+- **Tests:** `saml.SamlIndependentFixtureTests` and `saml.SamlScriptedMintedFixtureTests` replay fixed-clock unsolicited assertions; `saml.SamlServiceProviderTests` exercises the disabled path and the RelayState rule.
 - **Added in:** 1.0.0.
 
 ### [`AccessTokenCompatibilityMode`](https://javadoc.revetsec.com/com/revetsec/oauth/AccessTokenCompatibilityMode.html)`.UNTYPED_ACCESS_TOKENS`
@@ -118,17 +118,14 @@ The old-version checks inject `Runtime.Version` values on the test JVM; they do 
 
 ### `OAuthClient.Builder.googleDeviceAuthorizationCompatibility(true)`
 
-The 1.1.0 device client can use the conventions documented for Google's TVs and Limited Input devices. Enable the setting per client. The default, `false`, and `null` select the standard device client, which also understands Auth0’s HTTP 403 pending and expiry responses and HTTP 429 slowdown. Building an enabled client requires `ClientAuthentication.fromClientSecretPost(...)` and calls `OAuthObserver.didEnableGoogleDeviceAuthorizationCompatibility()` once. Starting a Google device grant requires at least one effective scope. The initial device request identifies the client by ID. Only the token endpoint receives the client secret.
+Since 1.1.0, the device client can use the conventions documented for starting a grant with Google's TVs and Limited Input devices. Enable the setting per client. The default, `false`, and `null` select the standard device client. Polling follows the same rules either way: both recognize the device errors on HTTP 200 and on every 4xx status, as described in the [OAuth client guide](oauth-client.md#device-authorization-for-terminal-applications). Building an enabled client requires `ClientAuthentication.fromClientSecretPost(...)` and calls `OAuthObserver.didEnableGoogleDeviceAuthorizationCompatibility()` once. Starting a Google device grant requires at least one effective scope. The initial device request identifies the client by ID. Only the token endpoint receives the client secret.
 
 | Provider response | Behavior with the setting enabled |
 | --- | --- |
 | Initial JSON contains `verification_url` | The parser accepts it under the same URI policy and size limit as `verification_uri`. If both names appear, the values must match exactly. |
 | Initial HTTP 403 with `error_code=rate_limit_exceeded` | The client throws a temporary endpoint exception. The application can back off before starting again. |
-| HTTP 428 with `error=authorization_pending` | Return `Retryable` with reason `AUTHORIZATION_PENDING` and retain the device grant. |
-| HTTP 403 or 429 with `error=slow_down` | Add five seconds to the minimum polling interval and return `Retryable` with reason `SLOW_DOWN`. A longer `Retry-After` also delays the next attempt. |
-| HTTP 403 with `error=access_denied` | Return a terminal `Rejected(ACCESS_DENIED)`. |
 
-The standard RFC 8628 response fields and HTTP 400 polling outcomes also work in this mode. Scope availability depends on the Google project and device registration. Local HTTPS tests cover the documented wire formats, overlapping URL names, opt-in and reset, polling delays, quota rejection and client-secret placement. Live Google authorization requires a registered device client and user consent. See `oauth.DeviceAuthorizationTests`, the [Google device flow](https://developers.google.com/identity/protocols/oauth2/limited-input-device) and the [Google endpoint reference](https://developers.google.com/identity/openid-connect/reference).
+The standard RFC 8628 response fields also work in this mode. Scope availability depends on the Google project and device registration. Local HTTPS tests cover the documented wire formats, overlapping URL names, opt-in and reset, polling delays, quota rejection and client-secret placement. Live Google authorization requires a registered device client and user consent. See `oauth.DeviceAuthorizationTests`, the [Google device flow](https://developers.google.com/identity/protocols/oauth2/limited-input-device) and the [Google endpoint reference](https://developers.google.com/identity/openid-connect/reference).
 
 ### [`ClientAssertionAudience`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientAssertionAudience.html)`.TOKEN_ENDPOINT`
 
@@ -153,9 +150,9 @@ The [`ScimCompatibility`](https://javadoc.revetsec.com/com/revetsec/scim/ScimCom
 | Feature | Effect |
 | --- | --- |
 | `PATCH_OPERATION_NAME_CASE_INSENSITIVE` | Accept ASCII case variants of PATCH operation names. |
-| `BOOLEAN_STRINGS` | Accept true/false strings in Boolean-bound positions. |
+| `BOOLEAN_STRINGS` | Accept the strings `"true"` and `"false"`, in any ASCII letter case, where the schema type is Boolean: resource and PATCH values, PATCH value selectors and filters. Every other string is refused, including `"yes"`, `"1"`, `""` and `" true"`. Before 1.1.1, only the lowercase spellings were accepted. |
 | `PATCH_REMOVE_WITH_VALUE` | Accept reviewed member-removal value shapes. |
-| `PATCH_VALUE_PATH_UPSERT` | Accept reviewed email type-selector upsert shapes. |
+| `PATCH_VALUE_PATH_UPSERT` | Let a PATCH add or replace create a missing value on the built-in User schema. The path must be `emails[type eq "..."].value`, `phoneNumbers[type eq "..."].value`, or `addresses[type eq "..."]` followed by `.formatted`, `.streetAddress`, `.locality`, `.region`, `.postalCode` or `.country`, and the supplied value must be a nonempty string. No other attribute (such as `roles`, `entitlements` or an extension attribute), selector or sub-attribute creates a value, and remove never does. Before 1.1.1, only `emails` was covered. |
 | `PATCH_VALUE_OBJECT_ATTRIBUTE_PATHS` | Accept dotted or qualified keys in reviewed PATCH objects. |
 | `FILTER_VALUE_PATH_SUB_ATTRIBUTE_COMPARISON` | Rewrite a filtered suffix to a same-element predicate. |
 | `INFER_MISSING_EXTENSION_SCHEMAS` | Infer registered extension declarations from present values. |
@@ -166,13 +163,13 @@ The [`ScimCompatibility`](https://javadoc.revetsec.com/com/revetsec/scim/ScimCom
 | `PATCH_GROUP_MEMBER_DISPLAY_IGNORED` | Ignore only supplied read-only display in standard Group member object merges; preserve stored display, provenance and all other protected-field checks. Direct child writes and custom lookalikes remain refused. |
 | `PATCH_EXTENSION_SCHEMA_ROOT` | Accept an exact registered extension URI as a whole-extension PATCH target; absent from both provider presets. |
 
-**Tests:** `scim.ScimM10ConfigurationTests`, `scim.ScimM11PatchParsingTests`, `scim.ScimM11PatchApplicationTests`, `scim.ScimM12ExtensionPatchTests`, `scim.ScimApiFreezeSelectionTests` and `scim.ScimRc3SecurityTests` cover selection and affected paths. **Added in:** 1.0.0.
+**Tests:** `scim.ScimM10ConfigurationTests`, `scim.ScimM11PatchParsingTests`, `scim.ScimM11PatchApplicationTests`, `scim.ScimEntraRequestTests`, `scim.ScimM12ExtensionPatchTests`, `scim.ScimApiFreezeSelectionTests` and `scim.ScimRc3SecurityTests` cover selection and affected paths. **Added in:** 1.0.0.
 
 ### Settings that are not compatibility modes
 
 - **[`JwtValidator.Builder`](https://javadoc.revetsec.com/com/revetsec/jose/JwtValidator.Builder.html)`.allowedAlgorithms`** chooses among Revetsec's own algorithms (see [supported algorithms](supported-algorithms.md)); it cannot add `none` or an HMAC algorithm. An allowlist that names an ML-DSA algorithm also needs a Java runtime that provides it; otherwise `build()` throws `IllegalStateException`.
 - **[`RemoteJwksSource.Builder`](https://javadoc.revetsec.com/com/revetsec/jose/RemoteJwksSource.Builder.html)`.allowInsecureLoopback(true)`** is for tests. It allows plain `http` only to a loopback address or exactly `localhost`, and never changes how a token or a key is validated.
-- **[`OAuthAuthorizationServer.Builder`](https://javadoc.revetsec.com/com/revetsec/oauth/server/OAuthAuthorizationServer.Builder.html)`.allowInsecureLoopback(true)`** permits a numeric HTTP loopback issuer only for local development. `allowNativeLoopbackRedirects(true)` separately permits the native IP-literal redirect port exception, and `allowLocalhostRedirects(true)` separately admits the configured exact-port localhost redirect profile. All three default off; no one flag implies another. See `oauth.server.OAuthServerApplicationContractsTests` and `oauth.server.OAuthServerWireContractTests`.
+- **[`OAuthAuthorizationServer.Builder`](https://javadoc.revetsec.com/com/revetsec/oauth/server/OAuthAuthorizationServer.Builder.html)`.allowInsecureLoopback(true)`** permits a numeric HTTP loopback issuer only for local development. `allowNativeLoopbackRedirects(true)` separately permits the native IP-literal redirect port exception, `allowLocalhostRedirects(true)` separately admits the configured exact-port localhost redirect profile, and `allowLocalhostAnyPortRedirects(true)` separately admits any port for a localhost redirect registered without one. All four default off; no one flag implies another. The [authorization-server guide](oauth-server-application-contracts.md#opt-in-client-metadata-configuration-and-admission) lists which common MCP clients need which redirect option. See `oauth.server.OAuthServerApplicationContractsTests`, `oauth.server.OAuthServerWireContractTests` and `oauth.server.OAuthLocalhostAnyPortTests`.
 
 ## saml2int deviations
 

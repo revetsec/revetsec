@@ -66,6 +66,24 @@ final class IssuerSessionAdmissionTests {
         });
     }
 
+    /** Other applications on the host choose these names and values, such as Google's JSON-valued g_state. */
+    @Test void unrelatedCookiesDoNotHideTheSessionCookieOrRelaxItsChecks() {
+        var sessions = new BrowserSessions(Clock.systemUTC(), 1, true);
+        var session = sessions.begin(); String name = "__Host-RevetsecIssuer", own = name + "=" + session.id;
+        for (String unrelated : List.of("g_state={\"i_l\":0,\"i_ll\":1765843200000}", "prefs=a,b", "bare", "=nameless",
+                "name=caf\u00c3\u00a9", "same=1; same=2", "x=1;", "x=1; ".repeat(40) + "y=1", "long=" + "x".repeat(12_000)))
+            for (String raw : List.of(unrelated + "; " + own, own + "; " + unrelated))
+                assertSame(session, sessions.find(withCookies(raw)).orElseThrow(), raw);
+        for (String raw : List.of(own + "; " + own, own + "; g_state={\"i_l\":0}; " + name + "=other", name + "=\"" + session.id + "\"",
+                name + " =" + session.id, "\u2000" + own, "x" + own, own + "; x=" + "x".repeat(16_384)))
+            assertTrue(sessions.find(withCookies(raw)).isEmpty(), raw);
+        assertTrue(sessions.find(Request.withPath(HttpMethod.GET, "/").headers(Map.of("Cookie", List.of(own, "x=1"))).build()).isEmpty());
+    }
+
+    private static @NonNull Request withCookies(@NonNull String raw) {
+        return Request.withPath(HttpMethod.GET, "/").headers(Map.of("Cookie", List.of(raw))).build();
+    }
+
     @Test void fullStorePreservesAnonymousSessionAndExpiryIsAbsolute() {
         var clock = new MutableClock(); var sessions = new BrowserSessions(clock, 1, true);
         var first = sessions.begin();

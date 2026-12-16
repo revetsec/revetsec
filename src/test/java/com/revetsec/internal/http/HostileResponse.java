@@ -336,11 +336,12 @@ public final class HostileResponse {
 				.status(500, "Internal Server Error").dropped(500)
 				.header("Content-Type", JSON).header("Content-Length", "99999999999999999999").json().build());
 
-		// G6-7: a 2xx needs exactly one Content-Type from its profile's list, with charset absent or utf-8.
+		// G6-7: a 2xx needs exactly one Content-Type from its profile's list, in valid
+		// syntax and with no parameter repeated.
 		for (String contentType : List.of("text/html", "text/plain; charset=utf-8", "application/jwk-set+json",
-				"application/jwt", "application/json; charset=iso-8859-1", "application/json; charset=utf-16",
-				"application/json; charset=\"utf-16\"", "application/json; charset=utf-8; charset=utf-8",
-				"application/json;charset", "application/json, text/plain", "application /json", "application/jsonp",
+				"application/jwt", "application/json; charset=utf-8; charset=iso-8859-1",
+				"application/json; charset=\"utf-16", "application/json; charset=utf-8; charset=utf-8",
+				"application/json; charset=", "application/json;charset", "application/json, text/plain", "application /json", "application/jsonp",
 				"application/json+x", "*/*", "application/*", "json", ""))
 			cases.add(onJdkServer("METADATA with Content-Type \"" + contentType + "\"", Kind.MEDIA_TYPE)
 					.profile(ResponseProfile.METADATA).header("Content-Type", contentType).json().build());
@@ -355,10 +356,11 @@ public final class HostileResponse {
 				.profile(ResponseProfile.INTROSPECTION).header("Content-Type", "application/token-introspection+jwt")
 				.json().build());
 		for (String contentType : List.of("application/jwt", "application/jwk+json", "text/plain",
-				"application/jwk-set+json; charset=iso-8859-1"))
+				"application/jwk-set+json; charset=iso-8859-1; charset=iso-8859-1"))
 			cases.add(onJdkServer("JWKS with Content-Type \"" + contentType + "\"", Kind.MEDIA_TYPE)
 					.profile(ResponseProfile.JWKS).header("Content-Type", contentType).json().build());
-		for (String contentType : List.of("application/jwk-set+json", "text/plain", "application/jose"))
+		for (String contentType : List.of("application/jwk-set+json", "text/plain", "application/jose",
+				"application/jwt; charset=iso-8859-1"))
 			cases.add(onJdkServer("USERINFO with Content-Type \"" + contentType + "\"", Kind.MEDIA_TYPE)
 					.profile(ResponseProfile.USERINFO).header("Content-Type", contentType).json().build());
 
@@ -470,14 +472,14 @@ public final class HostileResponse {
 				.profile(ResponseProfile.JWKS).status(304, "Not Modified").header("Content-Length", "0").build());
 
 		// G6-7: a key set needs exactly one Content-Type, application/jwk-set+json or application/json, with no
-		// charset but utf-8.
+		// parameter repeated.
 		cases.add(onJdkServer("JWKS: no Content-Type", Kind.MEDIA_TYPE)
 				.profile(ResponseProfile.JWKS).json().build());
 		cases.add(onJdkServer("JWKS: two Content-Type fields", Kind.MEDIA_TYPE)
 				.profile(ResponseProfile.JWKS).header("Content-Type", JWK_SET).header("Content-Type", JSON).json()
 				.build());
 		for (String contentType : List.of("application/jwk-set+json, application/json",
-				"application/jwk-set+json; charset=utf-16", "application/jwks+json", "application/jwk-set",
+				"application/jwk-set+json; charset=utf-8; charset=utf-16", "application/jwks+json", "application/jwk-set",
 				"text/json"))
 			cases.add(onJdkServer("JWKS: Content-Type \"" + contentType + "\"", Kind.MEDIA_TYPE)
 					.profile(ResponseProfile.JWKS).header("Content-Type", contentType).json().build());

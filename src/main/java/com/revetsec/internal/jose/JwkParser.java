@@ -26,7 +26,7 @@ import com.revetsec.internal.crypto.MlDsaPublicKeys;
 import com.revetsec.internal.crypto.RsaPublicKeys;
 import com.revetsec.internal.encoding.Base64Url;
 import com.revetsec.internal.encoding.EncodingException;
-import com.revetsec.internal.encoding.StandardBase64;
+import com.revetsec.internal.encoding.SamlBase64;
 import com.revetsec.internal.json.JsonFieldException;
 import com.revetsec.internal.json.Rfc7638;
 import com.revetsec.internal.pem.Pem;
@@ -49,6 +49,7 @@ import java.security.interfaces.EdECPublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.EdECPoint;
 import java.security.spec.NamedParameterSpec;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -80,7 +81,8 @@ import static java.util.Objects.requireNonNull;
  *   <li>{@code kid}, when present, is a string of 1 to {@value #MAXIMUM_KEY_ID_LENGTH} characters; {@code issuer},
  *   when present, is a non-empty string (JSON {@code null} included, so an unusable issuer never counts as absent:
  *   INV-C6); the key members are present, strings and canonical unpadded base64url: {@code n} and {@code e} minimal
- *   with an odd {@code n}, EC coordinates exactly the curve's length, an Ed25519 {@code x} of 32 octets that decodes
+ *   with an odd {@code n}, except that {@code n} may carry the one zero sign octet that some providers publish (see
+ *   below), EC coordinates exactly the curve's length, an Ed25519 {@code x} of 32 octets that decodes
  *   to a curve point (RFC 8032 section 5.1.3), and for {@code AKP} an {@code alg} (RFC 9964 section 3) with a
  *   {@code pub} of exactly that parameter set's length, checked in characters before it is decoded. Otherwise
  *   {@code MALFORMED_KEY};</li>
@@ -93,14 +95,20 @@ import static java.util.Objects.requireNonNull;
  *   the same encoding, else {@code UNAVAILABLE_ALGORITHM};</li>
  *   <li>{@code x5c}, when present, is an array whose first element is standard padded base64 of a certificate that
  *   {@code Pem.parseCertificateDer} accepts, and that certificate holds exactly this key; else
- *   {@code CERTIFICATE_MISMATCH}. Nothing else about the certificate is checked, and the rest of the chain is
- *   ignored. For ML-DSA, the certificate's key has exactly the same encoding.</li>
+ *   {@code CERTIFICATE_MISMATCH}. SP, HT, CR and LF in the element are ignored, because some providers wrap it into
+ *   lines. Nothing else about the certificate is checked, and the rest of the chain is ignored. For ML-DSA, the
+ *   certificate's key has exactly the same encoding.</li>
  * </ol>
  * Other members, such as {@code x5t}, {@code x5u}, {@code cloud_instance_name}, and {@code crv} on an RSA or
  * {@code AKP} key, are ignored. Rules 8 to 12 are {@code internal.crypto}'s key policy, in its own order, and every
  * check of rule 7 runs before them, so a malformed member always wins over a weak key or an unavailable algorithm. The
  * RFC 7638 thumbprint is computed last, over members that are then known to be canonical, because a leading zero
  * octet or a short EC coordinate would give the same key another thumbprint.
+ * <p>
+ * Some providers write {@code n} as a signed integer, so a modulus whose high bit is set starts with one zero octet.
+ * That octet is removed before the modulus is checked, and the thumbprint is computed over the minimal {@code n}, so
+ * both encodings are one key. Only that octet is removed, and only from {@code n}: a second zero octet, a zero octet
+ * before one whose high bit is clear, and any leading zero octet in {@code e} stay {@code MALFORMED_KEY}.
  * <p>
  * An unexpected {@link RuntimeException} while parsing refuses the key as {@code MALFORMED_KEY} (INV-G1); the JCA's
  * own unchecked exceptions are already contained by {@code internal.crypto}.
@@ -185,11 +193,17 @@ public final class JwkParser {
 		String issuer = optionalIssuer(members);
 		String curve;
 		PublicKey publicKey;
+		JsonObject canonicalJwk = jwk;
 
 		try {
 			if (keyType.equals(Algorithms.RSA_KEY_TYPE)) {
 				curve = null;
-				publicKey = RsaPublicKeys.fromComponents(requiredBase64Url(members, "n"), requiredBase64Url(members, "e"));
+				byte[] publishedModulus = requiredBase64Url(members, "n");
+				byte[] modulus = withoutSignOctet(publishedModulus);
+				publicKey = RsaPublicKeys.fromComponents(modulus, requiredBase64Url(members, "e"));
+				if (modulus.length != publishedModulus.length)
+					canonicalJwk = JsonObject.builder().put("kty", keyType).put("n", Base64Url.encode(modulus))
+							.put("e", requiredString(members, "e")).build();
 			} else if (keyType.equals(Algorithms.EC_KEY_TYPE)) {
 				String curveName = requiredString(members, "crv");
 				// Rule 6 has already refused a string crv that names no supported curve.
@@ -222,7 +236,7 @@ public final class JwkParser {
 		// Rule 13, then the thumbprint over members now known to be canonical.
 		checkCertificate(members, publicKey);
 
-		return new VerificationKey(keyId, keyType, curve, algorithm, use, issuer, thumbprint(jwk), publicKey);
+		return new VerificationKey(keyId, keyType, curve, algorithm, use, issuer, thumbprint(canonicalJwk), publicKey);
 	}
 
 	/**
@@ -356,6 +370,15 @@ public final class JwkParser {
 	}
 
 	/**
+	 * Removes the zero octet that a signed big-endian encoding puts before a modulus whose high bit is set. Any other
+	 * array is returned as it is, for rule 7 to judge.
+	 */
+	private static byte @NonNull [] withoutSignOctet(byte @NonNull [] modulus) {
+		boolean signed = modulus.length > 1 && modulus[0] == 0 && (modulus[1] & 0x80) != 0;
+		return signed ? Arrays.copyOfRange(modulus, 1, modulus.length) : modulus;
+	}
+
+	/**
 	 * Rule 7 for a member whose canonical text has exactly {@code exactTextLength} characters, such as an ML-DSA
 	 * {@code pub}. The length is checked before any decoding, so it bounds the work.
 	 */
@@ -389,8 +412,9 @@ public final class JwkParser {
 		PublicKey certificateKey;
 
 		try {
-			// RFC 7517 section 4.7: standard base64 of the DER, not base64url.
-			certificateKey = Pem.parseCertificateDer(StandardBase64.decode(first.getValue())).getPublicKey();
+			// RFC 7517 section 4.7: standard base64 of the DER, not base64url. SamlBase64 also drops SP, HT, CR and LF,
+			// so the text only gets shorter than the string the key set's own limits admitted.
+			certificateKey = Pem.parseCertificateDer(SamlBase64.decode(first.getValue())).getPublicKey();
 		} catch (EncodingException | PemException | RuntimeException e) {
 			throw skip(JwkSkipReason.CERTIFICATE_MISMATCH);
 		}

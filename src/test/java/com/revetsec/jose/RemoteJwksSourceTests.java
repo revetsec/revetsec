@@ -108,6 +108,25 @@ final class RemoteJwksSourceTests {
 				.getArguments());
 	}
 
+	// Some providers label their key set iso-8859-1 or EUC-KR. The label is not used, and the bytes must be UTF-8.
+	@Test
+	void aKeySetsCharsetLabelIsIgnoredAndItsBytesMustBeUtf8() {
+		String document = keySetJson("a").replaceFirst("\\{", "{\"note\":\"Zo\u00eb\",");
+		for (String type : List.of("application/json;charset=ISO-8859-1", "application/jwk-set+json; charset=EUC-KR")) {
+			String path = path();
+			server().script(path, Script.fromResponse(Response.withStatus(200).header("Content-Type", type)
+					.body(document.getBytes(StandardCharsets.UTF_8)).build()));
+			Assertions.assertEquals(KeySelection.Kind.FOUND,
+					select(source(path, TestClock.fromInstant(START)).build(), "a").getKind());
+
+			String latin = path();
+			server().script(latin, Script.fromResponse(Response.withStatus(200).header("Content-Type", type)
+					.body(document.getBytes(StandardCharsets.ISO_8859_1)).build()));
+			RemoteJwksSource refused = source(latin, TestClock.fromInstant(START)).build();
+			assertUnavailable(ErrorCategory.MALFORMED_INPUT, false, () -> select(refused, "a"));
+		}
+	}
+
 	// Exit criterion 15 (RFC 9111 section 5.2): max-age=5 gives the 1 min minimum, no-store the minimum,
 	// max-age=999999999 the 6 h maximum, and no header the 10 min default. The key set is fresh one nanosecond before
 	// that and refetched at it.

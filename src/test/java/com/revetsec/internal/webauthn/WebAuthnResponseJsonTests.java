@@ -80,14 +80,17 @@ final class WebAuthnResponseJsonTests {
     }
 
     @Test
-    void rejectsMissingFalseAndUnexpectedResidentKeyExtension() {
+    void rejectsNonDiscoverableOrMistypedResidentKeyResultButAcceptsAnUnreportedOne() throws Exception {
         byte[] auth = registrationData(CREDENTIAL_ID);
         String body = registrationJson(CREDENTIAL_ID, auth, attestation(auth));
         rejectRegistration(body.replace("\"rk\":true", "\"rk\":false"));
-        rejectRegistration(body.replace("\"credProps\":{\"rk\":true}", ""));
-        rejectRegistration(body.replace("\"rk\":true", "\"rk\":true,\"other\":true"));
-        rejectRegistration(body.replace("\"credProps\":{\"rk\":true}",
-                "\"credProps\":{\"rk\":true},\"other\":{}"));
+        rejectRegistration(body.replace("\"rk\":true", "\"rk\":null"));
+        rejectRegistration(body.replace("\"rk\":true", "\"rk\":\"true\""));
+        for (String unreported : java.util.List.of(body.replace("\"credProps\":{\"rk\":true}", ""),
+                body.replace("\"rk\":true", ""),
+                body.replace(",\"clientExtensionResults\":{\"credProps\":{\"rk\":true}}", "")))
+            assertArrayEquals(CREDENTIAL_ID,
+                    decoder().parseRegistration(json(unreported), CHALLENGE).credentialId());
     }
 
     @Test
@@ -95,7 +98,7 @@ final class WebAuthnResponseJsonTests {
         String body = assertionJson(CREDENTIAL_ID, assertionData(), new byte[] {1}, USER_HANDLE);
         rejectAssertion(replaceClientData(body, "webauthn.get", "webauthn.create"));
         rejectAssertion(replaceClientData(body, "https://login.example.com", "https://evil.example.com"));
-        rejectAssertion(body.replace("\"clientExtensionResults\":{}", "\"clientExtensionResults\":{\"prf\":{}}"));
+        rejectAssertion(body.replace("\"clientExtensionResults\":{}", "\"clientExtensionResults\":{\"appid\":true}"));
         rejectAssertion(body.replace("\"type\":\"public-key\"", "\"type\":\"password\""));
         rejectAssertion(body.replace("\"rawId\":\"" + Base64Url.encode(CREDENTIAL_ID) + "\"",
                 "\"rawId\":\"" + Base64Url.encode(CREDENTIAL_ID) + "=\""));

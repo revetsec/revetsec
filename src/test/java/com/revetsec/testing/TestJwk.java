@@ -327,15 +327,27 @@ public final class TestJwk {
 
 	/**
 	 * The {@link Fixture#IDP_SIGNING_RSA_2048} JWK with {@code n} carrying a leading zero octet, which Base64urlUInt
-	 * forbids (RFC 7518 section 2).
+	 * forbids (RFC 7518 section 2). It is the zero octet of a signed integer, which some providers publish and
+	 * Revetsec removes.
 	 *
 	 * @return a new builder
 	 */
 	public static @NonNull Builder rsaWithLeadingZeroModulus() {
+		return rsaWithModulusOctetsPrefixed(new byte[1]);
+	}
+
+	/**
+	 * The {@link Fixture#IDP_SIGNING_RSA_2048} JWK with {@code n}'s minimal octets after {@code prefix}.
+	 *
+	 * @param prefix the octets to write before the modulus
+	 * @return a new builder
+	 */
+	public static @NonNull Builder rsaWithModulusOctetsPrefixed(byte @NonNull [] prefix) {
 		RSAPublicKey publicKey = (RSAPublicKey) Fixture.IDP_SIGNING_RSA_2048.getPublicKey();
 		byte[] minimal = unsignedBytes(publicKey.getModulus());
-		byte[] padded = new byte[minimal.length + 1];
-		System.arraycopy(minimal, 0, padded, 1, minimal.length);
+		byte[] padded = new byte[prefix.length + minimal.length];
+		System.arraycopy(prefix, 0, padded, 0, prefix.length);
+		System.arraycopy(minimal, 0, padded, prefix.length, minimal.length);
 		return withFixture(Fixture.IDP_SIGNING_RSA_2048).member("n", JsonText.string(TestJws.base64Url(padded)));
 	}
 

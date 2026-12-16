@@ -46,7 +46,7 @@ Test names are relative to `src/test/java/com/revetsec`; example tests are label
 | 10.5.2 | App-owned account continuity; checked subject continuity: `oidc.OidcRefreshTests`, `oidc.OidcSessionReferenceTests` |
 | 10.5.3 | Revetsec: `oidc.OidcAuthenticationFlowTests` |
 | 10.5.4 | Revetsec: `oidc.OidcAuthenticationFlowTests`, `oidc.OidcHmacTests` |
-| 10.5.5 | N/A: OIDC back-channel logout unsupported |
+| 10.5.5 | Revetsec: `oidc.OidcBackChannelLogoutTests`; the application ends the matching local sessions |
 | 10.6.1 | N/A: OpenID Provider unsupported |
 | 10.6.2 | N/A: OpenID Provider unsupported |
 | 10.7.1 | App-owned consent; example `IssuerApplicationTests` |

@@ -267,6 +267,84 @@ final class OidcApplicationTests {
                 }));
     }
 
+    /** A provider page sent with Referrer-Policy: no-referrer posts its form with the literal Origin "null". */
+    @Test void formPostFromANoReferrerProviderPageCompletesTheLogin() throws Exception {
+        MutableClock clock = new MutableClock();
+        try (SyntheticOidcProvider provider = new SyntheticOidcProvider(clock)) {
+            var mode = AuthorizationRequestOptions.ResponseMode.FORM_POST;
+            SokletSimulator.run(provider.application(8, 8, mode).configuration(18080), simulator -> {
+                Browser browser = new Browser(simulator);
+                Flow flow = begin(provider, browser);
+                for (List<String> refused : List.of(List.of("null", "null"), List.of("NULL"), List.of(""),
+                        List.of("null", SyntheticOidcProvider.LOGIN_ORIGIN.toString()), List.of("https://attacker.example"),
+                        List.of(SyntheticOidcProvider.LOGIN_ORIGIN.toString(), SyntheticOidcProvider.LOGIN_ORIGIN.toString())))
+                    assertEquals(400, status(browser.callback(flow.query, mode, Map.of("Origin", refused))), refused.toString());
+                assertEquals(400, status(browser.callback(flow.query, AuthorizationRequestOptions.ResponseMode.QUERY,
+                        Map.of("Origin", List.of("null")))));
+                Map<String, List<String>> opaque = Map.of("Origin", List.of("null"), "Sec-Fetch-Site", List.of("cross-site"));
+                assertEquals(400, status(browser.callback("state=wrong&code=TEST-ONLY-code-1", mode, opaque)));
+                Browser other = new Browser(simulator); other.start();
+                assertEquals(400, status(other.callback(flow.query, mode, opaque)));
+                assertEquals(0, provider.tokenPosts.get());
+                assertEquals(302, status(browser.callback(flow.query, mode, opaque)));
+                assertEquals(1, provider.tokenPosts.get());
+                HttpRequestResult home = browser.get("/");
+                assertTrue(body(home).contains("Signed in as user-"));
+                assertEquals(403, status(browser.post("/logout", "csrf=" + csrf(home), "null")));
+                assertTrue(body(browser.get("/")).contains("Signed in as user-"));
+                HttpRequestResult anonymous = other.get("/");
+                assertEquals(403, status(other.post("/login", "csrf=" + csrf(anonymous), "null")));
+            });
+        }
+    }
+
+    /** Other applications on the host choose these names and values, such as Google's JSON-valued g_state. */
+    @Test void unrelatedAndLongCookiesDoNotHideTheSessionOrBindingCookie() throws Exception {
+        MutableClock clock = new MutableClock();
+        try (SyntheticOidcProvider provider = new SyntheticOidcProvider(clock)) {
+            with(provider, clock, browser -> {
+                browser.cookies.put("g_state", "{\"i_l\":0,\"i_ll\":1765843200000}");
+                browser.cookies.put("prefs", "a,b"); browser.cookies.put("name", "caf\u00c3\u00a9");
+                browser.cookies.put("long", "x".repeat(12_000));
+                Flow flow = begin(provider, browser);
+                String session = OidcApplication.SESSION_COOKIE + "=" + browser.cookies.get(OidcApplication.SESSION_COOKIE);
+                String binding = flow.cookieName + "=" + browser.cookies.get(flow.cookieName);
+                for (String refused : List.of(session + "; " + binding + "; g_state={\"i_l\":0}; " + binding,
+                        session + "; " + session + "; " + binding, session + "; " + binding + "; x=" + "x".repeat(16_384)))
+                    assertEquals(400, status(browser.callback(flow.query, AuthorizationRequestOptions.ResponseMode.QUERY,
+                            Map.of("Cookie", List.of(refused)))));
+                assertEquals(0, provider.tokenPosts.get());
+                assertEquals(302, status(browser.callback(flow.query, AuthorizationRequestOptions.ResponseMode.QUERY, null)));
+                assertTrue(body(browser.get("/")).contains("Signed in as user-"));
+            });
+        }
+    }
+
+    @Test void listenerAcceptsAnOrdinaryLongCookieHeaderAndStillBoundsIt() throws Exception {
+        MutableClock clock = new MutableClock();
+        try (SyntheticOidcProvider provider = new SyntheticOidcProvider(clock)) {
+            OidcApplication app = provider.application(8, 8, AuthorizationRequestOptions.ResponseMode.QUERY);
+            int port;
+            try (var available = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) { port = available.getLocalPort(); }
+            Soklet.run(app.configuration(port), () -> {
+                assertEquals(200, home(port, "g_state={\"i_l\":0}; long=" + "x".repeat(16_000)));
+                assertEquals(431, home(port, "long=" + "x".repeat(32_768)));
+            });
+        }
+    }
+
+    private static int home(int port, @NonNull String cookies) throws Exception {
+        try (var socket = new java.net.Socket(java.net.InetAddress.getByName("127.0.0.1"), port)) {
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("GET / HTTP/1.1\r\nHost: localhost:8443\r\nCookie: " + cookies
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+            socket.getOutputStream().flush();
+            String status = new String(socket.getInputStream().readNBytes(12), StandardCharsets.US_ASCII);
+            assertTrue(status.matches("HTTP/1\\.1 [0-9]{3}"), status);
+            return Integer.parseInt(status.substring(9));
+        }
+    }
+
     @Test
     void mutatingRoutesRequireExactHostOriginCsrfAndUnambiguousRawForm() throws Exception {
         MutableClock clock = new MutableClock();

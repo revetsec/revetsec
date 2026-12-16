@@ -1,6 +1,6 @@
 # Current public type inventory
 
-The **1.1.0 development source** adds typed browser login starts, back-channel logout outcomes, OAuth device authorization, verified OIDC device authentication and SAML metadata rollover to the 1.0.0 public compatibility baseline. Its ML-DSA support adds members to existing types and no type. See the [compatibility policy](../COMPATIBILITY.md) for what is API and how changes are treated.
+The **1.1 releases** add typed browser login starts, back-channel logout outcomes, OAuth device authorization, verified OIDC device authentication and SAML metadata rollover to the 1.0.0 public compatibility baseline. Their ML-DSA support adds members to existing types and no type. See the [compatibility policy](../COMPATIBILITY.md) for what is API and how changes are treated.
 
 ## Counting rules
 

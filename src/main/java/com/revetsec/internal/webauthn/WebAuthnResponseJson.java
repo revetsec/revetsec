@@ -41,8 +41,9 @@ import static java.util.Objects.requireNonNull;
  * Bounded decoder of the browser's {@code PublicKeyCredential.toJSON()} registration and assertion shapes. It checks
  * client data against a caller-held ceremony challenge, but returns no registration or authentication proof. Store
  * state, single-use challenge consumption and (for assertions) the stored-key signature check remain required.
- * The selected client-extension profile is exactly credProps.rk=true at registration and an
- * empty object at authentication. Additional client outputs are rejected, not silently discarded.
+ * Client extension results are unsigned page input and are never evidence. An absent credProps.rk at registration
+ * means that discoverability is unknown; an explicit false is rejected. At authentication, only an absent or false
+ * appid is accepted. Results of extensions that Revetsec did not request are otherwise ignored, within the JSON limits.
  */
 @Immutable
 final class WebAuthnResponseJson {
@@ -132,7 +133,7 @@ final class WebAuthnResponseJson {
         JsonObject root = parseRoot(body);
         byte[] credentialId = credentialId(root);
         JsonObject response = object(root.getMembers().get("response"));
-        requireEmptyExtensions(root);
+        requireAuthenticationExtensions(root);
         byte[] clientJson = decoded(response.getMembers(), "clientDataJSON", 1, this.maximumClientDataBytes);
         try {
             this.clientData.verify(clientJson, WebAuthnClientData.Ceremony.AUTHENTICATION, expectedChallenge);
@@ -236,20 +237,41 @@ final class WebAuthnResponseJson {
         }
     }
 
+    /**
+     * Rejects only a credential that the browser reports as not discoverable: sign-in sends no allowCredentials, so it
+     * could never be used. Many browsers omit rk, which leaves discoverability unknown.
+     */
     private static void requireRegistrationExtensions(@NonNull JsonObject root) throws WebAuthnResponseException {
-        JsonObject extensions = object(root.getMembers().get("clientExtensionResults"));
-        if (extensions.getMembers().size() != 1)
-            throw new WebAuthnResponseException();
-        JsonObject credentialProperties = object(extensions.getMembers().get("credProps"));
-        if (credentialProperties.getMembers().size() != 1
-                || !(credentialProperties.getMembers().get("rk") instanceof JsonBoolean resident)
-                || !resident.getValue())
+        JsonObject extensions = optionalObject(root, "clientExtensionResults");
+        if (extensions == null)
+            return;
+        JsonObject credentialProperties = optionalObject(extensions, "credProps");
+        if (credentialProperties == null)
+            return;
+        JsonValue residentKey = credentialProperties.getMembers().get("rk");
+        if (residentKey != null && (!(residentKey instanceof JsonBoolean resident) || !resident.getValue()))
             throw new WebAuthnResponseException();
     }
 
-    private static void requireEmptyExtensions(@NonNull JsonObject root) throws WebAuthnResponseException {
-        if (!object(root.getMembers().get("clientExtensionResults")).getMembers().isEmpty())
+    /**
+     * Rejects a result that says a legacy AppID was used, which Revetsec never requests. Safari can add appid=false
+     * for a hardware security key. The signed RP ID hash, not this unsigned result, is what excludes an AppID
+     * assertion.
+     */
+    private static void requireAuthenticationExtensions(@NonNull JsonObject root) throws WebAuthnResponseException {
+        JsonObject extensions = optionalObject(root, "clientExtensionResults");
+        if (extensions == null)
+            return;
+        JsonValue appId = extensions.getMembers().get("appid");
+        if (appId != null && (!(appId instanceof JsonBoolean used) || used.getValue()))
             throw new WebAuthnResponseException();
+    }
+
+    /** Returns null only for an absent member; JSON null and every other non-object value are rejected. */
+    private static @Nullable JsonObject optionalObject(@NonNull JsonObject parent, @NonNull String name)
+            throws WebAuthnResponseException {
+        JsonValue value = parent.getMembers().get(name);
+        return value == null ? null : object(value);
     }
 
     /** Parsed assertion input, still subject to stored-key signature and authoritative-state checks. */

@@ -45,6 +45,8 @@ import static java.util.Objects.requireNonNull;
 public final class LocalFirstLogout {
  public static final @NonNull String SESSION_COOKIE="__Host-app-session",PENDING_COOKIE="__Host-rp-logout";
  private static final int RESPONSE_LIMIT=131_072;
+ /** Limit for all Cookie text. Other applications on this host add to it, so it exceeds the limit for other headers. */
+ private static final int COOKIE_LIMIT=16_384;
  public enum Delivery { FORM_POST, GET_REDIRECT }
  public record Configuration(@NonNull URI origin,@NonNull Delivery delivery) {
   public Configuration(@NonNull URI origin){this(origin,Delivery.FORM_POST);}
@@ -72,8 +74,12 @@ public final class LocalFirstLogout {
   public Request {
    requireNonNull(method);requireNonNull(path);requireNonNull(headers);requireNonNull(body);ascii(peer,128);
    if(method.length()>16||path.length()>1024||rawQuery!=null&&rawQuery.length()>4096||headers.size()>32||body.length>4096)throw new IllegalArgumentException("Complete bounded request required");
-   Map<String,List<String>> copy=new LinkedHashMap<>();int charged=0,count=0;
-   for(var entry:headers.entrySet()){String rawName=requireNonNull(entry.getKey());if(rawName.length()>64)throw new IllegalArgumentException("Bounded header name required");String name=rawName.toLowerCase(Locale.ROOT);if(!name.matches("[a-z0-9-]{1,64}")||entry.getValue().size()>32)throw new IllegalArgumentException("Bounded headers required");List<String> values=copy.computeIfAbsent(name,key->new ArrayList<>());for(String value:entry.getValue()){if(value.length()>4096||!value.chars().allMatch(c->c>=0x20&&c<=0x7e))throw new IllegalArgumentException("Bounded ASCII headers required");charged+=name.length()+value.length();if(charged>8192||++count>32)throw new IllegalArgumentException("Header budget exceeded");values.add(value);}}
+   Map<String,List<String>> copy=new LinkedHashMap<>();int charged=0,cookies=0,count=0;
+   for(var entry:headers.entrySet()){String rawName=requireNonNull(entry.getKey());if(rawName.length()>64)throw new IllegalArgumentException("Bounded header name required");String name=rawName.toLowerCase(Locale.ROOT);if(!name.matches("[a-z0-9-]{1,64}")||entry.getValue().size()>32)throw new IllegalArgumentException("Bounded headers required");List<String> values=copy.computeIfAbsent(name,key->new ArrayList<>());boolean cookie=name.equals("cookie");
+    for(String value:entry.getValue()){
+     if(cookie){if(value.length()>COOKIE_LIMIT||!value.chars().allMatch(c->c=='\t'||c>=0x20&&c!=0x7f))throw new IllegalArgumentException("Bounded Cookie header required");cookies+=value.length();}
+     else{if(value.length()>4096||!value.chars().allMatch(c->c>=0x20&&c<=0x7e))throw new IllegalArgumentException("Bounded ASCII headers required");charged+=name.length()+value.length();}
+     if(charged>8192||cookies>COOKIE_LIMIT||++count>32)throw new IllegalArgumentException("Header budget exceeded");values.add(value);}}
    Map<String,List<String>> immutable=new LinkedHashMap<>();copy.forEach((name,values)->immutable.put(name,List.copyOf(values)));headers=Map.copyOf(immutable);body=body.clone();
   }
   @Override public byte @NonNull [] body(){return this.body.clone();}
@@ -143,7 +149,12 @@ public final class LocalFirstLogout {
  private static @NonNull String clear(@NonNull String name){return cookie(name,"",0);}
  private static @NonNull List<@NonNull String> values(@NonNull Request request,@NonNull String name){return request.headers().getOrDefault(name,List.of());}
  private static @NonNull String one(@NonNull Request request,@NonNull String name){List<String> values=values(request,name);if(values.size()!=1)throw new Refused(400);return values.get(0);}
- private static @Nullable String cookieValue(@NonNull Request request,@NonNull String name){String selected=null;int count=0;for(String line:values(request,"cookie"))for(String field:line.split(";",-1)){if(++count>32)throw new Refused(400);String pair=field.stripLeading();int equal=pair.indexOf('=');if(equal<1)throw new Refused(400);String key=pair.substring(0,equal),value=pair.substring(equal+1);if(!key.matches("[!#$%&'*+.^_`|~A-Za-z0-9-]+")||!value.chars().allMatch(c->c==0x21||c>=0x23&&c<=0x2b||c>=0x2d&&c<=0x3a||c>=0x3c&&c<=0x5b||c>=0x5d&&c<=0x7e))throw new Refused(400);if(key.equals(name)){if(selected!=null)throw new Refused(400);selected=value;}}return selected;}
+ /**
+  * Only the named cookie is checked; the caller then checks its exact format. Other applications on this host choose
+  * the remaining names and values, such as the JSON in Google's g_state cookie, and they carry no authority here.
+  * Remove only the separator's spaces and tabs: trimming other characters could turn another cookie into this one.
+  */
+ private static @Nullable String cookieValue(@NonNull Request request,@NonNull String name){String selected=null;for(String line:values(request,"cookie"))for(String field:line.split(";[ \t]*",-1)){if(!field.startsWith(name+'='))continue;if(selected!=null)throw new Refused(400);selected=field.substring(name.length()+1);}return selected;}
  private static void ascii(@NonNull String value,int maximum){requireNonNull(value);if(value.isEmpty()||value.length()>maximum||!value.chars().allMatch(c->c>=0x21&&c<=0x7e))throw new IllegalArgumentException("Bounded ASCII value required");}
  private static final class Refused extends RuntimeException {private static final long serialVersionUID=1L;final int status;Refused(int status){super("Request denied",null,false,false);this.status=status;}}
  static final class Budget {private final @NonNull LongSupplier time;private final long end;Budget(@NonNull LongSupplier time){this.time=time;this.end=time.getAsLong()+Duration.ofSeconds(4).toNanos();}void check(){if(Thread.currentThread().isInterrupted()||this.end-this.time.getAsLong()<=0)throw new Refused(503);}@NonNull Duration remaining(){check();return Duration.ofNanos(Math.max(1,this.end-this.time.getAsLong()));}}

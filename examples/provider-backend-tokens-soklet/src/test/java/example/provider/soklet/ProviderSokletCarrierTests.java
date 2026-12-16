@@ -39,4 +39,13 @@ final class ProviderSokletCarrierTests {
  @Test void rawAliasesAndNonemptyQueriesDoNotSelectSuccessfulRoutes()throws Exception{try(var fixture=new ProviderFixture()){var recipe=new SokletProviderTokensRecipe(fixture.application(),true);for(String path:List.of("/google/%62egin","/google/begin?x=1"))assertEquals(400,recipe.handle(request(path,"begin=1",Map.of("Origin",List.of("https://app.example")))).getStatusCode());}}
  @Test void pinnedFrameworkDropsAnEmptyQueryAndRequiresTheDeclaredEdgePolicy()throws Exception{var input=request("/google/begin?","begin=1",Map.of("Origin",List.of("https://app.example")));assertTrue(input.getRawQuery().isEmpty());assertEquals("/google/begin",input.getRawPathAndQuery());try(var fixture=new ProviderFixture()){assertEquals(200,new SokletProviderTokensRecipe(fixture.application(),true).handle(input).getStatusCode());assertEquals(400,new SokletProviderTokensRecipe(fixture.application(),false).handle(input).getStatusCode());}}
  @Test void duplicateOriginValuesAreNotCollapsed()throws Exception{try(var fixture=new ProviderFixture()){var recipe=new SokletProviderTokensRecipe(fixture.application(),true);assertEquals(403,recipe.handle(request("/google/begin","begin=1",Map.of("Origin",List.of("https://app.example","https://app.example")))).getStatusCode());}}
+ @Test void unrelatedAndLongCookiesReachTheHandlerThroughTheRealListener()throws Exception{try(var fixture=new ProviderFixture()){
+  var recipe=new SokletProviderTokensRecipe(fixture.application(),true);int port;try(var available=new java.net.ServerSocket(0,1,java.net.InetAddress.getByName("127.0.0.1"))){port=available.getLocalPort();}
+  Soklet.run(recipe.configuration(port),()->{
+   for(String cookies:List.of("g_state={\"i_l\":0,\"i_ll\":1765843200000}","bad=%FF%ZZ","long="+"x".repeat(16000)))assertEquals(200,session(port,cookies));
+   assertEquals(400,session(port,"long="+"x".repeat(16384)));int oversized=session(port,"long="+"x".repeat(32768));assertTrue(oversized>=400&&oversized<500);
+  });}}
+ private static int session(int port,@NonNull String cookies)throws Exception{try(var socket=new java.net.Socket(java.net.InetAddress.getByName("127.0.0.1"),port)){socket.setSoTimeout(5000);
+  socket.getOutputStream().write(("GET /session HTTP/1.1\r\nHost: app.example\r\nCookie: "+cookies+"\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));socket.getOutputStream().flush();
+  String status=new String(socket.getInputStream().readNBytes(12),StandardCharsets.US_ASCII);assertTrue(status.matches("HTTP/1\\.1 [0-9]{3}"),status);return Integer.parseInt(status.substring(9));}}
 }

@@ -612,7 +612,7 @@ final class DeviceAuthorizationTests {
 					json(429, "{\"error\":\"slow_down\"}"),
 					json(403, "{\"error\":\"authorization_pending\"}"),
 					json(403, "{\"error\":\"expired_token\"}"),
-					json(401, "{\"error\":\"authorization_pending\"}"))));
+					json(503, "{\"error\":\"authorization_pending\"}"))));
 			var now = new AtomicLong();
 			var grant = timed(server, now);
 			advance(now, 5);
@@ -626,8 +626,95 @@ final class DeviceAuthorizationTests {
 
 			var other = timed(server, now);
 			advance(now, 5);
-			assertEquals(401, assertThrows(OAuthErrorResponseException.class, other::pollResult).getStatus());
+			assertEquals(503, assertThrows(OAuthErrorResponseException.class, other::pollResult).getStatus());
 			assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, other.pollResult()).getReason());
+		}
+	}
+
+	// GitHub answers every poll with HTTP 200, and a GitHub App's token has an empty scope.
+	@Test void gitHubPollingOnHttp200ReachesTheToken() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			String details = ",\"error_description\":\"The authorization request is still pending.\","
+					+ "\"error_uri\":\"https://docs.example/errors\"";
+			server.script("/token", TestHttpsServer.Script.fromSequence(List.of(
+					json(200, "{\"error\":\"authorization_pending\"" + details + "}"),
+					json(200, "{\"error\":\"slow_down\"" + details + ",\"interval\":10}"),
+					json(200, "{\"error\":\"authorization_pending\"" + details + "}"),
+					json(200, "{\"access_token\":\"TEST-ONLY\",\"token_type\":\"bearer\",\"scope\":\"\"}"))));
+			var now = new AtomicLong();
+			var grant = timed(server, now);
+			advance(now, 5);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING, 5);
+			advance(now, 5);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.SLOW_DOWN, 10);
+			advance(now, 10);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING, 10);
+			advance(now, 10);
+			var tokens = assertInstanceOf(DeviceTokenPollResult.Succeeded.class, grant.pollResult()).getTokens();
+			assertEquals("", tokens.getScope().orElseThrow());
+			assertEquals(Set.of(), tokens.getGrantedScopes().orElseThrow());
+			assertEquals(4, server.getHitCount("/token"));
+		}
+	}
+
+	@Test void deviceErrorsDecideThePollOnHttp200AndEvery4xx() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			for (int status : List.of(200, 400, 401, 403, 404, 422, 428, 429, 499)) {
+				// An access token beside the error is never released.
+				String tokens = ",\"access_token\":\"TEST-ONLY\",\"token_type\":\"Bearer\"}";
+				server.script("/token", TestHttpsServer.Script.fromSequence(List.of(
+						json(status, "{\"error\":\"authorization_pending\"" + tokens),
+						json(status, "{\"error\":\"slow_down\"" + tokens),
+						json(status, "{\"error\":\"access_denied\"" + tokens),
+						json(status, "{\"error\":\"authorization_declined\"" + tokens),
+						json(status, "{\"error\":\"expired_token\"" + tokens))));
+				var now = new AtomicLong();
+				var grant = timed(server, now);
+				advance(now, 5);
+				assertRetry(grant, DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING, 5);
+				advance(now, 5);
+				assertRetry(grant, DeviceTokenPollResult.RetryReason.SLOW_DOWN, 10);
+				advance(now, 10);
+				assertEquals(OAuthEndpointError.ACCESS_DENIED, assertInstanceOf(DeviceTokenPollResult.Rejected.class,
+						grant.pollResult(), "status " + status).getError());
+				assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, grant.pollResult()).getReason());
+				var declined = timed(server, now);
+				advance(now, 5);
+				assertEquals(OAuthEndpointError.ACCESS_DENIED, assertInstanceOf(DeviceTokenPollResult.Rejected.class,
+						declined.pollResult(), "status " + status).getError());
+				var expired = timed(server, now);
+				advance(now, 5);
+				assertEquals(DeviceTokenPollResult.Reason.EXPIRED, assertInstanceOf(DeviceTokenPollResult.Closed.class,
+						expired.pollResult(), "status " + status).getReason());
+				assertEquals(DeviceTokenPollResult.Reason.EXPIRED, assertInstanceOf(DeviceTokenPollResult.Closed.class, expired.pollResult()).getReason());
+			}
+		}
+	}
+
+	@Test void serverErrorsAndUnrecognizedErrorsStillFinishTheGrantWithAnException() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			List<TestHttpsServer.Response> responses = new java.util.ArrayList<>();
+			for (String code : List.of("authorization_pending", "slow_down", "access_denied", "authorization_declined", "expired_token"))
+				for (int status : List.of(500, 502, 503)) responses.add(json(status, "{\"error\":\"" + code + "\"}"));
+			// HTTP 200 with any other error, with and without credentials beside it.
+			for (String error : List.of("\"invalid_grant\"", "\"AUTHORIZATION_PENDING\"", "\"pending\"", "\"\"", "null", "1"))
+				for (String rest : List.of("}", "," + TOKENS.substring(1))) responses.add(json(200, "{\"error\":" + error + rest));
+			for (var response : responses) {
+				server.script("/token", TestHttpsServer.Script.fromResponse(response));
+				var now = new AtomicLong();
+				var grant = timed(server, now);
+				advance(now, 5);
+				assertThrows(OAuthErrorResponseException.class, grant::pollResult);
+				assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, grant.pollResult()).getReason());
+			}
+			// No error member and no credentials.
+			server.script("/token", TestHttpsServer.Script.fromResponse(json(200, "{\"interval\":5}")));
+			var now = new AtomicLong();
+			var grant = timed(server, now);
+			advance(now, 5);
+			assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED, assertThrows(OAuthResponseException.class, grant::pollResult).getReason());
+			assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, grant.pollResult()).getReason());
+			assertEquals(responses.size() + 1, server.getHitCount("/token"));
 		}
 	}
 
@@ -693,7 +780,7 @@ final class DeviceAuthorizationTests {
 		}
 	}
 
-	@Test void googleSlowDownIsScopedToDocumentedStatusCodesAndHonorsRetryAfterOnce() throws Exception {
+	@Test void googlePollingFollowsTheGeneralRulesAndHonorsRetryAfterOnce() throws Exception {
 		try (var server = TestHttpsServer.start()) {
 			var metadata = metadata(server);
 			var client = OAuthClient.withAuthorizationServerMetadata(metadata).clientId("fixture-client")
@@ -715,9 +802,9 @@ final class DeviceAuthorizationTests {
 			assertRetry(grant, DeviceTokenPollResult.RetryReason.SLOW_DOWN, 15);
 			advance(now, 15);
 			assertEquals(OAuthEndpointError.ACCESS_DENIED, assertInstanceOf(DeviceTokenPollResult.Rejected.class, grant.pollResult()).getError());
-			var strict = timed(server, now);
+			var standard = timed(server, now);
 			advance(now, 5);
-			assertEquals(428, assertThrows(OAuthErrorResponseException.class, strict::pollResult).getStatus());
+			assertRetry(standard, DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING, 5);
 		}
 	}
 

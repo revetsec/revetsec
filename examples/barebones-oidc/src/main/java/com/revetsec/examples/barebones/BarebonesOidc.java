@@ -50,14 +50,8 @@ public final class BarebonesOidc {
             URI issuer = URI.create(required(environment, "OIDC_ISSUER"));
             if (!"https".equals(issuer.getScheme()) || issuer.getHost() == null || issuer.getRawUserInfo() != null)
                 throw new IllegalArgumentException("OIDC issuer requires HTTPS");
-            String secret = environment.get("OIDC_CLIENT_SECRET");
             Clock clock = Clock.systemUTC();
-            OidcClient client = OidcClient.withIssuer(issuer.toString())
-                    .clientId(required(environment, "OIDC_CLIENT_ID"))
-                    .clientAuthentication(secret == null ? ClientAuthentication.noneInstance()
-                            : ClientAuthentication.fromClientSecretBasic(secret))
-                    .redirectUri(origin.resolve("/callback")).clock(clock).requirePkceAdvertised(true)
-                    .pendingAuthorizationLifetime(Duration.ofMinutes(5)).build();
+            OidcClient client = clientBuilder(issuer, origin, environment, clock).build();
             String mode = environment.getOrDefault("OIDC_RESPONSE_MODE", "query");
             if (!mode.equals("query") && !mode.equals("form_post")) throw new IllegalArgumentException("Invalid response mode");
             OidcApplication app = new OidcApplication(client, origin, authorizationOrigins(issuer, environment),
@@ -76,6 +70,19 @@ public final class BarebonesOidc {
             System.err.println("Revetsec OIDC example could not start. Check the local configuration and provider.");
             System.exit(1);
         }
+    }
+
+    /** Every login sends S256 PKCE. The provider should enforce it for this client. Many providers accept S256 without
+     * listing it in their metadata, so this example does not use {@code requirePkceAdvertised(true)}. */
+    static OidcClient.@NonNull Builder clientBuilder(@NonNull URI issuer, @NonNull URI origin,
+            @NonNull Map<@NonNull String, @NonNull String> environment, @NonNull Clock clock) {
+        String secret = environment.get("OIDC_CLIENT_SECRET");
+        return OidcClient.withIssuer(issuer.toString())
+                .clientId(required(environment, "OIDC_CLIENT_ID"))
+                .clientAuthentication(secret == null ? ClientAuthentication.noneInstance()
+                        : ClientAuthentication.fromClientSecretBasic(secret))
+                .redirectUri(origin.resolve("/callback")).clock(clock)
+                .pendingAuthorizationLifetime(Duration.ofMinutes(5));
     }
 
     static @NonNull Set<@NonNull URI> authorizationOrigins(@NonNull URI issuer, @NonNull Map<@NonNull String, @NonNull String> environment) {

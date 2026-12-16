@@ -25,7 +25,7 @@ import static java.util.Objects.requireNonNull;
 
 /**
  * Base64 as SAML's HTTP-POST binding carries it (SAML Bindings section 3.5.4): standard Base64, often wrapped into
- * lines.
+ * lines. A JSON Web Key's {@code x5c} certificate is read the same way, because some providers wrap it too.
  * <p>
  * Decoding removes only SP (U+0020), HT (U+0009), CR (U+000D) and LF (U+000A), wherever they appear, and then
  * applies the strict {@link StandardBase64} decoder (plan 8). Every other character outside the Base64 alphabet,
@@ -35,7 +35,7 @@ import static java.util.Objects.requireNonNull;
  * decoder, which silently skips characters outside the alphabet, so a signed message could carry bytes the decoder
  * never looked at.
  * <p>
- * The caller bounds the raw parameter length before decoding (G5-5).
+ * The caller bounds the raw text's length before decoding (G5-5).
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
@@ -45,9 +45,9 @@ public final class SamlBase64 {
 	}
 
 	/**
-	 * Decodes a SAML POST-binding Base64 value.
+	 * Decodes standard Base64 that may be wrapped into lines.
 	 *
-	 * @param encoded the parameter value, possibly wrapped with SP, HT, CR or LF
+	 * @param encoded the encoded text, possibly wrapped with SP, HT, CR or LF
 	 * @return a new array holding the decoded octets
 	 * @throws EncodingException if, once SP, HT, CR and LF are removed, {@code encoded} is not canonical padded
 	 *                           standard Base64

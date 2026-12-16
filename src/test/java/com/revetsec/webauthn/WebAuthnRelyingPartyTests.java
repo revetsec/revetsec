@@ -70,6 +70,8 @@ final class WebAuthnRelyingPartyTests {
     };
     private static final byte[] BINDING = filled(65);
     private static final String BINDING_TEXT = Base64Url.encode(BINDING);
+    /** Stands for a browser response without a clientExtensionResults member. */
+    private static final String ABSENT_RESULTS = "";
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-10-09T12:00:00Z"), ZoneOffset.UTC);
     private static final WebAuthnRecoveryGate ADMIT = remaining -> new WebAuthnRecoveryGate.Permit() {
         @Override public @NonNull Boolean isCurrent() { return true; }
@@ -220,6 +222,113 @@ final class WebAuthnRelyingPartyTests {
         assertEquals("transfer", stepUpProof.getReauthentication().getActionPurpose());
         assertFalse(stepUpProof.getReauthentication().isBackupEligible());
         assertFalse(stepUpProof.getReauthentication().isBackedUp());
+    }
+
+    @Test void registrationWithoutDiscoverabilityReportCompletesAndTheCredentialSignsIn() throws Exception {
+        for (String results : List.of("{}", "{\"credProps\":{}}", ABSENT_RESULTS,
+                "{\"prf\":{\"enabled\":true}}")) {
+            MemoryStore store = new MemoryStore();
+            WebAuthnRelyingParty rp = relyingParty(store, ADMIT);
+            KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+            var started = beginEnrollment(rp);
+            var registered = assertInstanceOf(WebAuthnRegistrationResult.Succeeded.class,
+                    rp.completeRegistrationResult(started.getCeremonyId(),
+                            withResults(registrationJson(pair, challenge(started)), results), BINDING_TEXT), results);
+            assertArrayEquals(HANDLE, registered.getRegistration().getUserHandle());
+            assertArrayEquals(CREDENTIAL_ID, registered.getRegistration().getCredentialId());
+
+            long counter = 0;
+            for (String signInResults : List.of("{}", "{\"appid\":false}", "{\"credProps\":{}}", ABSENT_RESULTS)) {
+                var signIn = assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class,
+                        rp.beginAuthenticationResult(BINDING_TEXT));
+                var authenticated = assertInstanceOf(WebAuthnAuthenticationResult.Succeeded.class,
+                        rp.completeAuthenticationResult(signIn.getRequest().getCeremonyId(),
+                                withResults(assertionJson(pair.getPrivate(), challenge(signIn), ++counter),
+                                        signInResults), BINDING_TEXT), signInResults);
+                assertArrayEquals(HANDLE, authenticated.getAuthentication().getUserHandle());
+                assertArrayEquals(CREDENTIAL_ID, authenticated.getAuthentication().getCredentialId());
+                assertEquals(WebAuthnAuthentication.Kind.SIGN_IN, authenticated.getAuthentication().getKind());
+
+                var stepUp = assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class,
+                        rp.beginReauthenticationResult(HANDLE, "transfer", BINDING_TEXT));
+                assertInstanceOf(WebAuthnReauthenticationResult.Succeeded.class,
+                        rp.completeReauthenticationResult(HANDLE, "transfer", stepUp.getRequest().getCeremonyId(),
+                                withResults(assertionJson(pair.getPrivate(), challenge(stepUp), ++counter),
+                                        signInResults), BINDING_TEXT), signInResults);
+            }
+        }
+    }
+
+    @Test void nonDiscoverableOrMistypedRegistrationResultsStoreNothingAndLeaveTheCeremonyUsable() throws Exception {
+        MemoryStore store = new MemoryStore();
+        WebAuthnRelyingParty rp = relyingParty(store, ADMIT);
+        KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var started = beginEnrollment(rp);
+        byte[] response = registrationJson(pair, challenge(started));
+        int commits = store.commits;
+        for (String results : List.of("{\"credProps\":{\"rk\":false}}", "{\"credProps\":{\"rk\":\"true\"}}",
+                "{\"credProps\":{\"rk\":null}}", "{\"credProps\":null}", "{\"credProps\":[]}", "null", "[]"))
+            assertInstanceOf(WebAuthnRegistrationResult.Rejected.class,
+                    rp.completeRegistrationResult(started.getCeremonyId(), withResults(response, results),
+                            BINDING_TEXT), results);
+        assertEquals(commits, store.commits);
+        assertInstanceOf(WebAuthnRegistrationResult.Succeeded.class,
+                rp.completeRegistrationResult(started.getCeremonyId(), withResults(response, "{}"), BINDING_TEXT));
+    }
+
+    @Test void usedOrMistypedAppIdResultReleasesNoSignInOrReauthenticationProof() throws Exception {
+        MemoryStore store = new MemoryStore();
+        WebAuthnRelyingParty rp = relyingParty(store, ADMIT);
+        KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        enroll(rp, pair, WebAuthnRegistrationOptions.withUserHandle(HANDLE)
+                .userName("alice").userDisplayName("Alice").build());
+        var signIn = assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class,
+                rp.beginAuthenticationResult(BINDING_TEXT));
+        var stepUp = assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class,
+                rp.beginReauthenticationResult(HANDLE, "transfer", BINDING_TEXT));
+        byte[] signInResponse = assertionJson(pair.getPrivate(), challenge(signIn), 1);
+        byte[] stepUpResponse = assertionJson(pair.getPrivate(), challenge(stepUp), 2);
+        int commits = store.commits;
+        for (String results : List.of("{\"appid\":true}", "{\"appid\":null}", "{\"appid\":\"false\"}",
+                "{\"appid\":0}", "null", "[]")) {
+            assertInstanceOf(WebAuthnAuthenticationResult.Rejected.class,
+                    rp.completeAuthenticationResult(signIn.getRequest().getCeremonyId(),
+                            withResults(signInResponse, results), BINDING_TEXT), results);
+            assertInstanceOf(WebAuthnReauthenticationResult.Rejected.class,
+                    rp.completeReauthenticationResult(HANDLE, "transfer", stepUp.getRequest().getCeremonyId(),
+                            withResults(stepUpResponse, results), BINDING_TEXT), results);
+        }
+        assertEquals(commits, store.commits);
+        assertInstanceOf(WebAuthnAuthenticationResult.Succeeded.class,
+                rp.completeAuthenticationResult(signIn.getRequest().getCeremonyId(),
+                        withResults(signInResponse, "{\"appid\":false}"), BINDING_TEXT));
+        assertInstanceOf(WebAuthnReauthenticationResult.Succeeded.class,
+                rp.completeReauthenticationResult(HANDLE, "transfer", stepUp.getRequest().getCeremonyId(),
+                        withResults(stepUpResponse, "{\"appid\":false}"), BINDING_TEXT));
+    }
+
+    @Test void signedAssertionForAnAppIdOrAnotherRelyingPartyIsRejectedWhateverTheAppIdResultSays() throws Exception {
+        MemoryStore store = new MemoryStore();
+        WebAuthnRelyingParty rp = relyingParty(store, ADMIT);
+        KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        enroll(rp, pair, WebAuthnRegistrationOptions.withUserHandle(HANDLE)
+                .userName("alice").userDisplayName("Alice").build());
+        var signIn = assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class,
+                rp.beginAuthenticationResult(BINDING_TEXT));
+        int commits = store.commits;
+        for (String identity : List.of(ORIGIN + "/appid.json", ORIGIN, "other.example.com")) {
+            byte[] auth = assertionAuth(1);
+            System.arraycopy(hash(json(identity)), 0, auth, 0, 32);
+            byte[] response = assertionJson(pair.getPrivate(), challenge(signIn), auth);
+            for (String results : List.of(ABSENT_RESULTS, "{}", "{\"appid\":false}", "{\"appid\":true}"))
+                assertInstanceOf(WebAuthnAuthenticationResult.Rejected.class,
+                        rp.completeAuthenticationResult(signIn.getRequest().getCeremonyId(),
+                                withResults(response, results), BINDING_TEXT), identity + " " + results);
+        }
+        assertEquals(commits, store.commits);
+        assertInstanceOf(WebAuthnAuthenticationResult.Succeeded.class,
+                rp.completeAuthenticationResult(signIn.getRequest().getCeremonyId(),
+                        assertionJson(pair.getPrivate(), challenge(signIn), 1), BINDING_TEXT));
     }
 
     @Test void zeroAaguidIsReportedAsAbsent() throws Exception {
@@ -727,6 +836,25 @@ final class WebAuthnRelyingPartyTests {
                 .map(JsonString::getValue).orElseThrow();
     }
 
+    private static @NonNull String challenge(@NonNull WebAuthnBrowserRequest request) {
+        return request.getPublicKeyOptions().find("challenge")
+                .filter(JsonString.class::isInstance).map(JsonString.class::cast)
+                .map(JsonString::getValue).orElseThrow();
+    }
+
+    private static @NonNull WebAuthnBrowserRequest beginEnrollment(@NonNull WebAuthnRelyingParty rp) {
+        return assertInstanceOf(WebAuthnRegistrationRequestResult.Prepared.class,
+                rp.beginRegistrationResult(WebAuthnRegistrationOptions.withUserHandle(HANDLE)
+                        .userName("alice").userDisplayName("Alice").build(), BINDING_TEXT)).getRequest();
+    }
+
+    /** Replaces the trailing clientExtensionResults member, or removes it for {@link #ABSENT_RESULTS}. */
+    private static byte @NonNull [] withResults(byte @NonNull [] response, @NonNull String results) {
+        String body = new String(response, StandardCharsets.UTF_8);
+        String head = body.substring(0, body.lastIndexOf(",\"clientExtensionResults\":"));
+        return json(head + (results.equals(ABSENT_RESULTS) ? "}" : ",\"clientExtensionResults\":" + results + "}"));
+    }
+
     private static void enroll(@NonNull WebAuthnRelyingParty rp, @NonNull KeyPair pair,
             @NonNull WebAuthnRegistrationOptions options) throws Exception {
         var started = assertInstanceOf(WebAuthnRegistrationRequestResult.Prepared.class,
@@ -784,7 +912,11 @@ final class WebAuthnRelyingPartyTests {
 
     private static byte @NonNull [] assertionJson(@NonNull PrivateKey key,
             @NonNull String challenge, long counter) throws Exception {
-        byte[] auth = assertionAuth(counter);
+        return assertionJson(key, challenge, assertionAuth(counter));
+    }
+
+    private static byte @NonNull [] assertionJson(@NonNull PrivateKey key,
+            @NonNull String challenge, byte @NonNull [] auth) throws Exception {
         Signature signer = Signature.getInstance("Ed25519");
         signer.initSign(key);
         signer.update(auth);

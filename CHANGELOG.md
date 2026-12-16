@@ -4,6 +4,41 @@ All notable changes to Revetsec are recorded in this file.
 
 Each release gets a `## X.Y.Z (YYYY-MM-DD)` heading with Added, Changed, Fixed, Security and Migration Notes sections as needed. A released security fix names its GHSA or CVE ID when assigned; pre-release hardening without an advisory names its review. Changes that reject previously accepted insecure input, or that remove an algorithm from a default, are listed under Security (see the security-tightening policy in [COMPATIBILITY.md](COMPATIBILITY.md)).
 
+## 1.1.1 (2026-12-16)
+
+This release fixes cases where Revetsec refused valid responses from real browsers and providers. It adds no public API and changes no stored format.
+
+### Fixed
+
+- Passkeys:
+  - Registration works in Safari, in browsers on iPhone and iPad, and in other browsers that do not report whether the new passkey is discoverable. Extension results that Revetsec did not request are ignored. A registration that the browser reports as not discoverable (`rk: false`) is still refused.
+  - Sign-in and reauthentication accept Safari responses from a hardware security key (`appid: false`) and responses without `clientExtensionResults`. `appid: true` is still refused, and the signed RP ID hash must still match.
+- SCIM, with the Microsoft Entra ID preset:
+  - Entra's default request to disable a user, which sends `active` as the string `"False"`, is accepted. `BOOLEAN_STRINGS` now accepts `"true"` and `"false"` in any ASCII letter case wherever the schema type is Boolean.
+  - A PATCH that sets a phone number or address field the user does not have yet creates it. Before, the whole request failed with `noTarget`. `PATCH_VALUE_PATH_UPSERT` covers `phoneNumbers[type eq "..."].value` and the text fields of `addresses[type eq "..."]` as well as emails, and never creates roles, entitlements or group members.
+- OAuth and OIDC client:
+  - A token response with an empty `scope`, which GitHub Apps send, is accepted. `getGrantedScopes()` returns an empty set for it and does not fall back to the requested scopes.
+  - A token response whose `scope` is a JSON array, which Twitch sends, is accepted. `getScope()` returns the names joined with a space.
+  - Device sign-in works with GitHub. Pending, slow-down, denied and expired answers are recognized on HTTP 200 and every 4xx status, for OAuth and OIDC device grants.
+  - JSON responses and key sets labeled with a charset other than UTF-8 are accepted. The label is ignored, and the body must still be valid UTF-8.
+- Key sets:
+  - RSA keys whose modulus starts with one zero sign byte are usable, as CILogon, Zoho and some PayPal keys publish them. Their thumbprint is the same as for the minimal encoding.
+  - Keys whose `x5c` certificate is wrapped into lines, as ID.me publishes them, are usable. The certificate must still hold the same key.
+- The OAuth issuer accepts a confidential client that uses HTTP Basic and also sends its own `client_id` in the form body, as the official MCP Python SDK does. A different or empty body `client_id` now receives 400 `invalid_request`; before, it received 401 `invalid_client`.
+- IdP-initiated SAML login accepts a response whose `RelayState` field is present but empty, which Okta sends. A nonempty `RelayState` is still refused there.
+- Examples and Servlet recipes:
+  - Cookies from other applications on the same host, such as Google's `g_state`, no longer make a request fail or sign the user out. The example HTTPS proxy configurations forward such cookies too, and the Caddyfile that the passkey example generates now loads.
+  - The Microsoft Entra ID login example, the barebones example and the Servlet OIDC recipes no longer require the provider to advertise PKCE. They still send an S256 challenge on every login.
+  - Sign-in with `response_mode=form_post` works when the provider's page sends `Origin: null`, as Keycloak does by default.
+  - The self-issued MCP example accepts the loopback redirects of Claude Code, Codex, Cursor, Visual Studio Code and Zed, and starts with a client registered at `http://localhost`.
+
+### Changed
+
+- The password guide shows how to hide whether an account exists.
+- The issuer guide warns that raising its timing settings normally revokes existing grants at their next refresh, and lists the redirect options that common MCP clients need.
+- The SAML guide explains that logout requests with an encrypted NameID are refused, and which Shibboleth IdP setting to change.
+- The compatibility policy lists the JDK modules that an application with its own `module-info.java` must require.
+
 ## 1.1.0 (2026-11-30)
 
 ### Added

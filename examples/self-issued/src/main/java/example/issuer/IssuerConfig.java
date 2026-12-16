@@ -52,11 +52,13 @@ final class IssuerConfig {
             @NonNull String loginKey,@NonNull String clientKey,@NonNull String resourceKey,boolean loopback,boolean secondResourceEnabled,
             @NonNull OAuthClientMetadataPolicy metadataPolicy) {
         this.metadataPolicy=java.util.Objects.requireNonNull(metadataPolicy);
-        checkOrigin(browserOrigin,true);
+        // Used only for CORS. Login and consent still require the exact issuer origin.
+        checkOrigin(browserOrigin,Set.of("127.0.0.1","localhost"));
         if(httpPort<1 || httpPort>65535 || mcpPort<1 || mcpPort>65535 || httpPort==mcpPort) throw invalid();
-        checkOrigin(origin,loopback);
+        Set<@NonNull String> httpHosts=loopback?Set.of("127.0.0.1"):Set.of();
+        checkOrigin(origin,httpHosts);
         if(!resource.getPath().equals("/mcp") || resource.getRawQuery()!=null || resource.getRawFragment()!=null) throw invalid();
-        checkOrigin(URI.create(resource.getScheme()+"://"+resource.getRawAuthority()),loopback);
+        checkOrigin(URI.create(resource.getScheme()+"://"+resource.getRawAuthority()),httpHosts);
         for(String key:Set.of(loginKey,clientKey,resourceKey)) if(!key.matches("[A-Za-z0-9_-]{43}")) throw invalid();
         if(loginKey.equals(clientKey) || loginKey.equals(resourceKey) || clientKey.equals(resourceKey)) throw invalid();
         this.origin=origin;this.resource=resource;this.redirect=redirect;this.browserOrigin=browserOrigin;this.httpPort=httpPort;this.mcpPort=mcpPort;
@@ -99,10 +101,10 @@ final class IssuerConfig {
     private static @NonNull String required(@NonNull Map<@NonNull String,@NonNull String> env,@NonNull String name) {
         String value=env.get(name);if(value==null) throw invalid();return value;
     }
-    private static void checkOrigin(@NonNull URI uri,boolean local) {
+    private static void checkOrigin(@NonNull URI uri,@NonNull Set<@NonNull String> httpHosts) {
         if(uri.getHost()==null || uri.getRawUserInfo()!=null || uri.getRawQuery()!=null || uri.getRawFragment()!=null
                 || !uri.getPath().isEmpty() || uri.getPort()==0 || uri.getPort()>65535
-                || !(uri.getScheme().equals("https") || local && uri.getScheme().equals("http") && uri.getHost().equals("127.0.0.1"))) throw invalid();
+                || !(uri.getScheme().equals("https") || uri.getScheme().equals("http") && httpHosts.contains(uri.getHost()))) throw invalid();
     }
     private static @NonNull IllegalArgumentException invalid() {return new IllegalArgumentException("Local issuer configuration rejected.");}
     @Override public @NonNull String toString() {return "IssuerConfig{<redacted>}";}

@@ -743,9 +743,9 @@ final class RedactionTests {
 								.header("Content-Encoding", SECRET)
 								.body(jsonWithSecret)
 								.build())))),
-				httpFailure("a charset other than utf-8", HttpExchangeException.Kind.MEDIA_TYPE,
+				httpFailure("a repeated charset", HttpExchangeException.Kind.MEDIA_TYPE,
 						() -> execute(jdk().uri(scriptJdk(TestHttpsServer.Response.withStatus(200)
-								.header("Content-Type", "application/json; charset=" + SECRET)
+								.header("Content-Type", "application/json; charset=" + SECRET + "; charset=" + SECRET)
 								.body(jsonWithSecret)
 								.build())))),
 				httpFailure("an unlisted media type", HttpExchangeException.Kind.MEDIA_TYPE,
@@ -1743,9 +1743,9 @@ final class RedactionTests {
 							.header("Content-Type", "text/" + SECRET)
 							.body(document)
 							.build()));
-			fetchFailure("a sentinel charset", ErrorCategory.MALFORMED_INPUT,
+			fetchFailure("a repeated sentinel charset", ErrorCategory.MALFORMED_INPUT,
 					() -> jdkTarget(TestHttpsServer.Response.withStatus(200)
-							.header("Content-Type", "application/json; charset=" + SECRET)
+							.header("Content-Type", "application/json; charset=" + SECRET + "; charset=" + SECRET)
 							.body(document)
 							.build()));
 			fetchFailure("a sentinel content encoding", ErrorCategory.MALFORMED_INPUT,

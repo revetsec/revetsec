@@ -9,7 +9,8 @@ Maven waits for Central validation. Publish the validated deployment in the
 1. Set the project version and SCM tag in each Maven project you are releasing.
    For a core release, update the store kit and its consumer to the same version,
    and give the kit the core SCM tag. Update the example and verification inputs
-   that refer to the old core version.
+   that refer to the old core version. When a new release line starts, update
+   the supported versions in `SECURITY.md` and copy the file to the adapters.
 2. Set each released adapter's `revetsec.version` to the minimum published core
    version it requires. Keep the README coordinates and dated changelogs in
    sync with the release POMs.
@@ -21,8 +22,8 @@ Maven waits for Central validation. Publish the validated deployment in the
 
 ```sh
 git status --short
-git tag -a v1.1.0 -m "Release 1.1.0"
-git push origin refs/tags/v1.1.0
+git tag -a v1.1.1 -m "Release 1.1.1"
+git push origin refs/tags/v1.1.1
 ```
 
 ## Set up Maven and signing
@@ -48,7 +49,7 @@ takes them from the environment.
 
 ## Deploy and publish
 
-Build from clean checkouts of the tags. Use `git switch --detach v1.1.0` in
+Build from clean checkouts of the tags. Use `git switch --detach v1.1.1` in
 each checkout before building that release. In the commands below, `WS` is
 the directory containing the four sibling code checkouts. Use the same
 local Maven repository throughout if you set `-Dmaven.repo.local`.
@@ -77,7 +78,7 @@ version's Javadoc JAR from Central.
 
 ```sh
 CORE_JAVADOC_DIR=$(mktemp -d)
-unzip -q "$WS/revetsec/target/revetsec-1.1.0-javadoc.jar" -d "$CORE_JAVADOC_DIR"
+unzip -q "$WS/revetsec/target/revetsec-1.1.1-javadoc.jar" -d "$CORE_JAVADOC_DIR"
 test -s "$CORE_JAVADOC_DIR/element-list"
 
 # Run each command from the corresponding tagged checkout.

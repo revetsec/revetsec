@@ -400,6 +400,20 @@ final class PasskeyActionPolicyTests {
         return sessions.completeAction(session, pending, f.complete(prepared, session.binding, action.purpose), delivery).orElseThrow();
     }
 
+    /** Other applications on the host choose these names and values, such as Google's JSON-valued g_state. */
+    @Test void unrelatedCookiesDoNotHideTheSessionCookieOrRelaxItsChecks() {
+        PasskeySessions sessions = sessions(Clock.systemUTC(), ACCOUNT, NAMESPACE, RP);
+        var session = sessions.begin(); String name = PasskeySessions.COOKIE, own = name + "=" + session.id;
+        for (String unrelated : List.of("g_state={\"i_l\":0,\"i_ll\":1765843200000}", "prefs=a,b", "bare", "=nameless",
+                "name=caf\u00c3\u00a9", "same=1; same=2", "x=1;", "x=1; ".repeat(40) + "y=1", "long=" + "x".repeat(12_000)))
+            for (String raw : List.of(unrelated + "; " + own, own + "; " + unrelated))
+                assertSame(session, sessions.find(request("GET", "/", Map.of("Cookie", List.of(raw)), null)).orElseThrow(), raw);
+        for (String raw : List.of(own + "; " + own, own + "; g_state={\"i_l\":0}; " + name + "=other", name + "=\"" + session.id + "\"",
+                name + " =" + session.id, "\u2000" + own, "x" + own, own + "; x=" + "x".repeat(16_384)))
+            assertTrue(sessions.find(request("GET", "/", Map.of("Cookie", List.of(raw)), null)).isEmpty(), raw);
+        assertTrue(sessions.find(request("GET", "/", Map.of("Cookie", List.of(own, "x=1")), null)).isEmpty());
+    }
+
     private static @NonNull PasskeySessions sessions(@NonNull Clock clock, byte @NonNull [] account,
             @NonNull String namespace, @NonNull String rp) { return new PasskeySessions(clock, 8, account, namespace, rp); }
 

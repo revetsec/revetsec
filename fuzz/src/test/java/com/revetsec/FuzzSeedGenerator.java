@@ -103,7 +103,8 @@ import java.util.stream.IntStream;
  *   (a leading zero octet, a coordinate one octet short, a point moved off the curve, and so on), and keys computed
  *   here at the key rules' bounds: moduli of 2,047, 16,384 and 16,385 bits drawn from SHA-256, moduli built to carry
  *   the ROCA fingerprint for every prime or for all but the first or the last, points whose {@code x} is a curve's
- *   field prime, and Ed25519's points of order 1, 2, 4 and 8. No private key member is ever copied: a seed that needs
+ *   field prime, and Ed25519's points of order 1, 2, 4 and 8. One set holds the RSA encodings that some providers
+ *   publish, a modulus with one zero sign octet and an {@code x5c} in lines, beside refused ones. No private key member is ever copied: a seed that needs
  *   a private member carries a placeholder value.</li>
  *   <li>ML-DSA seeds (RFC 9964) use keys that Bouncy Castle derives from fixed seeds (SHA-256 of
  *   {@code "Revetsec fuzz TEST ONLY "} and the key's name), and its deterministic signatures, which need no randomness,
@@ -121,7 +122,8 @@ import java.util.stream.IntStream;
  * java -cp "fuzz/target/test-classes:fuzz/target/classes:$(cat fuzz/target/classpath.txt)" com.revetsec.FuzzSeedGenerator .
  * </pre>
  * The seeds in the tree were written on 2026-09-28 with Corretto 21.0.11, and the ML-DSA seeds and the two fixture key
- * sets that gained ML-DSA keys on 2026-12-04 with the same JDK.
+ * sets that gained ML-DSA keys on 2026-12-04 with the same JDK. {@code generated-rsa-provider-encodings.json} followed
+ * on 2026-12-16.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
@@ -538,6 +540,23 @@ public final class FuzzSeedGenerator {
 				"{\"kty\":\"RSA\",\"kid\":\"e-2-to-the-32-plus-1\",\"n\":\"" + n + "\",\"e\":\"AQAAAAE\"}",
 				jwk(fixtures.publicKey("negative-rsa-1024"), "\"kid\":\"rsa-1024\""),
 				"{\"kty\":\"RSA\",\"kid\":\"padded-n\",\"n\":\"" + n + "==\",\"e\":\"AQAB\"}")))));
+
+		// Encodings that providers publish (one zero sign octet on n, x5c in lines), and their refused neighbors.
+		byte[] signed = concat(new byte[1], unsigned(rsa.getModulus()));
+		String wrapped = String.join("\\n", base64(fixtures.certificate("idp-signing-rsa-2048").getEncoded())
+				.split("(?<=\\G.{64})"));
+		seeds.add(Seed.exact(KEY_SET_SEEDS + "generated-rsa-provider-encodings.json", utf8(keySet(List.of(
+				"{\"kty\":\"RSA\",\"kid\":\"sign-octet-and-wrapped-x5c\",\"n\":\"" + base64Url(signed)
+						+ "\",\"e\":\"AQAB\",\"x5c\":[\"" + wrapped + "\"]}",
+				jwk(rsa, "\"kid\":\"x5c-with-crlf-tab-and-space\",\"x5c\":[\" "
+						+ wrapped.replace("\\n", "\\r\\n\\t") + "\\r\\n\"]"),
+				jwk(rsa, "\"kid\":\"x5c-with-form-feeds\",\"x5c\":[\"" + wrapped.replace("\\n", "\\f") + "\"]"),
+				"{\"kty\":\"RSA\",\"kid\":\"two-zero-octets\",\"n\":\"" + base64Url(concat(new byte[1], signed))
+						+ "\",\"e\":\"AQAB\"}",
+				"{\"kty\":\"RSA\",\"kid\":\"zero-octet-before-a-clear-high-bit\",\"n\":\"" + base64Url(concat(new byte[1],
+						unsigned(oddModulus("n-2047-bits", 2_047)))) + "\",\"e\":\"AQAB\"}",
+				"{\"kty\":\"RSA\",\"kid\":\"sign-octet-in-standard-base64\",\"n\":\"" + base64(signed)
+						+ "\",\"e\":\"AQAB\"}")))));
 
 		// The key policy's bounds (M2-7): the modulus sizes on each side of 2,048 and 16,384 bits, and the ROCA
 		// fingerprint for every prime, or for all but the first or the last (n divisible by that prime).

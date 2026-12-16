@@ -4,7 +4,7 @@
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>com.revetsec</groupId>
 	<artifactId>revetsec</artifactId>
-	<version>1.1.0</version>
+	<version>1.1.1</version>
 	<packaging>jar</packaging>
 	<name>Revetsec</name>
 	<description>Zero-dependency Java library for OAuth 2.0 clients and resource servers, OpenID Connect relying parties, JOSE, SAML 2.0 service providers and SCIM 2.0 servers.</description>
@@ -30,7 +30,7 @@
 		<connection>scm:git:git@github.com:revetsec/revetsec.git</connection>
 		<developerConnection>scm:git:git@github.com:revetsec/revetsec.git</developerConnection>
 		<url>https://github.com/revetsec/revetsec</url>
-		<tag>v1.1.0</tag>
+		<tag>v1.1.1</tag>
 	</scm>
 
 	<!-- Sibling precedent. SNAPSHOTs are not published unless the owner authorizes it (D48). -->
@@ -1761,7 +1761,7 @@
 		<profile>
 			<id>api-diff</id>
 			<properties>
-				<revetsec.api.baseline.version>1.0.0</revetsec.api.baseline.version>
+				<revetsec.api.baseline.version>1.1.0</revetsec.api.baseline.version>
 			</properties>
 			<build>
 				<plugins>
@@ -1789,8 +1789,6 @@
 								<excludes>
 									<exclude>com.revetsec.internal</exclude>
 									<exclude>com.revetsec.internal.*</exclude>
-									<!-- 1.0.0 to 1.1.0 rename. Remove when the baseline advances to 1.1.0. -->
-									<exclude>com.revetsec.oauth.TokenResponse#getReceivedAt()</exclude>
 								</excludes>
 								<breakBuildBasedOnSemanticVersioning>true</breakBuildBasedOnSemanticVersioning>
 								<breakBuildOnBinaryIncompatibleModifications>true</breakBuildOnBinaryIncompatibleModifications>

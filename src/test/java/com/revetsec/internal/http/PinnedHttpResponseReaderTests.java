@@ -60,7 +60,7 @@ final class PinnedHttpResponseReaderTests {
  @TestFactory
  @NonNull Stream<@NonNull DynamicTest> contentTypeAndEncodingAreChecked() {
   Stream<DynamicTest> media = Stream.of("", "Content-Type: text/plain\r\n", "Content-Type: application/jwk-set+json\r\n",
-    "Content-Type: application/json; charset=latin1\r\n", "Content-Type: application/json; charset=utf-8; charset=utf-8\r\n",
+    "Content-Type: application/json; charset=latin1; charset=latin1\r\n", "Content-Type: application/json; charset=utf-8; charset=utf-8\r\n",
     "Content-Type: application/json;charset =utf-8\r\n")
     .map(header -> badTest("media", "HTTP/1.1 200 OK\r\n" + header + "Content-Length: 2\r\n\r\n{}",
       HttpExchangeException.Kind.MEDIA_TYPE));

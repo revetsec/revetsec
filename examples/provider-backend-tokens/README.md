@@ -53,8 +53,11 @@ Build `BackendApplication.Request` from the actual carrier's bounded raw fields.
 Retain duplicate header and cookie values; retain the presence of even an empty
 query and the framework's discarded/oversized-body flag. Do not reconstruct a
 successful-looking prefix after input truncation. Request limits are 32 headers,
-8 KiB of header text, a 32-KiB complete form body, 16 form fields and an 8-KiB
-compact token. The host must enforce its connection, request queue, body-read and
+8 KiB of header text, a separate 16 KiB of Cookie text, a 32-KiB complete form
+body, 16 form fields and an 8-KiB compact token. Other applications on the same
+host can set cookies whose names and values you do not control, such as the JSON
+in Google's `g_state`; the handler ignores them. Each cookie it reads must appear
+exactly once and match its own format. The host must enforce its connection, request queue, body-read and
 overall response deadlines before constructing this value. Supply trusted TLS and
 socket-peer context; do not derive them from arbitrary forwarding headers.
 

@@ -41,7 +41,7 @@ The headless test browser submits the real login form, handles secure session co
 ## Provider-initiated OIDC logout
 
 From the core checkout, build the candidate JAR with `mvn package` and pass its path to
-`bash interop/keycloak/run_backchannel_logout.sh target/revetsec-1.1.0.jar`.
+`bash interop/keycloak/run_backchannel_logout.sh target/revetsec-1.1.1.jar`.
 The runner uses the pinned Keycloak 26.8.1 and Amazon Corretto runtime image digests in the script.
 Pull both images once before running it locally.
 
@@ -103,6 +103,7 @@ logout with a signed LogoutRequest and the app's SAMLResponse. It emits only bou
 route/status facts and cleans up its private browser profile.
 
 Chromium 153 sends `Origin: null` on Keycloak's automatic cross-site POST to the
-ACS. The Playground permits this opaque origin only on its SAML ACS, where the
-sealed pending browser state and full response validation remain required. It does
-not add `null` to the general CORS allowlist or to application form endpoints.
+ACS. The Playground accepts this opaque origin only on its SAML ACS, its enabled
+POST SLO endpoint and its OIDC form_post callback, where full validation of the
+provider's message remains required. It does not add `null` to the general CORS
+allowlist or to application form endpoints.

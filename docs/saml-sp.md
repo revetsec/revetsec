@@ -394,8 +394,12 @@ Success status before assertion admission; a nested PartialLogout cannot authent
 an assertion.
 
 IdP-initiated SSO is disabled by default. A selected IdP connection can enable
-[`SamlCompatibilityMode`](https://javadoc.revetsec.com/com/revetsec/saml/SamlCompatibilityMode.html)`.UNSOLICITED_RESPONSES`; Revetsec then rejects RelayState and
-applies a shorter response-age bound. Apply explicit application session and account
+[`SamlCompatibilityMode`](https://javadoc.revetsec.com/com/revetsec/saml/SamlCompatibilityMode.html)`.UNSOLICITED_RESPONSES`; Revetsec then rejects any non-empty RelayState and
+applies a shorter response-age bound. Some IdPs post an empty `RelayState` field when none
+is configured; `completeUnsolicitedAuthenticationResult` treats it as absent. If the
+application chooses between the SP-initiated and IdP-initiated methods by looking at
+`getRelayState()`, it must treat an empty string as absent too. An SP-initiated login still
+requires the exact RelayState from its request. Apply explicit application session and account
 linking policy to this flow.
 
 ## Metadata, encryption and logout
@@ -490,6 +494,20 @@ An unmatched SessionIndex ends no application session. Coordinate pending logins
 including a first login with no published reference yet. Before issuing a session, check its verified
 reference against matching IdP logout requests received while that login was pending. Publish the
 session and reference atomically with respect to logout.
+
+In this release, a LogoutRequest whose NameID is encrypted (`EncryptedID`) is refused over either
+binding, even when the SP has decryption credentials. The result is `Rejected` and identifies no
+session to end. Shibboleth IdP encrypts this NameID by default. For logout to work, its administrator
+must set `encryptNameIDs` to `false` on the `SAML2.Logout` profile for this SP, in the SP's
+relying-party override in `conf/relying-party.xml`:
+
+```xml
+<bean parent="SAML2.Logout" p:encryptNameIDs="false" />
+```
+
+This setting affects only logout messages; the IdP can keep encrypting assertions for login. The
+NameID is then readable in the browser that carries the request.
+
 The pinned SimpleSAMLphp 2.5.0 interoperability capture exercises both directions
 against a real IdP. Revetsec accepts its signed IdP-initiated LogoutRequest and
 the IdP accepts Revetsec's signed LogoutResponse. Revetsec also sends a signed

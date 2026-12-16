@@ -17,6 +17,7 @@
 package com.revetsec.oauth;
 
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 import com.revetsec.internal.http.RawResponse;
 import org.junit.jupiter.api.Test;
@@ -132,6 +133,49 @@ final class TokenResponseTests {
 		assertTrue(TokenResponseParser.parse(raw(200,
 				"{\"access_token\":\"abc\",\"token_type\":\"Bearer\"}", Map.of()), START, null)
 				.getExpiresAt().isEmpty());
+	}
+
+	// GitHub Apps send an empty string. It names no scope, so the requested scopes are never used in its place.
+	@Test
+	void anEmptyScopeGrantsNothingAndNeverFallsBackToTheRequestedScopes() {
+		for (String scope : List.of("\"\"", "[]")) {
+			for (Set<String> requested : List.of(Set.of("read", "write"), Set.<String>of())) {
+				TokenResponse response = parseScope(scope, requested);
+				assertEquals("", response.getScope().orElseThrow());
+				assertEquals(Set.of(), response.getGrantedScopes().orElseThrow());
+			}
+			assertEquals(Set.of(), parseScope(scope, null).getGrantedScopes().orElseThrow());
+			assertTrue(parseScope(scope, Set.of("read")).getParameter("scope").isEmpty());
+		}
+	}
+
+	// Twitch sends an array with one scope per element.
+	@Test
+	void aScopeArrayIsTheSetOfItsElementsAndAStringIsReturnedExactly() {
+		TokenResponse array = parseScope("[\"user:read:email\",\"channel:read\",\"a\"]", Set.of("requested"));
+		assertEquals("user:read:email channel:read a", array.getScope().orElseThrow());
+		assertEquals(Set.of("a", "channel:read", "user:read:email"), array.getGrantedScopes().orElseThrow());
+		TokenResponse one = parseScope("[\"only\"]", null);
+		assertEquals("only", one.getScope().orElseThrow());
+		TokenResponse text = parseScope("\"write read\"", Set.of("requested"));
+		assertEquals("write read", text.getScope().orElseThrow());
+		assertEquals(Set.of("read", "write"), text.getGrantedScopes().orElseThrow());
+	}
+
+	@Test
+	void otherScopeShapesAndInvalidScopeNamesAreMalformed() {
+		for (String scope : List.of("null", "1", "true", "{}", "{\"read\":true}", "\" \"", "\" read\"", "\"read \"",
+				"\"read  write\"", "\"read read\"", "\"read\\twrite\"", "\"re\\\"ad\"", "\"caf\\u00e9\"",
+				"[\"\"]", "[\"read\",\"\"]", "[\" \"]", "[\"read write\"]", "[\"read \"]", "[\"read\",\"read\"]",
+				"[\"read\",null]", "[1]", "[true]", "[[\"read\"]]", "[{\"read\":true}]", "[\"re\\\"ad\"]",
+				"[\"re\\\\ad\"]", "[\"read\\n\"]", "[\"\\u007f\"]", "[\"caf\\u00e9\"]"))
+			assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED, assertThrows(OAuthResponseException.class,
+					() -> parseScope(scope, Set.of("read")), scope).getReason(), scope);
+	}
+
+	private static @NonNull TokenResponse parseScope(@NonNull String scope, @Nullable Set<@NonNull String> requested) {
+		return TokenResponseParser.parse(raw(200, "{\"access_token\":\"abc\",\"token_type\":\"bearer\",\"scope\":"
+				+ scope + "}", Map.of()), START, requested);
 	}
 
 	@Test

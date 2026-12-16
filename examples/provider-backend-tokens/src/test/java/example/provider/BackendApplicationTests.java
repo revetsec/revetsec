@@ -126,6 +126,19 @@ public final class BackendApplicationTests {
             var rejected=f.app.handle(new BackendApplication.Request(method,good.path(),query,headers,body.getBytes(StandardCharsets.US_ASCII),discarded,https,"peer"));assertTrue(rejected.status()>=400&&rejected.status()<500);assertEquals(0,f.googleFetches.get());assertEquals(0,f.lookups.get());assertEquals(0,f.app.retainedSessions());
         }}));return result;
     }
+    @TestFactory @NonNull List<@NonNull DynamicTest> unrelatedCookiesNeverBlockGoogleSignInOrTheSession(){
+        List<DynamicTest> result=new ArrayList<>();for(String unrelated:List.of("g_state={\"i_l\":0,\"i_ll\":1765843200000}","prefs=a,b","bare","=nameless","name=caf\u00c3\u00a9","same=1; same=2","x=1;","long="+"x".repeat(9000)))result.add(DynamicTest.dynamicTest(unrelated.substring(0,Math.min(12,unrelated.length())),()->{try(Fixture f=new Fixture()){
+            var begin=f.begin(BackendApplication.Provider.GOOGLE);String jwt=f.token(BackendApplication.Provider.GOOGLE,begin,c->{});var good=f.completion(BackendApplication.Provider.GOOGLE,begin,jwt);var headers=new LinkedHashMap<>(good.headers());headers.put("cookie",List.of(unrelated+"; "+good.headers().get("cookie").get(0)));
+            var signedIn=f.app.handle(new BackendApplication.Request(good.method(),good.path(),null,headers,good.body(),false,true,"peer"));assertEquals(200,signedIn.status());
+            String session=cookie(signedIn,BackendApplication.SESSION_COOKIE);assertEquals("true",f.app.handle(request("GET","/session","",unrelated+"; "+session,null,Map.of())).fields().get("authenticated"));
+            assertEquals(400,f.app.handle(request("GET","/session","",unrelated+"; "+session+"; "+session,null,Map.of())).status());assertEquals("false",f.app.handle(request("GET","/session","",unrelated+"; \u2000"+session,null,Map.of())).fields().get("authenticated"));
+        }}));return result;
+    }
+    @Test void cookieHeaderHasItsOwnLargerLimitAndOtherHeadersKeepTheirs(){
+        for(var refused:List.<Map<String,List<String>>>of(Map.of("Cookie",List.of("x".repeat(16385))),Map.of("Cookie",List.of("x".repeat(16384),"y")),Map.of("Cookie",List.of("a=\r\nb")),Map.of("X-Large",List.of("x".repeat(4097))),Map.of("X-One",List.of("x".repeat(4096)),"X-Two",List.of("x".repeat(4096))),Map.of("X-Text",List.of("caf\u00e9"))))
+            assertThrows(IllegalArgumentException.class,()->request("GET","/session","",null,null,refused));
+        assertEquals(16384,request("GET","/session","","x".repeat(16384),null,Map.of("X-Large",List.of("x".repeat(4096)))).headers().get("cookie").get(0).length());
+    }
     @Test void nativeRequestBindingAndFixedAudienceCannotBeOverridden()throws Exception{
         try(Fixture f=new Fixture()){
             var begin=f.begin(BackendApplication.Provider.APPLE);String jwt=f.token(BackendApplication.Provider.APPLE,begin,c->{});var good=f.completion(BackendApplication.Provider.APPLE,begin,jwt);

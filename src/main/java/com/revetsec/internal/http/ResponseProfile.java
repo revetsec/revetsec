@@ -31,8 +31,10 @@ import static java.util.Objects.requireNonNull;
  * record of Keycloak 26.7.4 and node-oidc-provider 9.12.2).
  * <p>
  * A 2xx under a checked profile needs exactly one {@code Content-Type} field whose type and subtype are in the
- * profile's list and whose charset is absent or {@code utf-8}, compared case-insensitively
- * ({@link MediaType#hasUtf8OrNoCharset()}); other parameters are ignored. {@link #REVOCATION} skips the whole
+ * profile's list. Parameters are ignored, with one exception: a JWT's charset must be absent or {@code utf-8},
+ * compared case-insensitively ({@link MediaType#hasUtf8OrNoCharset()}). A JSON type has no charset parameter (RFC
+ * 8259 section 11), and some providers label UTF-8 JSON {@code iso-8859-1}, so the value is not used for JSON. Every
+ * JSON body is decoded as strict UTF-8 whatever the label says. {@link #REVOCATION} skips the whole
  * media-type step, count included, because under RFC 7009 section 2.2 the client ignores a success body (Keycloak
  * sends no {@code Content-Type} and node-oidc-provider sends {@code text/plain}). The step never applies to a non-2xx
  * response.
@@ -128,8 +130,8 @@ public enum ResponseProfile {
 	 * Whether a 2xx with this media type passes the profile's check.
 	 *
 	 * @param mediaType the response's one parsed media type
-	 * @return {@code true} if the type and subtype are accepted and the charset is absent or {@code utf-8}, or if the
-	 * profile does not check media types
+	 * @return {@code true} if the type and subtype are accepted and, for a type other than JSON, the charset is absent
+	 * or {@code utf-8}; or if the profile does not check media types
 	 * @throws NullPointerException if {@code mediaType} is {@code null}
 	 */
 	public boolean accepts(@NonNull MediaType mediaType) {
@@ -138,6 +140,8 @@ public enum ResponseProfile {
 		if (!isMediaTypeChecked())
 			return true;
 
-		return getAcceptedMediaTypes().contains(mediaType.getEssence()) && mediaType.hasUtf8OrNoCharset();
+		String essence = mediaType.getEssence();
+		return getAcceptedMediaTypes().contains(essence)
+				&& (JSON_OR_JWKS.contains(essence) || mediaType.hasUtf8OrNoCharset());
 	}
 }

@@ -291,7 +291,8 @@ public final class SamlServiceProvider {
 
     /**
      * Completes an IdP-initiated login only for a connection that explicitly enables it.
-     * RelayState is rejected and never treated as an application return destination. The
+     * A non-empty RelayState is rejected and never treated as an application return destination.
+     * Some IdPs post an empty RelayState form field; this method treats that field as absent. The
      * assertion age is limited to two minutes before skew.
      * The same fixed {@link SamlAttribute} limits apply as for an SP-initiated login.
      *
@@ -314,7 +315,10 @@ public final class SamlServiceProvider {
         Objects.requireNonNull(identityProvider);
         if (message.getKind() != SamlPostBindingMessage.Kind.RESPONSE)
             return new SamlAuthenticationResult.Rejected(SamlAuthenticationResult.Reason.MESSAGE);
-        if (!identityProvider.allowUnsolicitedResponses() || message.relayState() != null)
+        // Some IdPs post an empty RelayState field when no value is configured. It carries nothing, so this
+        // path alone reads it as absent. Any other value is refused: no login here could have issued it.
+        String relayState = message.relayState();
+        if (!identityProvider.allowUnsolicitedResponses() || (relayState != null && !relayState.isEmpty()))
             return new SamlAuthenticationResult.Rejected(SamlAuthenticationResult.Reason.REQUEST_BINDING);
         SamlInboundResponse.Result inbound = SamlInboundResponse.parse(message);
         if (inbound instanceof SamlInboundResponse.Rejected)
@@ -353,7 +357,8 @@ public final class SamlServiceProvider {
 
     /**
      * Validates a signed IdP-initiated HTTP-Redirect LogoutRequest. A successful result only
-     * identifies sessions; the application remains responsible for ending them.
+     * identifies sessions; the application remains responsible for ending them. A request whose
+     * NameID is encrypted is rejected, so configure the IdP to send it unencrypted.
      *
      * @param message parsed raw-query Redirect message
      * @param identityProvider approved IdP connection
@@ -388,6 +393,7 @@ public final class SamlServiceProvider {
     /**
      * Validates an IdP-initiated POST LogoutRequest whose XML signature covers its exact root.
      * The application matches the checked session fields and ends only matching local sessions.
+     * A request whose NameID is encrypted is rejected, so configure the IdP to send it unencrypted.
      *
      * @param message parsed logout form message
      * @param identityProvider approved IdP connection

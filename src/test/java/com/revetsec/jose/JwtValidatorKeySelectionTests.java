@@ -58,6 +58,26 @@ final class JwtValidatorKeySelectionTests {
 	private static final String BAD_KID = "bad";
 	private static final BigInteger ED25519_P = TestJwk.ED25519_FIELD_PRIME;
 
+	// A provider that writes the modulus as a signed integer publishes one zero octet first. The key verifies, and it is
+	// the same key, with the same thumbprint, as its minimal form.
+	@Test
+	void aModulusWithOneSignOctetVerifiesAndIsTheSameKey() throws Exception {
+		String signed = TestJwk.keySet(List.of(TestJwk.rsaWithLeadingZeroModulus().kid("key").toJson()));
+		String minimal = TestJwk.keySet(List.of(TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).kid("key").toJson()));
+		Jwk published = JwtFixtures.assertParsedJwks(signed).getKeys().get(0);
+		Jwk expected = JwtFixtures.assertParsedJwks(minimal).getKeys().get(0);
+		Assertions.assertEquals(expected.getThumbprintSha256(), published.getThumbprintSha256());
+		Assertions.assertEquals(expected, published);
+		Assertions.assertEquals(expected.hashCode(), published.hashCode());
+
+		JwtValidator validator = JwtFixtures.validator(StaticJwksSource.fromJwks(JwtFixtures.assertParsedJwks(signed)))
+				.allowedAlgorithms(Set.of(JwsAlgorithm.RS256)).build();
+		Assertions.assertInstanceOf(JwtValidationResult.Succeeded.class, validator.validateResult(TestJws.withAlgorithm(Algorithm.RS256)
+				.kid("key").payload(JwtFixtures.claims().toJson()).sign(Fixture.IDP_SIGNING_RSA_2048.getPrivateKey())));
+		JwtFixtures.assertRejected(JoseException.Reason.SIGNATURE_MISMATCH, validator, TestJws.withAlgorithm(Algorithm.RS256)
+				.kid("key").payload(JwtFixtures.claims().toJson()).sign(Fixture.SP_SIGNING_RSA_2048.getPrivateKey()));
+	}
+
 	// Exit criterion 7: every key the rules skip is skipped with its reason, and a token naming its kid is
 	// UNKNOWN_KEY, even when signed by that key's own private key (or, for a key that is only a variant of a good key,
 	// by the good key's private key), so no skipped key is ever used for its public half.
@@ -71,7 +91,7 @@ final class JwtValidatorKeySelectionTests {
 		for (long exponent : List.of(1L, 3L, 65_535L, 65_536L, 65_538L, 4_294_967_297L))
 			cases.put("e = " + exponent, new SkippedCase(TestJwk.rsaWithExponent(BigInteger.valueOf(exponent)),
 					JwkSkipReason.RSA_EXPONENT, Algorithm.RS256, rsa));
-		cases.put("a non-minimal n", new SkippedCase(TestJwk.rsaWithLeadingZeroModulus(),
+		cases.put("a non-minimal n", new SkippedCase(TestJwk.rsaWithModulusOctetsPrefixed(new byte[2]),
 				JwkSkipReason.MALFORMED_KEY, Algorithm.RS256, rsa));
 		cases.put("a 31-octet EC x", new SkippedCase(TestJwk.ecWithShortX(), JwkSkipReason.MALFORMED_KEY,
 				Algorithm.ES256, TestJwk.ecKeyPairWithLeadingZeroX().getPrivate()));

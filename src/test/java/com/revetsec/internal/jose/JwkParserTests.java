@@ -351,8 +351,30 @@ final class JwkParserTests {
 				row("n in the standard alphabet", rsa().member("n", JsonText.string(Base64.getEncoder().withoutPadding()
 						.encodeToString(TestJwk.unsignedBytes(key.getModulus())))).toJson(),
 						JwkSkipReason.MALFORMED_KEY),
-				row("n with a leading zero octet", TestJwk.rsaWithLeadingZeroModulus().toJson(),
+				row("n with one zero sign octet", TestJwk.rsaWithLeadingZeroModulus().toJson(), null),
+				row("n with two leading zero octets", TestJwk.rsaWithModulusOctetsPrefixed(new byte[2]).toJson(),
 						JwkSkipReason.MALFORMED_KEY),
+				// The octet after the zero has a clear high bit, so the zero is no sign octet.
+				row("n with a zero octet before a 2047-bit modulus", rsa().member("n", JsonText.string(TestJws.base64Url(
+						concat(new byte[1], TestJwk.unsignedBytes(key.getModulus().shiftRight(1).setBit(0)))))).toJson(),
+						JwkSkipReason.MALFORMED_KEY),
+				row("n with one zero sign octet, padded", rsa().member("n", JsonText.string(Base64.getUrlEncoder()
+						.encodeToString(key.getModulus().toByteArray()))).toJson(), JwkSkipReason.MALFORMED_KEY),
+				row("n with one zero sign octet, in padded standard base64", rsa().member("n", JsonText.string(
+						Base64.getEncoder().encodeToString(key.getModulus().toByteArray()))).toJson(),
+						JwkSkipReason.MALFORMED_KEY),
+				row("n with one zero sign octet and a line break", rsa().member("n", JsonText.string(TestJws.base64Url(
+						key.getModulus().toByteArray()) + "\n")).toJson(), JwkSkipReason.MALFORMED_KEY),
+				row("an even n with one zero sign octet", rsa().member("n", JsonText.string(TestJws.base64Url(
+						key.getModulus().subtract(BigInteger.ONE).toByteArray()))).toJson(), JwkSkipReason.MALFORMED_KEY),
+				row("a 1024-bit n with one zero sign octet", rsa().member("n", JsonText.string(TestJws.base64Url(
+						((RSAPublicKey) Fixture.NEGATIVE_RSA_1024.getPublicKey()).getModulus().toByteArray()))).toJson(),
+						JwkSkipReason.RSA_KEY_SIZE),
+				row("a ROCA n with one zero sign octet", rsa().member("n", JsonText.string(TestJws.base64Url(
+						((RSAPublicKey) TestJwk.rocaFingerprintedRsaKeyPair().getPublic()).getModulus().toByteArray())))
+						.toJson(), JwkSkipReason.WEAK_KEY),
+				row("n a single zero octet", rsa().member("n", "\"AA\"").toJson(), JwkSkipReason.MALFORMED_KEY),
+				row("n only a sign octet and one octet", rsa().member("n", "\"AP8\"").toJson(), JwkSkipReason.RSA_KEY_SIZE),
 				row("n even", rsa().member("n", JsonText.string(TestJwk.base64UrlUInt(
 						key.getModulus().subtract(BigInteger.ONE)))).toJson(), JwkSkipReason.MALFORMED_KEY),
 				row("n empty", rsa().member("n", "\"\"").toJson(), JwkSkipReason.MALFORMED_KEY),
@@ -361,6 +383,23 @@ final class JwkParserTests {
 						JwkSkipReason.MALFORMED_KEY),
 				row("e padded", rsa().member("e", "\"AQAB=\"").toJson(), JwkSkipReason.MALFORMED_KEY),
 				row("the fixture", rsa().toJson(), null));
+	}
+
+	// One key never has two thumbprints: the RFC 7638 input holds the minimal n, whichever form was published. The
+	// certificate is compared with the same cleaned key.
+	@Test
+	void theSignOctetChangesNeitherTheThumbprintNorTheCertificateCheck() throws Exception {
+		VerificationKey minimal = parse(rsa().toJson());
+		X509Certificate certificate = Fixture.IDP_SIGNING_RSA_2048.getCertificate().orElseThrow();
+		for (String json : List.of(TestJwk.rsaWithLeadingZeroModulus().toJson(),
+				TestJwk.rsaWithLeadingZeroModulus().x5c(List.of(certificate)).toJson())) {
+			VerificationKey signed = parse(json);
+			Assertions.assertEquals(minimal.thumbprintSha256(), signed.thumbprintSha256());
+			Assertions.assertEquals(thumbprintOf(rsa().toJson()), signed.thumbprintSha256());
+			Assertions.assertEquals(minimal.publicKey(), signed.publicKey());
+		}
+		assertSkipped(JwkSkipReason.CERTIFICATE_MISMATCH, TestJwk.rsaWithLeadingZeroModulus()
+				.x5c(List.of(Fixture.SP_SIGNING_RSA_2048.getCertificate().orElseThrow())).toJson());
 	}
 
 	// Rule 7 for EC (RFC 7518 section 6.2.1): crv, x and y are present, and the coordinates are exactly the curve's
@@ -483,6 +522,55 @@ final class JwkParserTests {
 					TestJwk.ed25519WithX(x).toJson())));
 		}
 		return tests.stream();
+	}
+
+	// Some providers wrap x5c into lines. SP, HT, CR and LF are removed before decoding; nothing else is.
+	@TestFactory
+	@NonNull Stream<@NonNull DynamicTest> x5cMayBeWrappedIntoLines() {
+		String der = standardBase64(Fixture.IDP_SIGNING_RSA_2048.getCertificate().orElseThrow());
+		String other = standardBase64(Fixture.SP_SIGNING_RSA_2048.getCertificate().orElseThrow());
+		String wrapped = wrap(der, "\n");
+
+		return rows(
+				row("LF", rsaWithX5c(wrapped), null),
+				row("LF, with a final line break", rsaWithX5c(wrapped + "\n"), null),
+				row("CRLF", rsaWithX5c(wrap(der, "\r\n")), null),
+				row("CR, HT and SP", rsaWithX5c(" \t" + wrap(der, "\r \t")), null),
+				row("another key's certificate", rsaWithX5c(wrap(other, "\n")), JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("form feed", rsaWithX5c(wrap(der, "\f")), JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("vertical tab", rsaWithX5c(wrap(der, "\u000B")), JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("no-break space", rsaWithX5c(wrap(der, "\u00A0")), JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("line separator", rsaWithX5c(wrap(der, "\u2028")), JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("an escaped line break", rsaWithX5c(wrap(der, "\\n")), JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("PEM armor", rsaWithX5c("-----BEGIN CERTIFICATE-----\n" + wrapped + "\n-----END CERTIFICATE-----"),
+						JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("base64url", rsaWithX5c(wrap(der.replace('+', '-').replace('/', '_'), "\n")),
+						JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("only line breaks", rsaWithX5c("\n\n"), JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("two certificates", rsaWithX5c(wrapped + "\n" + wrapped), JwkSkipReason.CERTIFICATE_MISMATCH),
+				row("a line break in n", rsa().member("n", JsonText.string(wrap(TestJwk.base64UrlUInt(
+						((RSAPublicKey) Fixture.IDP_SIGNING_RSA_2048.getPublicKey()).getModulus()), "\n"))).toJson(),
+						JwkSkipReason.MALFORMED_KEY),
+				row("a line break in an EC x", ec().member("x", JsonText.string(TestJws.base64Url(TestJwk.fixedLengthBytes(
+						((ECPublicKey) Fixture.IDP_SIGNING_EC_P256.getPublicKey()).getW().getAffineX(), 32)) + "\n"))
+						.toJson(), JwkSkipReason.MALFORMED_KEY));
+	}
+
+	// Whitespace counts toward the key set's size limit: a set that fits only once its x5c is stripped is refused.
+	@Test
+	void whitespaceInX5cCountsTowardTheDocumentLimit() throws Exception {
+		String der = standardBase64(Fixture.IDP_SIGNING_RSA_2048.getCertificate().orElseThrow());
+		String fits = TestJwk.keySet(List.of(rsaWithX5c(der + " ".repeat(1_024))));
+		Assertions.assertEquals(1, JwksParser.parse(fits, fits.length(), 1).keys().size());
+		Assertions.assertThrows(JoseFailure.class, () -> JwksParser.parse(fits, fits.length() - 1, 1));
+	}
+
+	private static @NonNull String rsaWithX5c(@NonNull String certificate) {
+		return rsa().member("x5c", "[" + JsonText.string(certificate) + "]").toJson();
+	}
+
+	private static @NonNull String wrap(@NonNull String text, @NonNull String lineBreak) {
+		return String.join(lineBreak, text.split("(?<=\\G.{64})"));
 	}
 
 	// Rule 13 (RFC 7517 section 4.7): the first x5c element is standard base64 of a certificate that parses strictly and

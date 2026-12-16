@@ -26,6 +26,9 @@ import static java.util.Objects.requireNonNull;
  * Trusted registered-client authentication policy: public authentication or confidential client_secret_basic.
  * Construction performs no callback or I/O. The verifier must be thread safe. No secret-post authentication,
  * private-key authentication or client-credentials issuance is implied by this policy.
+ * With client_secret_basic, the form body may also carry the client_id parameter. It must equal the decoded client ID
+ * from the Authorization header exactly; a different or empty value is refused as
+ * {@link OAuthServerException.Reason#MALFORMED_REQUEST} before the client repository or the verifier is called.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  * @since 1.0.0

@@ -14,11 +14,12 @@ GitHub private vulnerability reporting is planned for these repositories but is 
 
 ## Supported Versions
 
-Revetsec 1.0.x is the current supported release line. Security fixes are released on the newest 1.0.x version; development source between releases is not a supported build, although reports against it are welcome.
+Revetsec 1.1.x is the current supported release line. Security fixes are released on the newest 1.1.x version. If you use 1.0.x, upgrade to the newest 1.1.x version to receive them; the [core changelog](https://github.com/revetsec/revetsec/blob/main/CHANGELOG.md) has migration notes. Development source between releases is not a supported build, although reports against it are welcome.
 
 | Release line | Status |
 | --- | --- |
-| `1.0.x` | Supported |
+| `1.1.x` | Supported |
+| `1.0.x` | Not supported; upgrade to 1.1.x |
 | Development source between releases | Unsupported builds; reports welcome |
 
 ## Scope
@@ -153,7 +154,7 @@ Revetsec's security invariants are published in this section as the code that up
 - **INV-W3** Credential transitions use conditional store writes and a recovery admission gate; unknown outcomes do not release authentication proof.
 - **INV-WA1** WebAuthn binds the configured HTTPS origin exactly, with RP-host or dot-delimited child hosts, RP-ID hash, ceremony type/challenge, browser/namespace and expiry. An origin allowlist is not wildcard trust; unlisted descendants, suffix lookalikes, HTTP/IP origins and cross-origin contexts reject.
 - **INV-WA2** Assertion verification uses the authoritative stored key and selected algorithm, the exact authenticatorData/clientDataJSON hash and bounded key/signature shapes. Browser input cannot substitute another key or algorithm. Local JCA tests do not qualify hardware/provider behavior.
-- **INV-WA3** The selected discoverable-credential profile requires user presence and verification, resident-key enrollment, user-handle/credential ownership and the pinned account/action for reauthentication. Options and parsed browser carriers are not authentication proofs.
+- **INV-WA3** The selected discoverable-credential profile requires user presence and verification, a resident-key enrollment request, user-handle/credential ownership and the pinned account/action for reauthentication. A registration that the browser reports as not discoverable rejects; a missing report leaves discoverability unknown. Options, unsigned client extension results and parsed browser carriers are not authentication proofs.
 - **INV-WA4** Challenge consumption and required credential/counter state commit atomically under exact conditions before proof release. No-effect failures, unknown effects and confirmed commits requiring reconciliation have distinct outcomes; a later matching row cannot turn an unknown outcome into success.
 - **INV-WA5** Raw JSON/base64url/CBOR/COSE inputs have byte, length, nesting and work bounds. Duplicate, truncated/trailing, inconsistent-identifier and unsupported structures reject before proof. Parser and fixture evidence does not qualify an untested browser extension profile.
 - **INV-WA6** Backup flags and signature counters follow the explicit stored-state policy only after valid signature verification. Permitted synced/zero-counter cases do not establish clone detection from a counter alone.

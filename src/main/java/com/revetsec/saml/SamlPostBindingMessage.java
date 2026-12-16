@@ -103,7 +103,8 @@ public final class SamlPostBindingMessage {
     }
 
     /**
-     * Returns the untrusted RelayState value without interpreting it as a URL.
+     * Returns the untrusted RelayState value without interpreting it as a URL. A form field that
+     * is present but empty is returned as an empty string.
      *
      * @return the opaque RelayState value, if present
      * @since 1.0.0

@@ -157,7 +157,7 @@ under the existing recovery contract; one matching row is not a replacement ackn
 Reseal preserves the payload, permanent retention, entity/root floor and revoked state; it does
 not reinsert a credential into the active index, delete ownership evidence or permit ID reuse.
 
-This is one additive pre-1.0 value factory. Storage addresses, WAR2 payloads, key kinds, store SPIs,
+This is one additive value factory. Storage addresses, WAR2 payloads, key kinds, store SPIs,
 receipts and numerical limits are unchanged. It adds no inventory iterator or production scanner;
 the host still owns bounded enumeration, key retirement, authorization, restore/witness admission
 and real backend qualification. Historical addresses need no wire-format migration.

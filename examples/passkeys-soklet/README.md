@@ -60,10 +60,11 @@ This check uses `leaf.crt` and `leaf.key` from `prepare_tls.py`; it does not run
 
 ## Check a physical FIDO2 security key
 
-The [current browser/extension policy](../../docs/webauthn-browser-compatibility.md) records the
-exact accepted output shapes, dated target-browser evidence and SR-2/SR-5 gaps. Send native
-`toJSON()` output unchanged. A virtual run or JSON API feature check does not qualify another
-browser/provider, conditional autofill or physical/synced credential flow.
+The [current browser/extension policy](../../docs/webauthn-browser-compatibility.md) describes the
+accepted output shapes and the remaining gaps. Send native `toJSON()` output unchanged. A virtual
+run or JSON API feature check does not qualify another browser/provider, conditional autofill or
+physical/synced credential flow. In particular, Safari and browsers on iPhone and iPad do not report
+whether a passkey is discoverable, while a virtual authenticator does.
 
 Use `--physical-key` with a connected key that supports discoverable credentials and PIN or biometric user verification. This mode opens visible Chrome and selects the demo's **Use a physical security key** checkbox before each ceremony, without enabling Chrome's virtual WebAuthn environment. The checkbox requests cross-platform enrollment and a security-key browser hint so the test passkey is saved on the key rather than the Mac. At each prompt, select the physical security key, enter its PIN directly in the browser if requested, and touch it. The runner supplies only the disposable application's enrollment approval; it never reads or records the key's PIN. For a manual run, select the checkbox yourself before enrollment; leave it unchecked to use ordinary platform or synced passkeys. These browser choices do not establish hardware trust.
 

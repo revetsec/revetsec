@@ -55,7 +55,8 @@ public enum JwkSkipReason {
 	 * A member is missing, has the wrong JSON type or is not canonically encoded: {@code kty} missing or not a string;
 	 * a required key member ({@code n} and {@code e}, {@code crv} with {@code x} and {@code y}, {@code crv} with
 	 * {@code x}, or {@code pub}) missing, not a string or not canonical base64url; an RSA integer with
-	 * a leading zero octet or an even modulus; an EC coordinate of the wrong length; an Ed25519 {@code x} that is not
+	 * a leading zero octet, other than the single zero octet that some providers put before a modulus whose high bit
+	 * is set; an even RSA modulus; an EC coordinate of the wrong length; an Ed25519 {@code x} that is not
 	 * 32 octets or does not decode to a curve point (RFC 8032 section 5.1.3); an ML-DSA {@code pub} that is not
 	 * exactly 1,312, 1,952 or 2,592 octets for {@code ML-DSA-44}, {@code ML-DSA-65} or {@code ML-DSA-87}; a
 	 * {@code kid} that is not a string of 1 to 256 characters; or an {@code issuer} member that is present but not a
@@ -121,7 +122,7 @@ public enum JwkSkipReason {
 	WEAK_KEY,
 	/**
 	 * The key's {@code x5c} is not an array whose first element is a certificate in standard base64 that parses
-	 * strictly, or that certificate holds a different key.
+	 * strictly once any spaces, tabs and line breaks are removed, or that certificate holds a different key.
 	 */
 	CERTIFICATE_MISMATCH,
 	/**

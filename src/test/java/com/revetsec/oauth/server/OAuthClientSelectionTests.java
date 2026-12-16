@@ -190,6 +190,16 @@ final class OAuthClientSelectionTests {
  }
  @Test void basicUnknownNeverFetches() {failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->this.dynamic.authenticate(token(BROWSER,false,Map.of(),basic()),resources(),deadline()));assertEquals(0,this.fetches.get());}
  @Test void basicPublicRegistrationNeverFetchesOrDowngrades() {failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->selection((id,b)->Optional.of(registered(false))).authenticate(token(BROWSER,false,Map.of(),basic()),resources(),deadline()));assertEquals(0,this.fetches.get());}
+ @Test void basicWithTheSameUrlClientIdInTheBodyStaysRegistryOnly() {
+  var headers=Map.of("Content-Type",List.of("application/x-www-form-urlencoded"),"Authorization",List.of(basic()));
+  for(var endpoint:List.of(OAuthServerRequest.Endpoint.TOKEN,OAuthServerRequest.Endpoint.REVOCATION)) {
+   var request=OAuthServerRequest.parse(endpoint,"POST",null,("token=x&client_id="+encode(ID)).getBytes(StandardCharsets.UTF_8),headers,LIMITS);
+   failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->this.dynamic.authenticate(request,resources(),deadline()));
+   failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->selection((id,b)->Optional.of(registered(false))).authenticate(request,resources(),deadline()));
+   var confidential=registered(true);assertSame(confidential,selection((id,b)->Optional.of(confidential)).authenticate(request,resources(),deadline()).client());
+  }
+  assertEquals(0,this.fetches.get());assertEquals(0,this.cacheReads.get());
+ }
  @Test void dynamicIntrospectionNeverFetches() {
   var request=OAuthServerRequest.parse(OAuthServerRequest.Endpoint.INTROSPECTION,"POST",null,("token=x&client_id="+encode(ID)).getBytes(StandardCharsets.UTF_8),Map.of("Content-Type",List.of("application/x-www-form-urlencoded")),LIMITS);
   failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->this.dynamic.authenticate(request,resources(),deadline()));assertEquals(0,this.fetches.get());

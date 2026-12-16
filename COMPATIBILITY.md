@@ -87,7 +87,7 @@ Contract tests run in every build:
 * `PackageDependencyTests` checks the allowed dependencies between packages, and that no `internal` type appears in a public or protected signature.
 * `SourcePolicyTests` bans a list of source constructs, including `sun.*` imports and `setAccessible`.
 
-The [japicmp](https://siom79.github.io/japicmp/) Maven plugin (the `api-diff` profile) compares the build with the previous release. It fails the build on binary- or source-incompatible changes and checks the version number against the nature of the change. In the core 1.0.0 comparison, the single method exception is `TokenResponse#getReceivedAt()`. Remove that exception when advancing the baseline to 1.1.0. Each adapter has its own published baseline.
+The [japicmp](https://siom79.github.io/japicmp/) Maven plugin (the `api-diff` profile) compares the build with the previous release. It fails the build on binary- or source-incompatible changes and checks the version number against the nature of the change. The core baseline is the published 1.1.0 JAR, with no exceptions. Each adapter has its own published baseline.
 
 ## Security-tightening policy
 
@@ -108,7 +108,7 @@ Each such change is listed under Security in the CHANGELOG, with migration notes
 * **ML-DSA:** the JDK's built-in provider first shipped ML-DSA in JDK 24 and added the SHAKE256-512 digest used for ML-DSA ID-token hashes in JDK 25. Backports depend on the vendor and update. Revetsec checks which algorithms the runtime provides. ML-DSA public key publication reads the supplied key encoding directly. See the [post-quantum guide](docs/post-quantum.md#sign-and-verify-jwts-with-ml-dsa).
 * **Tested:** CI is configured to build and test on Java 17, 21, 25 and 27 (Amazon Corretto).
 * Revetsec uses no `sun.*` APIs and no `setAccessible` (a source-policy test bans both), so `--add-opens` is never required.
-* The JAR declares `Automatic-Module-Name: com.revetsec`.
+* The JAR declares `Automatic-Module-Name: com.revetsec` and has no module descriptor, so it cannot name the JDK modules it needs. An application with its own `module-info.java` must also declare `requires java.net.http;` and `requires java.logging;`, plus `requires java.xml;` and `requires java.xml.crypto;` if it uses SAML. Without them it compiles but fails at run time with `NoClassDefFoundError`. Classpath applications need nothing extra.
 
 ## Dependencies
 

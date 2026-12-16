@@ -71,6 +71,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -82,7 +83,8 @@ import java.util.Optional;
  * order. It has its own canonical base64url and padded Base64 decoders (RFC 4648 sections 4 and 5), and decides the key
  * rules in {@link BigInteger} arithmetic of its own:
  * <ul>
- *   <li>RSA: minimal unsigned integers, an odd modulus of 2,048 to 16,384 bits, an odd exponent from 65,537 to below
+ *   <li>RSA: minimal unsigned integers, once the one zero octet that a signed encoding puts before a modulus whose
+ *   high bit is set is removed, an odd modulus of 2,048 to 16,384 bits, an odd exponent from 65,537 to below
  *   2<sup>32</sup>, and the ROCA fingerprint, tested as membership of {@code n mod p} in the subgroup that 65,537
  *   generates for each odd prime {@code p} from 3 to 167, through that subgroup's order;</li>
  *   <li>EC: coordinates of exactly the curve's length, below the field prime, and on {@code y^2 = x^3 + ax + b} over
@@ -97,7 +99,8 @@ import java.util.Optional;
  *   or 1,023, before the runtime is consulted; then the runtime's own decoding, by a direct JCA lookup of the set's
  *   {@code KeyFactory}, of a SubjectPublicKeyInfo this class writes in DER from the RFC 9881 object identifiers, to
  *   exactly that encoding ({@code UNAVAILABLE_ALGORITHM} otherwise, as on a runtime without ML-DSA);</li>
- *   <li>the RFC 7638 thumbprint from the required members in lexicographic order, hashed with the JDK's SHA-256.</li>
+ *   <li>the RFC 7638 thumbprint from the required members in lexicographic order, with an RSA modulus in its minimal
+ *   form, hashed with the JDK's SHA-256.</li>
  * </ul>
  * The document's JSON text is parsed with {@link JsonCodec}, and an {@code x5c} certificate with {@link Pem}, which
  * have their own fuzz targets; every decision after those parses comes from the oracle.
@@ -494,10 +497,11 @@ public class JwkFuzzTests {
 	}
 
 	/**
-	 * Rules 7 to 11 for RSA (RFC 7518 section 6.3.1): minimal {@code n} and {@code e}, then the key policy.
+	 * Rules 7 to 11 for RSA (RFC 7518 section 6.3.1): minimal {@code n}, without its sign octet, and minimal {@code e},
+	 * then the key policy.
 	 */
 	private static @NonNull Object rsaMaterial(@NonNull Map<@NonNull String, @NonNull JsonValue> members) {
-		byte[] modulus = base64UrlMember(members, "n");
+		byte[] modulus = withoutSignOctet(base64UrlMember(members, "n"));
 		byte[] exponent = base64UrlMember(members, "e");
 
 		if (modulus == null || exponent == null || !isMinimal(modulus) || !isMinimal(exponent))
@@ -721,8 +725,8 @@ public class JwkFuzzTests {
 	}
 
 	/**
-	 * Rule 13: {@code x5c}'s first element is padded Base64 of a certificate that {@link Pem#parseCertificateDer}
-	 * accepts, and whose key is this key by value: for ML-DSA, a key that reports format {@code X.509} with exactly the
+	 * Rule 13: {@code x5c}'s first element, without SP, HT, CR and LF, is padded Base64 of a certificate that
+	 * {@link Pem#parseCertificateDer} accepts, and whose key is this key by value: for ML-DSA, a key that reports format {@code X.509} with exactly the
 	 * same encoding.
 	 */
 	private static boolean certificateHoldsKey(@NonNull JsonValue chain, @NonNull KeyMaterial key) {
@@ -730,7 +734,7 @@ public class JwkFuzzTests {
 				|| !(certificates.getElements().get(0) instanceof JsonString first))
 			return false;
 
-		byte[] der = decodeBase64(first.getValue());
+		byte[] der = decodeBase64(first.getValue().replaceAll("[ \\t\\r\\n]", ""));
 
 		if (der == null)
 			return false;
@@ -746,11 +750,13 @@ public class JwkFuzzTests {
 	/**
 	 * RFC 7638 section 3: the required members of the key type, in lexicographic order, with no whitespace, hashed with
 	 * SHA-256 and written as unpadded base64url; for {@code AKP}, {@code alg}, {@code kty} and {@code pub} (RFC 9964
-	 * section 6). The values are canonical base64url, curve names and algorithm names, so none needs escaping.
+	 * section 6). An RSA {@code n} is hashed in its minimal form. The values are canonical base64url, curve names and
+	 * algorithm names, so none needs escaping.
 	 */
 	private static @NonNull String thumbprint(@NonNull Map<@NonNull String, @NonNull JsonValue> members, @NonNull String keyType) {
 		String canonical = switch (keyType) {
-			case "RSA" -> "{\"e\":\"" + string(members, "e") + "\",\"kty\":\"RSA\",\"n\":\"" + string(members, "n") + "\"}";
+			case "RSA" -> "{\"e\":\"" + string(members, "e") + "\",\"kty\":\"RSA\",\"n\":\""
+					+ encodeBase64Url(Objects.requireNonNull(withoutSignOctet(base64UrlMember(members, "n")))) + "\"}";
 			case "EC" -> "{\"crv\":\"" + string(members, "crv") + "\",\"kty\":\"EC\",\"x\":\"" + string(members, "x")
 					+ "\",\"y\":\"" + string(members, "y") + "\"}";
 			case "AKP" -> "{\"alg\":\"" + string(members, "alg") + "\",\"kty\":\"AKP\",\"pub\":\"" + string(members, "pub")
@@ -771,6 +777,15 @@ public class JwkFuzzTests {
 
 	private static byte @Nullable [] base64UrlMember(@NonNull Map<@NonNull String, @NonNull JsonValue> members, @NonNull String name) {
 		return members.get(name) instanceof JsonString string ? decodeBase64Url(string.getValue()) : null;
+	}
+
+	/**
+	 * The octets without the one zero octet that a signed big-endian integer puts before a first octet with its high
+	 * bit set.
+	 */
+	private static byte @Nullable [] withoutSignOctet(byte @Nullable [] value) {
+		return value != null && value.length > 1 && value[0] == 0 && value[1] < 0
+				? Arrays.copyOfRange(value, 1, value.length) : value;
 	}
 
 	private static boolean isMinimal(byte @NonNull [] value) {
@@ -1195,7 +1210,7 @@ public class JwkFuzzTests {
 	}
 
 	/**
-	 * An unsigned integer as base64url: minimal, with a leading zero octet, or empty.
+	 * An unsigned integer as base64url: minimal, with one or two leading zero octets, or empty.
 	 */
 	private static @NonNull String encodeInteger(@NonNull FuzzedDataProvider data, @NonNull BigInteger value) {
 		byte[] minimal = value.toByteArray();
@@ -1204,6 +1219,7 @@ public class JwkFuzzTests {
 			minimal = Arrays.copyOfRange(minimal, 1, minimal.length);
 
 		return switch (data.consumeInt(0, 15)) {
+			case 13 -> encodeBase64Url(concat(new byte[2], minimal));
 			case 14 -> encodeBase64Url(concat(new byte[1], minimal));
 			case 15 -> "";
 			default -> encodeBase64Url(minimal);

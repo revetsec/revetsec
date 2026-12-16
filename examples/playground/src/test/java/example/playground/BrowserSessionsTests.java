@@ -91,15 +91,35 @@ final class BrowserSessionsTests {
         BrowserSessions.Session session = sessions.begin();
         for (String raw : Set.of(BrowserSessions.COOKIE + "=" + session.id + "; " + BrowserSessions.COOKIE + "=" + session.id,
                 BrowserSessions.COOKIE + "=" + session.id + "; " + BrowserSessions.COOKIE + "=other",
-                BrowserSessions.COOKIE + "=" + session.id + "; flow=first; flow=first",
-                BrowserSessions.COOKIE + "=" + session.id + "; invalid",
-                "x=" + "x".repeat(8192))) {
+                BrowserSessions.COOKIE + "=" + session.id + "; g_state={\"i_l\":0}; " + BrowserSessions.COOKIE + "=" + session.id,
+                BrowserSessions.COOKIE + "=\"" + session.id + "\"",
+                BrowserSessions.COOKIE + " =" + session.id,
+                "\u2000" + BrowserSessions.COOKIE + "=" + session.id,
+                "x" + BrowserSessions.COOKIE + "=" + session.id,
+                BrowserSessions.COOKIE + "=" + session.id + "; x=" + "x".repeat(16_384))) {
             Request request = Request.withPath(HttpMethod.GET, "/").headers(Map.of("Cookie", List.of(raw))).build();
             assertTrue(sessions.find(request).isEmpty());
         }
         assertTrue(sessions.find(Request.withPath(HttpMethod.GET, "/").headers(Map.of("Cookie", List.of(
                 BrowserSessions.COOKIE + "=" + session.id, "other=value"))).build()).isEmpty());
         assertSame(session, sessions.find(request(session.id)).orElseThrow());
+    }
+
+    /** Other applications on the host choose these names and values, such as Google's JSON-valued g_state. */
+    @Test void unrelatedCookiesDoNotHideTheSessionOrFlowCookie() {
+        BrowserSessions sessions = new BrowserSessions(Clock.systemUTC(), 4);
+        BrowserSessions.Session session = sessions.begin();
+        String sealed = "s".repeat(3800);
+        for (String unrelated : List.of("g_state={\"i_l\":0,\"i_ll\":1765843200000}", "prefs=a,b", "bare", "=nameless",
+                "name=caf\u00c3\u00a9", "same=1; same=2", "x=1;", "x=1; ".repeat(40) + "y=1", "long=" + "x".repeat(12_000))) {
+            String own = BrowserSessions.COOKIE + "=" + session.id;
+            for (String raw : List.of(unrelated + "; " + own, own + "; " + unrelated))
+                assertSame(session, sessions.find(Request.withPath(HttpMethod.GET, "/")
+                        .headers(Map.of("Cookie", List.of(raw))).build()).orElseThrow(), raw);
+            Request flow = Request.withPath(HttpMethod.GET, "/").headers(Map.of("Cookie",
+                    List.of(unrelated + "; flow=" + sealed))).build();
+            assertEquals(sealed, BrowserSessions.cookieValue(flow, "flow").orElseThrow());
+        }
     }
 
     @Test void byteReservationRejectsNewEntriesAndOversizedIdentityWhileRotationRetainsOneCharge() {

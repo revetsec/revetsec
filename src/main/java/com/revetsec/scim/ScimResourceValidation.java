@@ -257,10 +257,12 @@ final class ScimResourceValidation {
             case COMPLEX -> false;
         };
         if (!valid && definition.getType() == ScimAttributeType.BOOLEAN && input instanceof JsonString string
-                && enabled(ScimCompatibilityFeature.BOOLEAN_STRINGS)
-                && (string.getValue().equals("true") || string.getValue().equals("false"))) {
-            usedFeatures.add(ScimCompatibilityFeature.BOOLEAN_STRINGS);
-            normalized = JsonBoolean.fromValue(string.getValue().equals("true")); valid = true;
+                && enabled(ScimCompatibilityFeature.BOOLEAN_STRINGS)) {
+            JsonBoolean bool = booleanString(string.getValue());
+            if (bool != null) {
+                usedFeatures.add(ScimCompatibilityFeature.BOOLEAN_STRINGS);
+                normalized = bool; valid = true;
+            }
         }
         if (!valid) { error = ScimError.invalidValueInstance(); return null; }
         if (definition.getType() == ScimAttributeType.INTEGER && input instanceof JsonNumber number) {
@@ -329,6 +331,13 @@ final class ScimResourceValidation {
     static boolean assigned(@Nullable JsonValue value) {
         return value != null && !(value instanceof JsonNull) && !(value instanceof JsonArray array && array.getElements().isEmpty())
                 && !(value instanceof JsonString string && string.getValue().isEmpty());
+    }
+    /** Reads a BOOLEAN_STRINGS value: exactly "true" or "false" in any ASCII letter case, or null for every other
+     * string. No whitespace is trimmed and no locale or Unicode case mapping applies. */
+    static @Nullable JsonBoolean booleanString(@NonNull String value) {
+        if (AsciiCase.equalsIgnoringAsciiCase(value, "true")) return JsonBoolean.fromValue(true);
+        if (AsciiCase.equalsIgnoringAsciiCase(value, "false")) return JsonBoolean.fromValue(false);
+        return null;
     }
     static boolean validResourceId(@NonNull String value) {
         if (value.isEmpty() || value.equals(".") || value.equals("..")

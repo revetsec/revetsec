@@ -113,7 +113,7 @@ public final class OidcApplication {
         if (port < 1024 || port > 65535) throw new IllegalArgumentException("Invalid loopback listener port");
         OidcApplication application = this;
         return SokletConfig.withHttpServer(HttpServer.withPort(port).host("127.0.0.1")
-                .maximumRequestSizeInBytes(65_536).maximumHeadersSizeInBytes(8192).maximumHeaderCount(32)
+                .maximumRequestSizeInBytes(65_536).maximumHeadersSizeInBytes(24_576).maximumHeaderCount(32)
                 .maximumRequestTargetLengthInBytes(8192).concurrentConnectionLimit(64)
                 .requestHandlerConcurrency(8).requestHandlerQueueCapacity(16).build())
                 .resourceMethodResolver(ResourceMethodResolver.fromClasses(Set.of(OidcApplication.class)))
@@ -266,11 +266,7 @@ public final class OidcApplication {
 
     private @NonNull Response complete(@NonNull Request request) {
         Session session = sessionFor(request);
-        // Either delivery mode may carry Origin. Apply the exact form-post origin rule whenever it does.
-        List<String> origins = values(request, "Origin");
-        if (!hostAllowed(request) || session == null
-                || (!origins.isEmpty() && !(this.providerOriginPolicy.checkResult("POST", List.of(), origins)
-                        instanceof BrowserRequestOriginResult.Allowed)))
+        if (!hostAllowed(request) || session == null || !callbackOriginAllowed(request))
             return failure(400, "Sign in failed");
         var parsed = SokletOAuth.authorizationResponseResultFor(request);
         if (!(parsed instanceof com.revetsec.soklet.SokletOAuthCallbackResult.Succeeded read))
@@ -407,6 +403,19 @@ public final class OidcApplication {
                 instanceof BrowserRequestOriginResult.Allowed;
     }
 
+    /**
+     * Either delivery mode may carry Origin. Apply the exact form-post origin rule whenever it does. A provider page
+     * sent with Referrer-Policy: no-referrer, as Keycloak does by default, posts its form with the literal Origin
+     * "null". Accept that one value on this callback only. It grants no trust: state, the per-flow cookie, the nonce
+     * and the code exchange still bind the login to this browser.
+     */
+    private boolean callbackOriginAllowed(@NonNull Request request) {
+        List<String> origins = values(request, "Origin");
+        if (origins.isEmpty() || request.getHttpMethod() == HttpMethod.POST && origins.equals(List.of("null"))) return true;
+        return this.providerOriginPolicy.checkResult("POST", List.of(), origins)
+                instanceof BrowserRequestOriginResult.Allowed;
+    }
+
     private static @NonNull List<@NonNull String> values(@NonNull Request request, @NonNull String name) {
         List<String> result = new ArrayList<>();
         for (Map.Entry<String, List<String>> entry : request.getHeaders().entrySet())
@@ -418,19 +427,21 @@ public final class OidcApplication {
         return values(request, name).equals(List.of(expected));
     }
 
+    /**
+     * Reads one cookie from the raw field, so duplicate names cannot be normalized away. Only the named cookie is
+     * checked: it must appear exactly once and match its format. Other applications on this host choose the remaining
+     * names and values, such as the JSON in Google's g_state cookie, and they carry no authority here.
+     */
     private static @Nullable String cookieValue(@NonNull Request request, @NonNull String name) {
-        // Parse raw fields ourselves so duplicate cookie pairs cannot be normalized away.
         List<String> values = values(request, "Cookie");
-        if (values.size() != 1 || values.get(0).length() > 2048) return null;
+        if (values.size() != 1 || values.get(0).length() > 16_384) return null;
         String found = null;
-        for (String pair : values.get(0).split(";", -1)) {
-            String trimmed = pair.strip();
-            int equals = trimmed.indexOf('=');
-            if (equals > 0 && trimmed.substring(0, equals).equals(name)) {
-                if (found != null) return null;
-                found = trimmed.substring(equals + 1);
-                if (!found.matches("[A-Za-z0-9_-]{43}")) return null;
-            }
+        // Remove only the separator's spaces and tabs. Trimming other characters could turn another cookie into this one.
+        for (String pair : values.get(0).split(";[ \\t]*", -1)) {
+            if (!pair.startsWith(name + "=")) continue;
+            String value = pair.substring(name.length() + 1);
+            if (found != null || !value.matches("[A-Za-z0-9_-]{43}")) return null;
+            found = value;
         }
         return found;
     }

@@ -167,7 +167,9 @@ final class LocalProvider implements AutoCloseable {
 				+ "\"authorization_endpoint\":\"" + base + "/authorize\",\"token_endpoint\":\"" + base + "/token\","
 				+ "\"jwks_uri\":\"" + base + "/jwks\",\"userinfo_endpoint\":\"" + base + "/userinfo\","
 				+ "\"response_types_supported\":[\"code\"],\"subject_types_supported\":[\"public\"],"
-				+ "\"id_token_signing_alg_values_supported\":[\"RS256\"],\"code_challenge_methods_supported\":[\"S256\"],"
+				+ "\"id_token_signing_alg_values_supported\":[\"RS256\"],"
+				// Microsoft Entra accepts S256 but does not list it in its metadata.
+				+ (this.entra ? "" : "\"code_challenge_methods_supported\":[\"S256\"],")
 				+ "\"token_endpoint_auth_methods_supported\":[\"private_key_jwt\"],\"token_endpoint_auth_signing_alg_values_supported\":[\"" + this.algorithm.getWireValue() + "\"]}";
 	}
 	private @NonNull String jwks() {

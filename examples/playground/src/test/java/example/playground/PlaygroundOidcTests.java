@@ -101,6 +101,46 @@ final class PlaygroundOidcTests {
         roundTrip(true, true);
     }
 
+    /** A provider page sent with Referrer-Policy: no-referrer posts its form with the literal Origin "null". */
+    @Test void formPostFromANoReferrerProviderPageCompletesTheLogin() throws Exception {
+        try (Provider provider = new Provider()) {
+            PlaygroundConfig config = provider.config();
+            var sessions = new BrowserSessions(Clock.systemUTC(), 4);
+            var session = sessions.begin();
+            var views = new SafeViews(LocalSecrets.randomBytes());
+            var oidc = new PlaygroundOidc(sessions, views, Clock.systemUTC());
+            var resources = new PlaygroundResources(config, sessions, views, oidc, HttpClient.newHttpClient());
+            Response redirect = oidc.begin(config, config.oidcClient(HttpClient.newHttpClient()), session, false, true, false);
+            var fields = Provider.parameters(URI.create(redirect.getHeaders().get("Location").get(0)).getRawQuery());
+            provider.nonce = fields.get("nonce");
+            var cookie = redirect.getCookies().get(0);
+            String form = "code=synthetic-code&state=" + Provider.escape(fields.get("state")) + "&iss=" + Provider.escape(provider.issuer);
+            Request callback = Request.withPath(HttpMethod.POST, "/oidc/callback")
+                    .headers(Map.of("Host", List.of("localhost:8443"), "Origin", List.of("null"),
+                            "Sec-Fetch-Site", List.of("cross-site"), "Content-Type", List.of("application/x-www-form-urlencoded"),
+                            "Cookie", List.of("g_state={\"i_l\":0}; " + BrowserSessions.COOKIE + "=" + session.id + "; "
+                                    + cookie.getName() + "=" + cookie.getValue().orElseThrow())))
+                    .body(form.getBytes(StandardCharsets.UTF_8)).build();
+            for (List<String> refused : List.of(List.of("null", "null"), List.of("NULL"), List.of("null", provider.issuer),
+                    List.of("https://attacker.example")))
+                assertEquals(403, resources.callback(callback.copy().headers(h -> h.put("Origin", refused)).finish()).getStatusCode());
+            assertEquals(400, resources.callback(callback.copy().headers(h -> h.put("Cookie",
+                    List.of(BrowserSessions.COOKIE + "=" + session.id))).finish()).getStatusCode());
+            for (String path : List.of("/oidc/begin", "/api/config"))
+                assertEquals(403, (path.equals("/oidc/begin") ? resources.begin(mutation(path, session)) : resources.configure(mutation(path, session)))
+                        .getStatusCode(), path);
+            assertEquals(0, provider.posts.get());
+            assertEquals(302, resources.callback(callback).getStatusCode());
+            assertEquals(1, provider.posts.get());
+        }
+    }
+
+    private static @NonNull Request mutation(@NonNull String path, BrowserSessions.@NonNull Session session) {
+        return Request.withPath(HttpMethod.POST, path).headers(Map.of("Host", List.of("localhost:8443"), "Origin", List.of("null"),
+                "Cookie", List.of(BrowserSessions.COOKIE + "=" + session.id), "X-CSRF-Token", List.of(session.csrf),
+                "Content-Type", List.of("application/x-www-form-urlencoded"))).body("mode=atomic".getBytes(StandardCharsets.UTF_8)).build();
+    }
+
     @Test void changingProvidersAppliesTheNewReturnOriginOnlyToFutureLogins() throws Exception {
         try (Provider provider = new Provider()) {
             PlaygroundConfig config = provider.config();

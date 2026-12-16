@@ -42,8 +42,7 @@ final class OAuthServerClientAdmission {
 	static @NonNull Optional<@NonNull OAuthServerClientRegistration> findRegistered(@NonNull String id,
 			@NonNull OAuthServerClientRepository repository, @NonNull Deadline deadline, @NonNull OAuthServerIngressLimits limits) {
 		requireNonNull(repository); requireNonNull(deadline); requireNonNull(limits);
-		try { OAuthServerConfiguration.text(id, limits.clientIdLength); }
-		catch (IllegalArgumentException failure) { throw failure(INVALID_CLIENT); }
+		requireClientId(id, limits);
 		Optional<OAuthServerClientRegistration> found;
 		try { found = repository.findRegisteredClient(id, remaining(deadline)); }
 		catch (VirtualMachineError fatal) { throw fatal; }
@@ -74,8 +73,6 @@ final class OAuthServerClientAdmission {
 				throw failure(INVALID_CLIENT);
 			return client;
 		}
-		// A body client_id is another credential channel in this profile, even when it matches Basic.
-		if (request.value("client_id") != null) throw failure(INVALID_CLIENT);
 		byte[] decoded = basic(header);
 		byte @Nullable [] secret = null;
 		try {
@@ -85,6 +82,12 @@ final class OAuthServerClientAdmission {
 			String id;
 			try { id = StrictUtf8.decode(idBytes); } finally { Arrays.fill(idBytes, (byte) 0); }
 			secret = component(decoded, colon + 1, decoded.length);
+			// Any defect in the header itself is reported first, as a failed authentication.
+			requireClientId(id, limits);
+			// RFC 6749 section 3.2.1 lets the body name the client that Basic authenticates. It carries no
+			// credential, so only an exact copy of the decoded ID passes, before any lookup or secret check.
+			String named = request.value("client_id");
+			if (named != null && !named.equals(id)) throw OAuthServerRequest.invalid();
 			OAuthServerClientRegistration client = registered(id, repository, deadline, limits);
 			OAuthClientSecretVerifier verifier = client.getAuthentication().verifier();
 			if (verifier == null) throw failure(INVALID_CLIENT);
@@ -98,6 +101,10 @@ final class OAuthServerClientAdmission {
 			return client;
 		} catch (EncodingException exception) { throw failure(INVALID_CLIENT); }
 		finally { Arrays.fill(decoded, (byte) 0); if (secret != null) Arrays.fill(secret, (byte) 0); }
+	}
+	private static void requireClientId(@NonNull String id, @NonNull OAuthServerIngressLimits limits) {
+		try { OAuthServerConfiguration.text(id, limits.clientIdLength); }
+		catch (IllegalArgumentException failure) { throw failure(INVALID_CLIENT); }
 	}
 	private static byte @NonNull [] basic(@NonNull String header) {
 		// Basic is case-insensitive; exactly one SP and canonical padded Base64, no OWS/comma combination.
