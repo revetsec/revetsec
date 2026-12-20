@@ -51,8 +51,9 @@ public final class ScimCompatibility {
     public static @NonNull ScimCompatibility strictInstance() { return Defaults.STRICT; }
 
     /**
-     * Returns the exact reviewed Microsoft Entra ID feature set. Scalar Enterprise manager
-     * values and dropping unknown attributes remain disabled.
+     * Returns the exact reviewed Microsoft Entra ID feature set. Dropping unknown attributes in general stays
+     * disabled; {@link ScimCompatibilityFeature#ROLE_DISPLAY_NAME_IGNORED} covers one role label only, and
+     * {@link ScimCompatibilityFeature#TOP_LEVEL_EXTENSION_NULLS_IGNORED} only nulls.
      * @return the shared Microsoft Entra ID snapshot
      * @since 1.0.0
      */
@@ -106,7 +107,10 @@ public final class ScimCompatibility {
                 ScimCompatibilityFeature.PATCH_VALUE_OBJECT_ATTRIBUTE_PATHS,
                 ScimCompatibilityFeature.FILTER_VALUE_PATH_SUB_ATTRIBUTE_COMPARISON,
                 ScimCompatibilityFeature.INFER_MISSING_EXTENSION_SCHEMAS,
-                ScimCompatibilityFeature.IGNORE_UNDECLARED_SCHEMA_URIS)).build();
+                ScimCompatibilityFeature.IGNORE_UNDECLARED_SCHEMA_URIS,
+                ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES,
+                ScimCompatibilityFeature.ROLE_DISPLAY_NAME_IGNORED,
+                ScimCompatibilityFeature.TOP_LEVEL_EXTENSION_NULLS_IGNORED)).build();
         private static final @NonNull ScimCompatibility OKTA = builder().features(Set.of(
                 ScimCompatibilityFeature.PATCH_OPERATION_NAME_CASE_INSENSITIVE,
                 ScimCompatibilityFeature.PATCH_READ_ONLY_ID_ECHO,

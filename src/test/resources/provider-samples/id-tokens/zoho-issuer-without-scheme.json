@@ -1,0 +1,16 @@
+{
+  "issuer": "https://idp.example",
+  "idTokenSigningAlgorithms": ["RS256"],
+  "header": {"kid": "key", "typ": "JWT", "alg": "RS256"},
+  "claims": {
+    "iss": "idp.example",
+    "sub": "sample-user",
+    "aud": "client",
+    "exp": 1797426000,
+    "iat": 1797422400,
+    "nonce": "{nonce}",
+    "azp": "client",
+    "email": "sample@example.com",
+    "email_verified": true
+  }
+}

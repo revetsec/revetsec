@@ -50,11 +50,27 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto ${{ matrix.jdk }}
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.jdk }}
-          cache: maven
+          cache-jdk: true
+
+      # Cache plugins for each job separately and reuse its previous downloads after a POM edit.
+      - &maven-path
+        name: Locate Maven repository
+        id: maven
+        run: printf 'repository=%s\n' "$HOME/.m2/repository" >> "$GITHUB_OUTPUT"
+
+      - &maven-dependencies
+        name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            setup-java-${{ runner.os }}-x64-maven-
 
       - name: Verify tests and compatibility with the published API
         run: mvn -B -ntp -Dmaven.javadoc.skip=true -Papi-diff verify
@@ -106,11 +122,24 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
-          cache: maven
+          cache-jdk: true
+
+      # Reuse the test dependencies without saving a partial cache.
+      - *maven-path
+
+      - &test-dependencies
+        name: Restore Maven dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
+            setup-java-${{ runner.os }}-x64-maven-
 
       - name: Assert the JVM picks up the locale
         env:
@@ -139,7 +168,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
@@ -168,7 +197,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
@@ -205,12 +234,26 @@ jobs:
         with:
           persist-credentials: false
 
-      # No Maven cache: the isolated repository must hold only what this job resolves and installs.
+      # Keep the installed core and Gradle consumer isolated. Maven can read third-party dependencies from a separate repository.
       - name: Set up Corretto ${{ matrix.jdk }}
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.jdk }}
+          cache-jdk: true
+
+      - *maven-path
+      - *maven-dependencies
+
+      - &exclude-revetsec
+        name: Keep locally built Revetsec artifacts out of the dependency cache
+        shell: bash
+        run: |
+          repository="$HOME/.m2/repository"
+          mkdir -p "$repository"
+          if [[ -d "$repository/com/revetsec" ]]; then
+            mv "$repository/com/revetsec" "$(mktemp -d)/"
+          fi
 
       - name: Self-test verification scripts
         env:
@@ -232,6 +275,7 @@ jobs:
       - name: Install core into an isolated local repository
         run: >-
           mvn -B -ntp -Dmaven.repo.local="${RUNNER_TEMP}/consumer-repository"
+          -Dmaven.repo.local.tail="$HOME/.m2/repository"
           -Dmaven.javadoc.skip=true -DskipTests clean install
 
       - name: Verify installed POM, JAR, Maven and Gradle consumers, and jdeps module list
@@ -240,9 +284,13 @@ jobs:
         run: >-
           python3 verification/packaged-consumer/verify-packaged-consumer.py
           --repository "${RUNNER_TEMP}/consumer-repository"
+          --maven-arg="-Dmaven.repo.local.tail=$HOME/.m2/repository"
           --java-home "${JAVA_HOME}"
           --gradle-distribution "${RUNNER_TEMP}/gradle-9.8.2-bin.zip"
           --output "${RUNNER_TEMP}/packaged-consumer-result"
+
+      - name: Retain only downloaded dependencies from the isolated repository
+        run: rsync -a --exclude='/com/revetsec/' "$RUNNER_TEMP/consumer-repository/" "$HOME/.m2/repository/"
 
       - name: Upload packaged-consumer evidence
         if: always()
@@ -267,12 +315,23 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
-          cache: maven
-          cache-dependency-path: fuzz/pom.xml
+          cache-jdk: true
+
+      - *maven-path
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('fuzz/pom.xml', 'pom.xml', '.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
+            setup-java-${{ runner.os }}-x64-maven-
 
       - name: Replay fuzz corpus
         run: mvn -B -ntp -f fuzz/pom.xml verify
@@ -408,11 +467,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up ${{ matrix.name }}
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: ${{ matrix.distribution }}
           java-version: ${{ matrix.jdk }}
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *test-dependencies
 
       - name: Verify
         run: mvn -B -ntp -Dmaven.javadoc.skip=true verify
@@ -449,11 +511,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up OpenJDK ${{ matrix.jdk }}
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: oracle-openjdk
           java-version: ${{ matrix.jdk }}
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *test-dependencies
 
       - name: Verify
         run: mvn -B -ntp -Dmaven.javadoc.skip=true verify
@@ -481,11 +546,14 @@ jobs:
           "${RUNNER_TEMP}/javadoc-java-distribution.txt"
 
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *maven-dependencies
 
       - name: Build Javadoc (doclint warnings are errors)
         run: mvn -B -ntp -Dmaven.javadoc.failOnWarnings=true -DskipTests verify
@@ -521,10 +589,16 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.java }}
+          cache-jdk: true
+
+      - *maven-path
+      - *maven-dependencies
+
+      - *exclude-revetsec
 
       # Maven checks the download against Central's published checksums (--strict-checksums).
       - name: Resolve Soklet 4.0.0 from Maven Central
@@ -539,6 +613,7 @@ jobs:
         run: |
           python3 -m unittest discover -s verification -p 'test_examples_adapter_compatibility.py' -v
           python3 verification/examples/verify_packaged_examples.py --work "$RUNNER_TEMP/revetsec-examples" \
+            --repository-tail "$HOME/.m2/repository" \
             --maven "$(command -v mvn)" --java-home "$JAVA_HOME" \
             --core-source "$GITHUB_WORKSPACE/.example-inputs/core" \
             --core-revision "$GITHUB_SHA" \
@@ -549,10 +624,12 @@ jobs:
       - name: Build and test the complete Maven examples reactor
         run: |
           mvn -B -ntp -f examples/pom.xml \
+            -Dmaven.repo.local.tail="$HOME/.m2/repository" \
             -Dmaven.repo.local="$RUNNER_TEMP/revetsec-examples/repository" clean verify
           for module in passkeys-soklet totp-soklet; do
             target="$GITHUB_WORKSPACE/examples/$module/target"
             mvn -B -ntp -f "examples/$module/pom.xml" \
+              -Dmaven.repo.local.tail="$HOME/.m2/repository" \
               -Dmaven.repo.local="$RUNNER_TEMP/revetsec-examples/repository" \
               dependency:build-classpath -DincludeScope=test \
               -Dmdep.outputFile="$target/test-classpath.txt"
@@ -563,12 +640,16 @@ jobs:
               verification/examples/NullabilityAudit.java "$target/audit-sources.txt" \
               "$target/audit-classpath.txt" "$target/nullability-audit.json" 21
           done
-          for check in PasskeyChecks PasskeySocketChecks; do
-            java -cp "examples/passkeys-soklet/target/classes:examples/passkeys-soklet/target/test-classes:$(cat examples/passkeys-soklet/target/runtime-classpath.txt)" "example.passkeys.$check"
-          done
+          passkeys="examples/passkeys-soklet/target"
+          # PasskeyChecks answers with the test kit's virtual device; the socket checks need only the runtime class path.
+          java -cp "$passkeys/classes:$passkeys/test-classes:$(cat "$passkeys/test-classpath.txt")" example.passkeys.PasskeyChecks
+          java -cp "$passkeys/classes:$passkeys/test-classes:$(cat "$passkeys/runtime-classpath.txt")" example.passkeys.PasskeySocketChecks
           for check in TotpExampleChecks TotpExampleLifecycleChecks TotpExampleSocketChecks; do
             java -cp "examples/totp-soklet/target/classes:examples/totp-soklet/target/test-classes:$(cat examples/totp-soklet/target/runtime-classpath.txt)" "example.totp.$check"
           done
+
+      - name: Retain only downloaded dependencies from the isolated repository
+        run: rsync -a --exclude='/com/revetsec/' "$RUNNER_TEMP/revetsec-examples/repository/" "$HOME/.m2/repository/"
 
       - name: Upload example evidence
         if: always()
@@ -600,16 +681,26 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.java }}
+          cache-jdk: true
+
+      - *maven-path
+      - *maven-dependencies
+
+      - *exclude-revetsec
 
       - name: Compile and run current-core RSA/OIDC examples
         run: |
           python3 verification/examples/verify_rsa_oidc.py --work "$RUNNER_TEMP/revetsec-rsa-examples" \
+            --repository-tail "$HOME/.m2/repository" \
             --maven "$(command -v mvn)" --java-home "$JAVA_HOME" \
             --core-source "$GITHUB_WORKSPACE"
+
+      - name: Retain only downloaded dependencies from the isolated repository
+        run: rsync -a --exclude='/com/revetsec/' "$RUNNER_TEMP/revetsec-rsa-examples/repository/" "$HOME/.m2/repository/"
 
       - name: Upload example evidence
         if: always()
@@ -641,11 +732,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *maven-dependencies
 
       - name: Build the current core artifact
         run: mvn -B -ntp -Dmaven.test.skip=true -Dmaven.javadoc.skip=true package
@@ -705,11 +799,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *maven-dependencies
 
       # ResourceProviderFixturesIT deliberately refuses test-time pulls. Prepare the
       # same digest used by both Keycloak fixtures before Failsafe can select either.
@@ -758,7 +855,7 @@ jobs:
           }
           names = {case.attrib.get('name') for suite in suites for case in suite.findall('testcase')}
           missing = required - names
-          required_resource_cases = {'com.revetsec.oauth.NodeAccessTokenIT': {'clientCredentialsResourceIndicatorReturnsSuccessResult', 'revocationTurnsIntrospectionInactiveWithoutCaching', 'authorizationCodeResourceIndicatorReturnsStrictProof', 'unconfiguredResourceIndicatorFailsAtActualProvider', 'introspectionChecksAudienceAndPostsForEveryValidation', 'actualProviderKeyRotationRefreshesSameValidatorAndCache', 'structuredJwtIntrospectionIsProviderFailureRatherThanCredentialRejection', 'jwtWrongAudienceReturnsRejectedResultWithoutProof'}, 'com.revetsec.oauth.KeycloakAccessTokenIT': {'introspectionAudienceCheckSendsFreshPostEachTime', 'strictJwtWrongAudienceRejectsBeforeProofRelease', 'namedCompatibilityStillRejectsWrongAudienceBeforeProofRelease', 'enabledAccessTokenHeaderPassesStrictClientCredentials', 'revokedCodeFlowSessionReturnsInactiveOnEveryPost', 'enabledAccessTokenHeaderAndClientIdMapperPassStrictCodeFlow', 'disabledAccessTokenHeaderNeedsNamedCompatibilityAndExtraClaim'}}
+          required_resource_cases = {'com.revetsec.oauth.NodeAccessTokenIT': {'clientCredentialsResourceIndicatorReturnsSuccessResult', 'revocationTurnsIntrospectionInactiveWithoutCaching', 'authorizationCodeResourceIndicatorReturnsStrictProof', 'unconfiguredResourceIndicatorFailsAtActualProvider', 'introspectionChecksAudienceAndPostsForEveryValidation', 'actualProviderKeyRotationRefreshesSameValidatorAndCache', 'structuredJwtIntrospectionIsProviderFailureRatherThanCredentialRejection', 'jwtWrongAudienceReturnsRejectedResultWithoutProof'}, 'com.revetsec.oauth.KeycloakAccessTokenIT': {'introspectionAudienceCheckSendsFreshPostEachTime', 'strictJwtWrongAudienceRejectsBeforeProofRelease', 'namedCompatibilityStillRejectsWrongAudienceBeforeProofRelease', 'enabledAccessTokenHeaderPassesStrictClientCredentials', 'revokedCodeFlowSessionReturnsInactiveOnEveryPost', 'enabledAccessTokenHeaderAndClientIdMapperPassStrictCodeFlow', 'disabledAccessTokenHeaderNeedsNamedCompatibilityAndRequiredTypeClaim', 'userAccessTokenWithAuthenticationTimePassesNamedCompatibility'}}
           for classname, methods in required_resource_cases.items():
               actual = {case.attrib.get('name') for suite in suites for case in suite.findall('testcase') if case.attrib.get('classname') == classname}
               missing.update(classname + "#" + name for name in methods - actual)
@@ -766,6 +863,7 @@ jobs:
           saml_expected = {'redirectAndPostAuthenticationRoundTrip',
                            'postLogoutInBothDirectionsPassesIndependentXmlSignatureAndSchemaChecks',
                            'independentlySignedPostLogoutRequestsKeepStrictSemanticsAndSharedReplayProtection',
+                           'encryptedNameIdLogoutRequestsIdentifyTheSubjectOverBothBindings',
                            'independentlySignedPostLogoutResponsesPreservePendingUntilValidResult',
                            'queryfulMetadataEndpointsWorkAcrossRedirectPostAndLogout',
                            'libxmlsecVerdictsAndSpPolicyStaySeparateAcrossSignedPlacements',
@@ -808,7 +906,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Gating RC-2 slice. Direct OpenSAML 5.2.2 and Spring Security 7 whole-SP
+  # Gating RC-2 slice. Direct OpenSAML 5.2.3 and Spring Security 7 whole-SP
   # comparators plus a live libxmlsec1 cryptographic oracle stay outside the
   # published core graph.
   rc1-differential:
@@ -826,11 +924,16 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.java }}
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *maven-dependencies
+
+      - *exclude-revetsec
 
       - name: Install this checkout's core for the test-only comparators
         run: mvn -B -ntp -DskipTests -Dmaven.javadoc.skip=true install
@@ -840,6 +943,8 @@ jobs:
 
       - name: Require the complete comparator case set and zero skips
         run: python3 differential/verify_rc1_reports.py
+
+      - *exclude-revetsec
 
       - name: Upload JOSE and JSON differential reports
         if: always()
@@ -863,11 +968,16 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *maven-dependencies
+
+      - *exclude-revetsec
 
       - name: Install the current core for the isolated comparator
         run: mvn -B -ntp -DskipTests -Dmaven.javadoc.skip=true install
@@ -967,6 +1077,8 @@ jobs:
           print('SCIM syntax/AST: all 306 pinned cases, zero failures/errors/skips')
           PYCODE
 
+      - *exclude-revetsec
+
       - name: Upload SAML differential reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -987,11 +1099,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *test-dependencies
+
+      - *exclude-revetsec
       - name: Verify evidence guard
         run: python3 -m unittest discover -s conformance -p 'test_*.py'
       - name: Run four local RP plans

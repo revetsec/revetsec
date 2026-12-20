@@ -4,6 +4,8 @@
 /conformance/target/
 /store-conformance/target/
 /store-conformance/consumer/target/
+/testkit/target/
+/testkit/consumer/target/
 /differential/target/
 /examples/target/
 /examples/*/target/

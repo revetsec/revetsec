@@ -16,6 +16,7 @@
 
 package com.revetsec.internal.webauthn;
 
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import org.jspecify.annotations.NonNull;
 
 import javax.annotation.concurrent.Immutable;
@@ -75,7 +76,10 @@ public final class WebAuthnNoneAttestation {
             String name = reader.ascii(16);
             switch (name) {
                 case "fmt" -> {
-                    if (formatSeen || !reader.ascii(16).equals("none")) throw new WebAuthnCborException();
+                    if (formatSeen) throw new WebAuthnCborException();
+                    // WebAuthn limits a format name to 32 characters.
+                    if (!reader.ascii(32).equals("none"))
+                        throw new WebAuthnCborException(WebAuthnRejectionReason.UNSUPPORTED_RESPONSE);
                     formatSeen = true;
                 }
                 case "authData" -> {

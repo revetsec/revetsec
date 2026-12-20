@@ -1,0 +1,22 @@
+{
+  "issuer": "https://idp.example/oauth2/sample",
+  "audience": "https://api.example",
+  "untypedAccessTokens": true,
+  "scopeClaimName": "scp",
+  "requiredClaims": ["cid"],
+  "header": {"alg": "RS256", "kid": "key"},
+  "claims": {
+    "ver": 1,
+    "jti": "AT.sample",
+    "iss": "https://idp.example/oauth2/sample",
+    "aud": "https://api.example",
+    "sub": "sample-user",
+    "iat": 1797422400,
+    "exp": 1797426000,
+    "cid": "sample-client",
+    "uid": "sample-user",
+    "scp": ["openid", "email", "orders"],
+    "auth_time": 1797422340
+  },
+  "scopes": ["openid", "email", "orders"]
+}

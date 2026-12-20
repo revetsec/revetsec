@@ -291,9 +291,10 @@ public final class OidfDriver {
                 return new LoginRejected(rejected.getReason().name(), rejected.getJoseReason().map(Enum::name).orElse(""));
             if (outcome instanceof OidcRefreshResult.RejectedEndpoint)
                 return new LoginRejected("OAUTH:ENDPOINT_ERROR", "");
+            if (outcome instanceof OidcRefreshResult.Unverified unverified) throw new IllegalStateException("The refreshed ID token was not checked: " + unverified.getReason());
             OidcRefresh refresh = ((OidcRefreshResult.Succeeded) outcome).getRefresh();
             check(refresh.getIdToken().isPresent(), "Expected verified refresh ID token");
-            return checkedUserInfo(auth, client.fetchUserInfoResult(auth, refresh));
+            return checkedUserInfo(auth, client.fetchUserInfoResult(refresh));
         }
         LoginResult first = checkedUserInfo(auth, client.fetchUserInfoResult(auth));
         if (first instanceof LoginRejected || !name.equals("oidcc-client-test-signing-key-rotation")) return first;

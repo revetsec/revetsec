@@ -52,6 +52,7 @@ final class WebAuthnStoredKeyTests {
     }
     @Test void exactMaximumAddressAndOpaqueDigestsArePreservedWithoutRehashing() {
         assertEquals(253,MAX_RP.length());var maximum=WebAuthnStoreKey.forAccountCredentialIndex("~".repeat(128),MAX_RP,new byte[]{1});assertEquals(583,maximum.getStorageKey().length());assertEquals(maximum,assertDoesNotThrow(()->WebAuthnStoreKey.fromStoredForm(maximum.getStorageKey())));
+        var local=WebAuthnStoreKey.forCredential(NS,"localhost",new byte[]{1});assertEquals(local,WebAuthnStoreKey.fromStoredForm(local.getStorageKey()));assertNotEquals(local,WebAuthnStoreKey.forCredential(NS,"localhost.example.com",new byte[]{1}));
         String opaque=form(NS,RP,"CREDENTIAL",DIGEST);assertEquals(opaque,WebAuthnStoreKey.fromStoredForm(opaque).getStorageKey());
         assertNotEquals(WebAuthnStoreKey.forCredential(NS,RP,new byte[32]),WebAuthnStoreKey.fromStoredForm(opaque));
         assertNotEquals(WebAuthnStoreKey.fromStoredForm(opaque),WebAuthnStoreKey.fromStoredForm(form("other",RP,"CREDENTIAL",DIGEST)));
@@ -62,7 +63,7 @@ final class WebAuthnStoredKeyTests {
             String[] copy=parts.clone();copy[i]=replacement;values.add(String.join(":",copy));
         }
         for(String ns:List.of("", "x".repeat(129),"space here","\u0000","\t","\u007f","é"))values.add(form(ns,RP,"CREDENTIAL",DIGEST));
-        for(String rp:List.of("","LOCALHOST","localhost","Login.example.com","login.example.com.","-a.example","a-.example","a..example","a_b.example","127.0.0.1","[::1]","https://example.com","é.example","a".repeat(64)+".example",MAX_RP+"x"))values.add(form(NS,rp,"CREDENTIAL",DIGEST));
+        for(String rp:List.of("","LOCALHOST","localhost.","localhos","Login.example.com","login.example.com.","-a.example","a-.example","a..example","a_b.example","127.0.0.1","[::1]","https://example.com","é.example","a".repeat(64)+".example",MAX_RP+"x"))values.add(form(NS,rp,"CREDENTIAL",DIGEST));
         for(String kind:List.of("","credential","CREDENTIAL ","CREDENTIAL\n","UNKNOWN","ACCOUNT"))values.add(form(NS,RP,kind,DIGEST));
         for(int size:new int[]{0,1,31,33,64})values.add(form(NS,RP,"CREDENTIAL",Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[size])));
         values.add("wa1:YR:"+b64(RP)+":CREDENTIAL:"+DIGEST); // nonzero unused bits, same decoded namespace

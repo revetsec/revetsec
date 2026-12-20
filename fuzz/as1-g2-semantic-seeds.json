@@ -1932,6 +1932,414 @@
       "meaning": "CIMD selected grant profile document mode13, cache context mode6",
       "sha256": "659d2e08b859eac5e095f7ef1beb9338ded9b99e0949c115409bf97494d4fc7b",
       "bytes": 17
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-14-cache-00.bin",
+      "bytes": 14,
+      "controls": [
+        14,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 14 (key at an address), cache mode 0, peer/framing modes derived",
+      "sha256": "fc67f7dac7cea1d8c17bb7d9e9fcfb95e276494e043c2a2d5e645549a67832f1"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-14-cache-01.bin",
+      "bytes": 14,
+      "controls": [
+        14,
+        1,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 14 (key at an address), cache mode 1, peer/framing modes derived",
+      "sha256": "70d7e46db50e0de7e4394f445dd5534dcc5922afde580a4c3c7aa0fb291d3872"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-14-cache-02.bin",
+      "bytes": 14,
+      "controls": [
+        14,
+        2,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 14 (key at an address), cache mode 2, peer/framing modes derived",
+      "sha256": "e6f358b1828b33b8a675b4e4f44c797a6c12d9157c1f0bbe962a89e7a6e70b82"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-14-cache-03.bin",
+      "bytes": 14,
+      "controls": [
+        14,
+        3,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 14 (key at an address), cache mode 3, peer/framing modes derived",
+      "sha256": "314d6d401ead0441e9076e9cab1cf1a3a4ab86ad16616a96b274699d76f09f37"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-14-cache-04.bin",
+      "bytes": 14,
+      "controls": [
+        14,
+        4,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 14 (key at an address), cache mode 4, peer/framing modes derived",
+      "sha256": "d4f77c0a230da119978f4c8e39e93b78cd5924f1c357cdebf760895cc73c7787"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-14-cache-05.bin",
+      "bytes": 14,
+      "controls": [
+        14,
+        5,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 14 (key at an address), cache mode 5, peer/framing modes derived",
+      "sha256": "0038640077b7cd1a613cc1daba95f30283d72a59b4d7bc9e62a4ca54831d4c06"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-14-cache-06.bin",
+      "bytes": 14,
+      "controls": [
+        14,
+        6,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 14 (key at an address), cache mode 6, peer/framing modes derived",
+      "sha256": "d0dd62816e3823f0eff1007ee2907b9243568ec4d055653e45142fac31172f67"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-15-cache-00.bin",
+      "bytes": 14,
+      "controls": [
+        15,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 15 (key at another origin), cache mode 0, peer/framing modes derived",
+      "sha256": "7a8020ef3db0a82ad7ea480574d5220f9ed8c07b456f189cef2539bfcd5d728e"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-16-cache-00.bin",
+      "bytes": 14,
+      "controls": [
+        16,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 16 (key method without a key), cache mode 0, peer/framing modes derived",
+      "sha256": "c3caa5fd137b01fa97ea81af9ada53467de8c962fb475878dde60bc1a57b6bb1"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-17-cache-00.bin",
+      "bytes": 14,
+      "controls": [
+        17,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 17 (optional key, algorithm not accepted), cache mode 0, peer/framing modes derived",
+      "sha256": "0b7a554dce60fef5009a97347d8ad1dc4b3aa5cfbcc805aaeaea078a8e30e3ae"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-18-cache-00.bin",
+      "bytes": 14,
+      "controls": [
+        18,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 18 (optional key, algorithm accepted), cache mode 0, peer/framing modes derived",
+      "sha256": "00f847b0f616193304dfe27dffe0ab16b7c7e6d0d11cf4dcd459ec98fd604f51"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-19-address-00.bin",
+      "bytes": 13,
+      "controls": [
+        19,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 19 (text after the origin of the key address), cache mode 0, peer/framing modes derived",
+      "sha256": "de524d1ffcea76edf380e34eaaee06207bff9fbb37f0d047eb85ca74effb9f06"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-19-address-01.bin",
+      "bytes": 22,
+      "controls": [
+        19,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 19 (text after the origin of the key address), cache mode 0, peer/framing modes derived",
+      "sha256": "b95ebbde839d4eca4c22fe81160521322a0fc3a62a429e93fc238e08026e1597"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-19-address-02.bin",
+      "bytes": 22,
+      "controls": [
+        19,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 19 (text after the origin of the key address), cache mode 0, peer/framing modes derived",
+      "sha256": "4cae3cb2f7fbdf098a25a04afefa41ea1d46fa27bb73dce71107ea3541fc5bf8"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-19-address-03.bin",
+      "bytes": 14,
+      "controls": [
+        19,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 19 (text after the origin of the key address), cache mode 0, peer/framing modes derived",
+      "sha256": "d2d2c807ef846df3db094b44773a9f775a0718ed261fbd472cf9ab9a0f84f6a5"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/CimdFuzzTestsInputs/metadataCachePeerAndFramingRemainBound/document-19-address-04.bin",
+      "bytes": 11,
+      "controls": [
+        19,
+        0,
+        0,
+        0
+      ],
+      "meaning": "CIMD document mode 19 (text after the origin of the key address), cache mode 0, peer/framing modes derived",
+      "sha256": "5ae7656c08fccf1dd143daa0e71f92c59218c15f2cedb331983c3ec285540a69"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-07-mutation-00.bin",
+      "bytes": 13,
+      "controls": [
+        7,
+        0,
+        0,
+        7
+      ],
+      "meaning": "store kind 7 (consumed assertion), authenticated substitution mode 0",
+      "sha256": "f4b1048f2a5486617b8e102406cadfb548806f14240259a6874c6d5f5d5fda0a"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-07-mutation-01.bin",
+      "bytes": 13,
+      "controls": [
+        7,
+        1,
+        1,
+        8
+      ],
+      "meaning": "store kind 7 (consumed assertion), authenticated substitution mode 1",
+      "sha256": "7695db7eb9af337d23770f433b2f7ee80e2c582d1a0f89569afaafe3c8866a31"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-07-mutation-02.bin",
+      "bytes": 13,
+      "controls": [
+        7,
+        2,
+        2,
+        9
+      ],
+      "meaning": "store kind 7 (consumed assertion), authenticated substitution mode 2",
+      "sha256": "ad36faba0e298fd8d4d6b4c106c6fdbf7b9364d04af8451a572a75733657432e"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-07-mutation-03.bin",
+      "bytes": 13,
+      "controls": [
+        7,
+        3,
+        3,
+        10
+      ],
+      "meaning": "store kind 7 (consumed assertion), authenticated substitution mode 3",
+      "sha256": "285e192f10085700147540613f051c10a76e956dd9f94a6234ceb65e4d3f6039"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-07-mutation-04.bin",
+      "bytes": 13,
+      "controls": [
+        7,
+        4,
+        4,
+        0
+      ],
+      "meaning": "store kind 7 (consumed assertion), authenticated substitution mode 4",
+      "sha256": "680f9ba36ab31c90b648c3844aeede89e2264a836f74330f6dd24936d998ae2a"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-07-mutation-05.bin",
+      "bytes": 13,
+      "controls": [
+        7,
+        5,
+        5,
+        1
+      ],
+      "meaning": "store kind 7 (consumed assertion), authenticated substitution mode 5",
+      "sha256": "b4dc82cd6dcf99999fe28d9d1965177c8970b87ee69e4878fb01f790eac9669a"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-07-mutation-06.bin",
+      "bytes": 13,
+      "controls": [
+        7,
+        6,
+        6,
+        2
+      ],
+      "meaning": "store kind 7 (consumed assertion), authenticated substitution mode 6",
+      "sha256": "a34baa12c4223e9f38080c88cbcce5603b3bb2060885295c5ab799a020d2a9eb"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-07-mutation-07.bin",
+      "bytes": 13,
+      "controls": [
+        7,
+        7,
+        0,
+        3
+      ],
+      "meaning": "store kind 7 (consumed assertion), authenticated substitution mode 7",
+      "sha256": "0e74b22e6516b8c79c6c1de830dbba2aa02c257fca0faa42692d45002f79d13f"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-07-mutation-08.bin",
+      "bytes": 13,
+      "controls": [
+        7,
+        8,
+        1,
+        4
+      ],
+      "meaning": "store kind 7 (consumed assertion), authenticated substitution mode 8",
+      "sha256": "0c992abb2eda987eb619be2d67237e49c55417df22ed994e1419c4558b0f0e22"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-08-mutation-00.bin",
+      "bytes": 13,
+      "controls": [
+        8,
+        0,
+        1,
+        8
+      ],
+      "meaning": "store kind 8 (client access token), authenticated substitution mode 0",
+      "sha256": "bddf630ccf887c86065ba24781ef10927dae2d8a2feae443617cb127310d29ea"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-08-mutation-01.bin",
+      "bytes": 13,
+      "controls": [
+        8,
+        1,
+        2,
+        9
+      ],
+      "meaning": "store kind 8 (client access token), authenticated substitution mode 1",
+      "sha256": "73ead46e04290c91e3863dec3c22d125020c3823fa1766658069ec98f49c796b"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-08-mutation-02.bin",
+      "bytes": 13,
+      "controls": [
+        8,
+        2,
+        3,
+        10
+      ],
+      "meaning": "store kind 8 (client access token), authenticated substitution mode 2",
+      "sha256": "9ec658ed01c3ea37e5614f5b8514d9cd79fb280f6e74f5432119080577037fa6"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-08-mutation-03.bin",
+      "bytes": 13,
+      "controls": [
+        8,
+        3,
+        4,
+        0
+      ],
+      "meaning": "store kind 8 (client access token), authenticated substitution mode 3",
+      "sha256": "8b3dd3e3be56135fdcd0b1ee6a0b8d3b10498bd25488f32820f93ea6ba10db97"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-08-mutation-04.bin",
+      "bytes": 13,
+      "controls": [
+        8,
+        4,
+        5,
+        1
+      ],
+      "meaning": "store kind 8 (client access token), authenticated substitution mode 4",
+      "sha256": "2c2c5eced81426b43f170fb04091ba1954b5ba07b4b51e817b4a22bfe3f7298b"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-08-mutation-05.bin",
+      "bytes": 13,
+      "controls": [
+        8,
+        5,
+        6,
+        2
+      ],
+      "meaning": "store kind 8 (client access token), authenticated substitution mode 5",
+      "sha256": "5477c475251888ada1bd1395a783b25ee8698ede107f0b0ac6541d446017e2db"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-08-mutation-06.bin",
+      "bytes": 13,
+      "controls": [
+        8,
+        6,
+        0,
+        3
+      ],
+      "meaning": "store kind 8 (client access token), authenticated substitution mode 6",
+      "sha256": "5d1267f164ca45941839c5ec0f61359c4fc06a9054d77965fe815a705bc17d29"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-08-mutation-07.bin",
+      "bytes": 13,
+      "controls": [
+        8,
+        7,
+        1,
+        4
+      ],
+      "meaning": "store kind 8 (client access token), authenticated substitution mode 7",
+      "sha256": "56b15341f508bb3dcba238b22e47202429b2a1679ae55ef6643a14f69e1de16e"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerStoreFuzzTestsInputs/recordsAuthenticateNamespaceVersionRetentionAndPayload/kind-08-mutation-08.bin",
+      "bytes": 13,
+      "controls": [
+        8,
+        8,
+        2,
+        5
+      ],
+      "meaning": "store kind 8 (client access token), authenticated substitution mode 8",
+      "sha256": "2f0e5b522ecc238bd03cbf3f1c9ca4a7271fa3b4918202a03369984b8a2fa4e7"
     }
   ]
 }

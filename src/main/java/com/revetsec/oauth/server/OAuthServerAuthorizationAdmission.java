@@ -34,12 +34,12 @@ import static com.revetsec.oauth.server.OAuthServerAdmissionFailure.Reason.*;
 /** Exact registered redirect/resource/scope selection; produces no Location, interaction or credential. */
 final class OAuthServerAuthorizationAdmission {
 	private final @NonNull OAuthServerClientRegistration client;
-	private final @NonNull String redirect, resource, challenge, fingerprint;
+	private final @NonNull String redirect, resource, challenge, clientHash;
 	private final @Nullable String state;
 	private final @NonNull Set<@NonNull String> scopes;
-	private OAuthServerAuthorizationAdmission(@NonNull OAuthServerClientRegistration client, @NonNull String fingerprint, @NonNull String redirect,
+	private OAuthServerAuthorizationAdmission(@NonNull OAuthServerClientRegistration client, @NonNull String clientHash, @NonNull String redirect,
 			@NonNull String resource, @NonNull String challenge, @Nullable String state, @NonNull Set<@NonNull String> scopes) {
-		this.client = client; this.fingerprint = fingerprint; this.redirect = redirect; this.resource = resource; this.challenge = challenge;
+		this.client = client; this.clientHash = clientHash; this.redirect = redirect; this.resource = resource; this.challenge = challenge;
 		this.state = state; this.scopes = Set.copyOf(scopes);
 	}
 	static @NonNull OAuthServerAuthorizationAdmission admit(@NonNull OAuthServerRequest request,
@@ -74,15 +74,20 @@ final class OAuthServerAuthorizationAdmission {
 		OAuthServerClientRegistration client = selected.client();
 		if (!client.isAuthorizationCodePermitted()) throw failure(UNAUTHORIZED_CLIENT);
 		String redirect = request.required("redirect_uri");
-		if (!matchesRedirect(client, redirect, nativeLoopback, localhostInterop, localhostAnyPort)) throw OAuthServerRequest.invalid();
+		if (!matchesRedirect(client, redirect, nativeLoopback, localhostInterop, localhostAnyPort)) throw failure(REDIRECT_NOT_TRUSTED);
 		if (localhostAnyPort && !matchesRedirect(client, redirect, nativeLoopback, localhostInterop)) didUseLocalhostAnyPort.run();
 		if (!request.required("response_type").equals("code")) throw failure(UNSUPPORTED_RESPONSE_TYPE);
 		String mode = request.value("response_mode"); if (mode != null && !mode.equals("query")) throw OAuthServerRequest.invalid();
-		String challenge = request.required("code_challenge");
-		if (!request.required("code_challenge_method").equals("S256") || !challenge(challenge)) throw OAuthServerRequest.invalid();
-		String resource = request.required("resource");
-		Set<String> scopes = selectScopes(resource, request.value("scope"), client, serverResources, limits);
-		return new OAuthServerAuthorizationAdmission(client, selected.fingerprint(), redirect, resource, challenge, request.value("state"), scopes);
+		// An absent method means "plain" (RFC 7636 section 4.3), which protects nothing once the request is seen.
+		String challenge = request.value("code_challenge");
+		if (challenge == null || challenge.isEmpty() || !"S256".equals(request.value("code_challenge_method"))) throw failure(PKCE_REQUIRED);
+		if (!challenge(challenge)) throw OAuthServerRequest.invalid();
+		String resource = OAuthServerConfiguration.configuredResource(request.required("resource"), serverResources.keySet());
+		Set<String> server = serverResources.get(resource), allowed = client.getAllowedScopesByResource().get(resource);
+		if (server == null || allowed == null) throw failure(INVALID_TARGET);
+		Set<String> permitted = new LinkedHashSet<>(allowed); permitted.retainAll(server);
+		Set<String> scopes = selectScopes(request.value("scope"), permitted, limits);
+		return new OAuthServerAuthorizationAdmission(client, selected.clientHash(), redirect, resource, challenge, request.value("state"), scopes);
 	}
 	static @NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> checkedServerResources(
 			@NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> resources, @NonNull OAuthServerIngressLimits limits) {
@@ -127,21 +132,17 @@ final class OAuthServerAuthorizationAdmission {
 		int start = value.getScheme().length() + 3;
 		return value.toString().substring(0, start + end) + value.toString().substring(start + authority.length());
 	}
-	static @NonNull Set<@NonNull String> selectScopes(@NonNull String resource, @Nullable String requested,
-			@NonNull OAuthServerClientRegistration client,
-			@NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> serverResources, @NonNull OAuthServerIngressLimits limits) {
-		Set<String> server = serverResources.get(resource), allowed = client.getAllowedScopesByResource().get(resource);
-		if (server == null || allowed == null) throw failure(INVALID_TARGET);
-		// Server configuration is a trusted immutable snapshot checked before these helpers are wired into an engine.
-		Set<String> intersection = new LinkedHashSet<>(allowed); intersection.retainAll(server);
-		if (requested == null) { if (intersection.isEmpty()) throw failure(INVALID_SCOPE); return Set.copyOf(intersection); }
+	/** All permitted scopes when none are requested. A scope sent without a value is omitted (RFC 6749 section 3.1). */
+	static @NonNull Set<@NonNull String> selectScopes(@Nullable String requested, @NonNull Set<@NonNull String> permitted,
+			@NonNull OAuthServerIngressLimits limits) {
+		if (requested == null || requested.isEmpty()) { if (permitted.isEmpty()) throw failure(INVALID_SCOPE); return Set.copyOf(permitted); }
 		Set<String> selected = new LinkedHashSet<>(); int count = 0;
 		for (int start = 0; start <= requested.length();) {
 			int end = requested.indexOf(' ', start); if (end < 0) end = requested.length();
 			if (end == start || end - start > limits.scopeLength || ++count > limits.scopes) throw failure(INVALID_SCOPE);
 			String scope = requested.substring(start, end);
 			try { OAuthServerConfiguration.scope(scope); } catch (IllegalArgumentException exception) { throw failure(INVALID_SCOPE); }
-			if (!intersection.contains(scope)) throw failure(INVALID_SCOPE);
+			if (!permitted.contains(scope)) throw failure(INVALID_SCOPE);
 			selected.add(scope); if (end == requested.length()) break; start = end + 1;
 		}
 		return Set.copyOf(selected);
@@ -151,22 +152,7 @@ final class OAuthServerAuthorizationAdmission {
 		try { byte[] bytes = Base64Url.decode(value); try { return bytes.length == 32; } finally { Arrays.fill(bytes, (byte) 0); } }
 		catch (EncodingException exception) { return false; }
 	}
-	static void requireTokenGrant(@NonNull OAuthServerRequest request) {
-		if (request.endpoint() != OAuthServerRequest.Endpoint.TOKEN) throw OAuthServerRequest.invalid();
-		String grant = request.required("grant_type");
-		if (grant.equals("authorization_code")) {
-			request.required("code"); String verifier = request.required("code_verifier");
-			if (verifier.length() < 43 || verifier.length() > 128) throw OAuthServerRequest.invalid();
-			for (int i = 0; i < verifier.length(); i++) {
-				char c = verifier.charAt(i);
-				if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-						|| "-._~".indexOf(c) >= 0)) throw OAuthServerRequest.invalid();
-			}
-		} else if (grant.equals("refresh_token")) request.required("refresh_token");
-		else throw failure(UNSUPPORTED_GRANT_TYPE);
-		request.required("resource");
-	}
-	@NonNull String fingerprint() { return this.fingerprint; }
+	@NonNull String clientHash() { return this.clientHash; }
 	@NonNull OAuthServerClientRegistration client() { return this.client; }
 	@NonNull String redirect() { return this.redirect; }
 	@NonNull String resource() { return this.resource; }

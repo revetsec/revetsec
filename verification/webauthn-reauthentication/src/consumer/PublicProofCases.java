@@ -19,8 +19,9 @@ import com.revetsec.OperationBinding;
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
 import com.revetsec.StoreTimeObservation;
-import com.revetsec.json.JsonString;
+import com.revetsec.testkit.VirtualPasskeyDevice;
 import com.revetsec.webauthn.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -71,20 +72,22 @@ public final class PublicProofCases {
         var sealer=StateSealer.withActiveKey(SealingKey.fromBase64("test",Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes(java.nio.charset.StandardCharsets.US_ASCII)))).build();
         var rp=WebAuthnRelyingParty.withRelyingPartyId(RP).relyingPartyName("Public proof").allowedOrigins(Set.of(ORIGIN)).credentialNamespace(NS).store(store).stateSealer(sealer).recoveryGate(gate).build();
         OperationBinding binding=OperationBinding.fromTrustedPersistence(Base64.getUrlEncoder().withoutPadding().encodeToString("abcdefghijklmnopqrstuvwxyz012345".getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
-        SyntheticAuthenticator authenticator=new SyntheticAuthenticator(ACCOUNT);
+        VirtualPasskeyDevice device=VirtualPasskeyDevice.fromOrigin(ORIGIN);
         var registration=(WebAuthnRegistrationRequestResult.Prepared)rp.beginRegistrationResult(WebAuthnRegistrationOptions.withUserHandle(ACCOUNT).userName("test").userDisplayName("Test").build(),binding);
-        check(rp.completeRegistrationResult(registration.getRequest().getCeremonyId(),authenticator.registration(challenge(registration.getRequest())),binding)instanceof WebAuthnRegistrationResult.Succeeded,"real-enrollment");
+        var enrolled=rp.completeRegistrationResult(registration.getRequest().getCeremonyId(),device.create(registration.getRequest().getJson()).getBytes(StandardCharsets.UTF_8),binding);
+        check(enrolled instanceof WebAuthnRegistrationResult.Succeeded,"real-enrollment");byte[] credentialId=((WebAuthnRegistrationResult.Succeeded)enrolled).getRegistration().getCredentialId();
         var prepared=(WebAuthnAuthenticationRequestResult.Prepared)rp.beginReauthenticationResult(ACCOUNT,PURPOSE,binding);
-        byte[] response=authenticator.assertion(challenge(prepared.getRequest()),1);byte[] expected=mode==Mode.MUTATED_EXPECTED_A_TO_B?new byte[]{9,9,9}:ACCOUNT.clone();int callbacks=store.callbacks,mutations=store.mutations,reads=store.reads,closed=closes.get();
-        switch(mode){case UNAVAILABLE->store.refusal=WebAuthnStoreCommitResult.UNAVAILABLE;case UNKNOWN_NO_EFFECT->store.refusal=WebAuthnStoreCommitResult.UNKNOWN;case UNKNOWN_APPLIED->store.unknownApplied=true;case KNOWN_NOT_ADMITTED->{if(fault==JoinedFault.TIME_OUTAGE)store.after=()->store.timeUnavailable=true;else if(fault==JoinedFault.CLOSE_FAILURE)closeFailure.set(true);else store.after=()->allowed.set(false);}case CANCELLED->Thread.currentThread().interrupt();case MUTATED_EXPECTED_A_TO_B->store.after=()->System.arraycopy(ACCOUNT,0,expected,0,ACCOUNT.length);case MATCHING_EXPECTED_B_TO_A->store.after=()->Arrays.fill(expected,(byte)9);default->{}}
+        byte[] response=device.get(prepared.getRequest().getJson()).getBytes(StandardCharsets.UTF_8);byte[] expected=mode==Mode.MUTATED_EXPECTED_A_TO_B?new byte[]{9,9,9}:ACCOUNT.clone();int callbacks=store.callbacks,mutations=store.mutations,reads=store.reads,closed=closes.get();
+        switch(mode){case UNAVAILABLE->store.refusal=WebAuthnStoreCommitResult.UNAVAILABLE;case UNKNOWN_NO_EFFECT->store.refusal=WebAuthnStoreCommitResult.UNKNOWN;case UNKNOWN_APPLIED->store.unknownApplied=true;case KNOWN_NOT_ADMITTED->{if(fault==JoinedFault.TIME_OUTAGE)store.after=()->store.timeUnavailable=true;else if(fault==JoinedFault.CLOSE_FAILURE)closeFailure.set(true);else store.after=()->allowed.set(false);}case CANCELLED->Thread.currentThread().interrupt();case MUTATED_EXPECTED_A_TO_B->store.afterRead=()->System.arraycopy(ACCOUNT,0,expected,0,ACCOUNT.length);case MATCHING_EXPECTED_B_TO_A->store.after=()->Arrays.fill(expected,(byte)9);default->{}}
         WebAuthnReauthenticationResult result;
         try{result=rp.completeReauthenticationResult(expected,mode==Mode.REJECTED_CONTEXT?"other":PURPOSE,prepared.getRequest().getCeremonyId(),response,binding);if(mode==Mode.CANCELLED)check(Thread.currentThread().isInterrupted(),"interrupt-retained");}
         finally{if(mode==Mode.CANCELLED)check(Thread.interrupted(),"explicit-fixture-interrupt-clear");}
-        boolean committed=mode==Mode.SUCCESS||mode==Mode.REJECTED_CONTEXT||mode==Mode.UNKNOWN_APPLIED||mode==Mode.KNOWN_NOT_ADMITTED||mode==Mode.MUTATED_EXPECTED_A_TO_B||mode==Mode.MATCHING_EXPECTED_B_TO_A;
-        check(store.callbacks-callbacks==(mode==Mode.CANCELLED?0:1),"exact-callback-no-retry");check(store.mutations-mutations==(committed?2:0),"exact-physical-mutations");
+        boolean committed=mode==Mode.SUCCESS||mode==Mode.UNKNOWN_APPLIED||mode==Mode.KNOWN_NOT_ADMITTED||mode==Mode.MATCHING_EXPECTED_B_TO_A;
+        boolean refusedBeforeWriting=mode==Mode.CANCELLED||mode==Mode.REJECTED_CONTEXT||mode==Mode.MUTATED_EXPECTED_A_TO_B;
+        check(store.callbacks-callbacks==(refusedBeforeWriting?0:1),"exact-callback-no-retry");check(store.mutations-mutations==(committed?2:0),"exact-physical-mutations");
         switch(mode){
-            case SUCCESS,MATCHING_EXPECTED_B_TO_A->{check(result instanceof WebAuthnReauthenticationResult.Succeeded,"success");var proof=((WebAuthnReauthenticationResult.Succeeded)result).getReauthentication();check(proof.getCeremonyId().equals(prepared.getRequest().getCeremonyId()),"exact-ceremony");check(proof.getCredentialNamespace().equals(NS)&&proof.getRelyingPartyId().equals(RP)&&proof.getActionPurpose().equals(PURPOSE)&&MessageDigest.isEqual(proof.getUserHandle(),ACCOUNT),"exact-fact-scope");if(joined)check(Base64.getUrlEncoder().withoutPadding().encodeToString(proof.getCredentialId()).equals(authenticator.credentialId()),"exact-credential-id");consumeSelectedAction(proof);}
-            case REJECTED_CONTEXT,MUTATED_EXPECTED_A_TO_B->check(result instanceof WebAuthnReauthenticationResult.Rejected,mode==Mode.MUTATED_EXPECTED_A_TO_B?"entry-handle-alias-must-reject":"known-consumption-context-rejected");
+            case SUCCESS,MATCHING_EXPECTED_B_TO_A->{check(result instanceof WebAuthnReauthenticationResult.Succeeded,"success");var proof=((WebAuthnReauthenticationResult.Succeeded)result).getReauthentication();check(proof.getCeremonyId().equals(prepared.getRequest().getCeremonyId()),"exact-ceremony");check(proof.getCredentialNamespace().equals(NS)&&proof.getRelyingPartyId().equals(RP)&&proof.getActionPurpose().equals(PURPOSE)&&MessageDigest.isEqual(proof.getUserHandle(),ACCOUNT),"exact-fact-scope");if(joined)check(MessageDigest.isEqual(proof.getCredentialId(),credentialId),"exact-credential-id");consumeSelectedAction(proof);}
+            case REJECTED_CONTEXT,MUTATED_EXPECTED_A_TO_B->check(result instanceof WebAuthnReauthenticationResult.Rejected,mode==Mode.MUTATED_EXPECTED_A_TO_B?"entry-handle-alias-must-reject":"context-rejected-before-writing");
             case UNAVAILABLE,CANCELLED->check(result instanceof WebAuthnReauthenticationResult.Unavailable,"unavailable");
             case UNKNOWN_NO_EFFECT,UNKNOWN_APPLIED->check(result instanceof WebAuthnReauthenticationResult.Indeterminate,"unknown-without-proof");
             case KNOWN_NOT_ADMITTED->check(result instanceof WebAuthnReauthenticationResult.ReconciliationRequired,"known-withheld-without-proof");
@@ -97,12 +100,11 @@ public final class PublicProofCases {
     }
     /** A type-only source check; the real app also supplies session/context/target/one-use policy. */
     public static void consumeSelectedAction(WebAuthnReauthentication proof){check(proof.getActionPurpose().equals(PURPOSE),"selected-purpose");actions++;}
-    private static String challenge(WebAuthnBrowserRequest prepared){return prepared.getPublicKeyOptions().find("challenge").filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElseThrow();}
     private static void check(boolean condition,String name){assertions++;if(!condition)throw new AssertionError(name);}
     private enum Mode{SUCCESS,REJECTED_CONTEXT,UNAVAILABLE,UNKNOWN_NO_EFFECT,UNKNOWN_APPLIED,KNOWN_NOT_ADMITTED,CANCELLED,MUTATED_EXPECTED_A_TO_B,MATCHING_EXPECTED_B_TO_A}
     private static final class FaultStore implements WebAuthnStore {
-        final WebAuthnStore backing=InMemoryWebAuthnStore.fromLimits(128,1_048_576L);int callbacks,mutations,reads;WebAuthnStoreCommitResult refusal;boolean unknownApplied,timeUnavailable;Runnable after;
-        public WebAuthnStoreReadResult read(Set<WebAuthnStoreKey> keys,Duration remaining){this.reads++;var result=this.backing.read(keys,remaining);if(this.timeUnavailable&&result instanceof WebAuthnStoreReadResult.Available available){var snapshot=available.getSnapshot();return WebAuthnStoreReadResult.Available.fromSnapshot(WebAuthnStoreSnapshot.fromEntries(keys,snapshot.getEntries(),StoreTimeObservation.Unavailable.fromAdmission(snapshot.getTimeObservation().getAdmission())));}return result;}
+        final WebAuthnStore backing=InMemoryWebAuthnStore.fromLimits(128,1_048_576L);int callbacks,mutations,reads;WebAuthnStoreCommitResult refusal;boolean unknownApplied,timeUnavailable;Runnable after,afterRead;
+        public WebAuthnStoreReadResult read(Set<WebAuthnStoreKey> keys,Duration remaining){this.reads++;var result=this.backing.read(keys,remaining);if(this.afterRead!=null){Runnable action=this.afterRead;this.afterRead=null;action.run();}if(this.timeUnavailable&&result instanceof WebAuthnStoreReadResult.Available available){var snapshot=available.getSnapshot();return WebAuthnStoreReadResult.Available.fromSnapshot(WebAuthnStoreSnapshot.fromEntries(keys,snapshot.getEntries(),StoreTimeObservation.Unavailable.fromAdmission(snapshot.getTimeObservation().getAdmission())));}return result;}
         public WebAuthnStoreCommitReceipt compareAndCommit(WebAuthnStoreWrite write,Duration remaining){this.callbacks++;WebAuthnStoreCommitResult selected=this.refusal;this.refusal=null;if(selected!=null)return selected==WebAuthnStoreCommitResult.UNKNOWN?WebAuthnStoreCommitReceipt.unknownInstance():WebAuthnStoreCommitReceipt.fromRefusal(selected);var receipt=this.backing.compareAndCommit(write,remaining);if(receipt.getStatus()==WebAuthnStoreCommitResult.COMMITTED)this.mutations+=write.getMutations().size();if(this.after!=null){Runnable action=this.after;this.after=null;action.run();}if(this.unknownApplied){this.unknownApplied=false;return WebAuthnStoreCommitReceipt.unknownInstance();}return receipt;}
     }
 }

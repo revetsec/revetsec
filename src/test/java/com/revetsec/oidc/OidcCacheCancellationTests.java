@@ -27,7 +27,7 @@ final class OidcCacheCancellationTests extends DiscoveryCacheCancellationChecks 
         OidcProviderCache<OidcProviderMetadata> cache = new OidcProviderCache<>(server.getBaseUri(),
                 HttpExchange.fromHttpClient(TestTls.httpClient(), OutboundUriPolicy.defaultInstance(), false),
                 OutboundUriPolicy.defaultInstance(), false, Duration.ofSeconds(5), clock, OAuthObserver.disabledInstance(),
-                Duration.ofSeconds(1), Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ofSeconds(30), value -> value, System::nanoTime);
+                Duration.ofSeconds(1), Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ofSeconds(30), Duration.ofHours(12), value -> value, System::nanoTime);
         return cache::get;
     }
     @Override protected @NonNull String metadataPath() { return "/.well-known/openid-configuration"; }

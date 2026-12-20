@@ -16,6 +16,10 @@
 
 package com.revetsec.scim;
 
+import com.revetsec.internal.json.JsonCodec;
+import com.revetsec.internal.json.JsonDocument;
+import com.revetsec.internal.json.JsonLimits;
+import com.revetsec.internal.json.JsonParseResult;
 import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
@@ -42,12 +46,17 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Microsoft Entra ID request shapes through the public API with the Entra preset: Boolean strings and values created
- * for a {@code type eq} path, with the neighbouring input that stays refused.
+ * Microsoft Entra ID request shapes through the public API with the Entra preset: Boolean strings, values created for
+ * a {@code type eq} path, manager shapes, role display names and nulls for extension attributes outside their
+ * extension object, with the neighbouring input that stays refused.
  */
 class ScimEntraRequestTests {
 	private static final @NonNull String PATCH = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
 	private static final @NonNull String USER = ScimSchema.userInstance().getId();
+	private static final @NonNull String ENTERPRISE = ScimSchema.enterpriseUserInstance().getId();
+	private static final @NonNull String MANAGER = ENTERPRISE + ":manager";
+	private static final @NonNull String STORED_MANAGER = ",\"" + ENTERPRISE
+			+ "\":{\"department\":\"Sales\",\"manager\":{\"value\":\"boss-1\",\"$ref\":\"../Users/boss-1\",\"displayName\":\"Boss One\"}}";
 	private static final @NonNull ScimCompatibility ENTRA = ScimCompatibility.microsoftEntraIdInstance();
 	private static final @NonNull ScimResourceType TYPE = ScimTestResourceTypes.userWithEnterpriseInstance();
 	// None may be read as a Boolean. U+0131, U+017F and U+FF34 are letters that a Unicode or locale case mapping can
@@ -271,6 +280,353 @@ class ScimEntraRequestTests {
 			noTarget(patch(provider, contact, operation("Add", path, "x")), path);
 			assertTrue(succeeded(patch(provider, user(provider, ""), operation("Add", path, "x"))).isModified(), path);
 		}
+	}
+
+	@Test
+	void everyManagerShapeSetsTheManager() {
+		Map<String, Map<String, String>> shapes = Map.of(
+				"\"boss-2\"", Map.of("value", "boss-2"),
+				"{\"value\":\"boss-2\"}", Map.of("value", "boss-2"),
+				"[{\"value\":\"boss-2\"}]", Map.of("value", "boss-2"),
+				"[{\"$ref\":\"../Users/boss-2\",\"value\":\"boss-2\"}]", Map.of("value", "boss-2", "$ref", "../Users/boss-2"));
+		for (Map.Entry<String, Map<String, String>> shape : shapes.entrySet())
+			for (String operation : managerOperations(shape.getKey()))
+				for (String stored : List.of("", STORED_MANAGER)) {
+					ScimServiceProvider provider = provider(ENTRA, null, TYPE);
+					ScimPatchResult result = succeeded(patch(provider, user(provider, stored), operation));
+					// The old manager's reference and display name never stay with the new manager.
+					assertEquals(shape.getValue(), manager(result.getResource()), operation);
+					assertTrue(result.isModified(), operation);
+					// Authorization sees the qualified attribute whatever the request called it.
+					assertTrue(expressions(result.getRequestedAttributePaths()).contains(MANAGER), operation);
+					assertTrue(expressions(result.getSuppliedAttributePaths()).contains(MANAGER + ".value"), operation);
+					assertTrue(expressions(result.getModifiedAttributePaths()).containsAll(Set.of(MANAGER, MANAGER + ".value")), operation);
+				}
+	}
+
+	@Test
+	void anEmptyManagerRemovesTheManagerAndNothingElse() {
+		for (String shape : List.of("\"\"", "{\"value\":\"\"}", "{\"Value\":\"\"}", "[{\"value\":\"\"}]", "{\"value\":\"\",\"$ref\":\"\"}",
+				"{\"value\":\"\",\"$ref\":null,\"displayName\":\"\"}"))
+			for (String operation : managerOperations(shape)) {
+				ScimServiceProvider provider = provider(ENTRA, null, TYPE);
+				ScimPatchResult result = succeeded(patch(provider, user(provider, STORED_MANAGER), operation));
+				assertEquals(Map.of("department", "\"Sales\""), enterprise(result.getResource()), operation);
+				assertTrue(expressions(result.getRequestedAttributePaths()).contains(MANAGER), operation);
+				assertTrue(expressions(result.getModifiedAttributePaths()).contains(MANAGER), operation);
+				ScimResource without = user(provider, ",\"" + ENTERPRISE + "\":{\"department\":\"Sales\"}");
+				assertFalse(succeeded(patch(provider, without, operation)).isModified(), operation);
+			}
+	}
+
+	@Test
+	void managerShapesAreReadTheSameWayInResourceBodies() {
+		for (boolean replacement : List.of(false, true))
+			for (Map.Entry<String, Map<String, String>> shape : Map.of("\"boss-2\"", Map.of("value", "boss-2"),
+					"[{\"value\":\"boss-2\"}]", Map.of("value", "boss-2"), "\"\"", Map.<String, String>of(),
+					"{\"value\":\"\"}", Map.<String, String>of()).entrySet()) {
+				List<ScimCompatibilityFeature> used = new ArrayList<>();
+				ScimServiceProvider provider = provider(ENTRA, recording(used), TYPE);
+				ScimResource current = user(provider, STORED_MANAGER);
+				used.clear();
+				byte[] body = body(",\"" + ENTERPRISE + "\":{\"department\":\"Sales\",\"manager\":" + shape.getKey() + "}");
+				ScimResource resource = assertInstanceOf(ScimResourceParseResult.Succeeded.class, replacement
+						? provider.parseReplacementResult(TYPE, current, body) : provider.parseResourceResult(TYPE, body), shape.getKey()).getResource();
+				assertEquals(shape.getValue().isEmpty() ? Set.of("department") : Set.of("department", "manager"), enterprise(resource).keySet());
+				if (!shape.getValue().isEmpty() && !replacement)
+					assertEquals(shape.getValue(), manager(resource));
+				assertTrue(used.contains(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES), shape.getKey());
+			}
+	}
+
+	@Test
+	void otherManagerValuesAreStillRefused() {
+		ScimServiceProvider provider = provider(ENTRA, null, TYPE);
+		for (String value : List.of("[]", "[\"boss-2\"]", "[\"\"]", "[null]", "[[{\"value\":\"boss-2\"}]]",
+				"[{\"value\":\"boss-2\"},{\"value\":\"boss-3\"}]", "[{\"value\":\"boss-2\"},{\"value\":\"boss-2\"}]", "7", "true",
+				"\"bulkId:1\"", "{\"value\":[\"boss-2\"]}", "{\"value\":\"\",\"$ref\":\"../Users/boss-2\"}",
+				"{\"value\":\"\",\"displayName\":\"Boss Two\"}", "{\"value\":\"\",\"mail\":\"\"}", "{\"value\":\"boss-2\",\"mail\":\"boss@example.invalid\"}")) {
+			for (String operation : managerOperations(value))
+				assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, TYPE, operation), operation);
+			byte[] body = body(",\"" + ENTERPRISE + "\":{\"manager\":" + value + "}");
+			assertInstanceOf(ScimResourceParseResult.Rejected.class, provider.parseResourceResult(TYPE, body), value);
+			assertInstanceOf(ScimResourceParseResult.Rejected.class,
+					provider.parseReplacementResult(TYPE, user(provider, STORED_MANAGER), body), value);
+		}
+		for (String value : List.of("{\"value\":\"\",\"VALUE\":\"\"}", "{\"value\":\"\",\"VALUE\":\"boss-2\"}"))
+			for (String operation : managerOperations(value))
+				assertInstanceOf(ScimPatchParseResult.Rejected.class, parse(provider, TYPE, operation), operation);
+		// Only the manager attribute itself can be empty; its value sub-attribute cannot.
+		assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, TYPE, operation("Replace", MANAGER + ".value", "")));
+	}
+
+	@Test
+	void managerShapesNeedTheFeature() {
+		EnumSet<ScimCompatibilityFeature> features = EnumSet.allOf(ScimCompatibilityFeature.class);
+		features.remove(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES);
+		for (ScimCompatibility compatibility : List.of(ScimCompatibility.strictInstance(), ScimCompatibility.oktaInstance(),
+				ScimCompatibility.builder().features(features).build())) {
+			ScimServiceProvider provider = provider(compatibility, null, TYPE);
+			for (String value : List.of("\"boss-2\"", "[{\"value\":\"boss-2\"}]", "\"\"", "{\"value\":\"\"}"))
+				assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, TYPE,
+						"{\"op\":\"replace\",\"path\":\"" + MANAGER + "\",\"value\":" + value + "}"), value);
+			assertEquals(ScimErrorType.INVALID_PATH, unparsed(provider, TYPE,
+					"{\"op\":\"replace\",\"path\":\"manager\",\"value\":{\"value\":\"boss-2\"}}"));
+		}
+		ScimServiceProvider only = provider(ScimCompatibility.builder()
+				.features(Set.of(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES)).build(), null, TYPE);
+		assertEquals(Map.of("value", "boss-2"), manager(succeeded(patch(only, user(only, ""),
+				"{\"op\":\"replace\",\"path\":\"manager\",\"value\":\"boss-2\"}")).getResource()));
+	}
+
+	@Test
+	void noOtherAttributeAcceptsTheManagerShapes() {
+		ScimAttributeDefinition lookalike = ScimSchemas.attribute(ScimSchema.enterpriseUserInstance().getAttributes(), "manager").orElseThrow();
+		ScimSchema other = ScimSchema.withId("urn:example:hr").name("HR").attributes(List.of(lookalike)).build();
+		ScimResourceType type = extended(ScimSchema.userInstance(), ScimSchema.enterpriseUserInstance(), other);
+		ScimServiceProvider provider = provider(ENTRA, null, type, ScimResourceType.groupInstance());
+		for (String value : List.of("\"x\"", "\"\"", "[{\"value\":\"x\"}]"))
+			assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, type,
+					"{\"op\":\"Replace\",\"path\":\"urn:example:hr:manager\",\"value\":" + value + "}"), value);
+		for (String attribute : List.of("roles", "entitlements", "emails", "addresses", "name"))
+			for (String value : List.of("\"x\"", "\"\"", "[\"x\"]", "[\"\"]"))
+				assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, type,
+						"{\"op\":\"Add\",\"path\":\"" + attribute + "\",\"value\":" + value + "}"), attribute + value);
+		assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, type, "{\"op\":\"Replace\",\"path\":\"name\",\"value\":[{\"givenName\":\"x\"}]}"));
+		for (String value : List.of("\"u1\"", "\"\"", "[\"u1\"]", "{\"value\":\"\"}", "[{\"value\":\"\"}]"))
+			assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, ScimResourceType.groupInstance(),
+					"{\"op\":\"Add\",\"path\":\"members\",\"value\":" + value + "}"), value);
+	}
+
+	@Test
+	void theBarePathNamesTheManagerOnlyWhenNothingElseDefinesIt() {
+		ScimAttributeDefinition lookalike = ScimSchemas.attribute(ScimSchema.enterpriseUserInstance().getAttributes(), "manager").orElseThrow();
+		ScimSchema other = ScimSchema.withId("urn:example:hr").name("HR").attributes(List.of(lookalike)).build();
+		ScimSchema unrelated = ScimSchema.withId("urn:example:badge").name("Badge")
+				.attributes(List.of(ScimAttributeDefinition.withName("badge").build())).build();
+		String operation = "{\"op\":\"Add\",\"path\":\"manager\",\"value\":{\"value\":\"boss-2\"}}";
+		for (List<ScimSchema> extensions : List.of(List.<ScimSchema>of(), List.of(unrelated), List.of(other),
+				List.of(ScimSchema.enterpriseUserInstance(), other), List.of(other, ScimSchema.enterpriseUserInstance()))) {
+			ScimResourceType type = extended(ScimSchema.userInstance(), extensions.toArray(ScimSchema[]::new));
+			assertEquals(ScimErrorType.INVALID_PATH, unparsed(provider(ENTRA, null, type), type, operation));
+		}
+		ScimResourceType beside = extended(ScimSchema.userInstance(), unrelated, ScimSchema.enterpriseUserInstance());
+		assertEquals(MANAGER, parsed(provider(ENTRA, null, beside), beside, operation).getOperations().get(0)
+				.getAttributePath().orElseThrow().toScimString());
+		// An attribute of the core schema always wins, with its own rules.
+		ScimSchema core = ScimSchema.withId("urn:example:staff").name("Staff")
+				.attributes(List.of(ScimAttributeDefinition.withName("manager").build())).build();
+		ScimResourceType staff = extended(core, ScimSchema.enterpriseUserInstance());
+		ScimServiceProvider provider = provider(ENTRA, null, staff);
+		assertEquals("manager", parsed(provider, staff, operation("Add", "manager", "boss-2")).getOperations().get(0)
+				.getAttributePath().orElseThrow().toScimString());
+		assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, staff, operation));
+		// Nothing else becomes reachable without its schema.
+		ScimServiceProvider standard = provider(ENTRA, null, TYPE);
+		for (String path : List.of("manager.value", "manager.$ref", "manager[value eq \"boss-1\"]", "department", "managers", USER + ":manager"))
+			assertEquals(ScimErrorType.INVALID_PATH, unparsed(standard, TYPE, operation("Replace", path, "boss-2")), path);
+		assertEquals(ScimErrorType.INVALID_PATH, unparsed(standard, TYPE, "{\"op\":\"Add\",\"value\":{\"manager\":\"boss-2\"}}"));
+		assertInstanceOf(ScimFilterParseResult.Rejected.class, standard.parseFilterResult(TYPE, "manager.value eq \"boss-1\""));
+		// Remove takes the same path.
+		assertEquals(Set.of("department"), enterprise(succeeded(patch(standard, user(standard, STORED_MANAGER),
+				"{\"op\":\"Remove\",\"path\":\"Manager\"}")).getResource()).keySet());
+	}
+
+	@Test
+	void aRoleDisplayNameIsIgnoredAndTheRoleIsTheOneItsValueNames() {
+		String sent = "[{\"primary\":false,\"type\":\"AppRole\",\"displayName\":\"Administrator\",\"value\":\"reader\"},"
+				+ "{\"value\":\"writer\",\"display\":\"Writer\",\"DisplayName\":null}]";
+		List<Map<String, String>> expected = List.of(Map.of("primary", "false", "type", "AppRole", "value", "reader"),
+				Map.of("value", "writer", "display", "Writer"));
+		List<ScimCompatibilityFeature> used = new ArrayList<>();
+		ScimServiceProvider provider = provider(ENTRA, recording(used), TYPE);
+		assertEquals(expected, values(user(provider, ",\"roles\":" + sent), "roles"));
+		assertEquals(List.of(ScimCompatibilityFeature.ROLE_DISPLAY_NAME_IGNORED), used);
+		ScimResource current = user(provider, "");
+		assertEquals(expected, values(assertInstanceOf(ScimResourceParseResult.Succeeded.class,
+				provider.parseReplacementResult(TYPE, current, body(",\"roles\":" + sent))).getResource(), "roles"));
+		for (String operation : List.of("{\"op\":\"Add\",\"path\":\"roles\",\"value\":" + sent + "}",
+				"{\"op\":\"Replace\",\"value\":{\"roles\":" + sent + "}}")) {
+			ScimPatchResult result = succeeded(patch(provider, current, operation));
+			assertEquals(expected, values(result.getResource(), "roles"), operation);
+			for (Set<ScimAttributePath> paths : List.of(result.getRequestedAttributePaths(), result.getSuppliedAttributePaths()))
+				assertFalse(expressions(paths).contains("roles.displayName"), operation);
+		}
+		assertEquals(List.of(Map.of("value", "writer")), values(succeeded(patch(provider, user(provider, ",\"roles\":[{\"value\":\"reader\"}]"),
+				"{\"op\":\"Replace\",\"path\":" + text("roles[value eq \"reader\"]")
+						+ ",\"value\":{\"value\":\"writer\",\"displayName\":\"Writer\"}}")).getResource(), "roles"));
+	}
+
+	@Test
+	void aRoleDisplayNameNeverStandsInForTheRoleValue() {
+		ScimServiceProvider provider = provider(ENTRA, null, TYPE);
+		for (String role : List.of("{\"displayName\":\"Administrator\"}", "{\"type\":\"AppRole\",\"displayName\":\"Administrator\"}",
+				"{\"value\":\"\",\"displayName\":\"Administrator\"}", "{\"value\":null,\"displayName\":\"Administrator\"}",
+				"{\"display\":\"Administrator\",\"displayName\":\"Administrator\"}", "{\"value\":\"reader\",\"displayName\":7}",
+				"{\"value\":\"reader\",\"displayName\":{\"value\":\"admin\"}}", "{\"value\":\"reader\",\"displayName\":[\"admin\"]}",
+				"{\"value\":\"reader\",\"name\":\"Administrator\"}",
+				"{\"value\":\"reader\",\"displayName\":\"Administrator\",\"id\":\"admin\"}")) {
+			assertRoleRefused(provider, "roles", role);
+			assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, TYPE, "{\"op\":\"Replace\",\"path\":"
+					+ text("roles[value eq \"reader\"]") + ",\"value\":" + role + "}"), role);
+		}
+		for (String attribute : List.of("entitlements", "emails", "phoneNumbers", "ims"))
+			assertRoleRefused(provider, attribute, "{\"value\":\"reader\",\"displayName\":\"Administrator\"}");
+		for (String path : List.of("roles.displayName", "roles[displayName eq \"Administrator\"]", "roles[value eq \"reader\"].displayName"))
+			assertEquals(ScimErrorType.INVALID_PATH, unparsed(provider, TYPE, operation("Replace", path, "x")), path);
+	}
+
+	@Test
+	void ignoringARoleDisplayNameNeedsTheFeatureAndTheStandardUserSchema() {
+		String role = "{\"value\":\"reader\",\"displayName\":\"Reader\"}";
+		EnumSet<ScimCompatibilityFeature> features = EnumSet.allOf(ScimCompatibilityFeature.class);
+		features.remove(ScimCompatibilityFeature.ROLE_DISPLAY_NAME_IGNORED);
+		features.remove(ScimCompatibilityFeature.IGNORE_UNKNOWN_ATTRIBUTES);
+		for (ScimCompatibility compatibility : List.of(ScimCompatibility.strictInstance(), ScimCompatibility.oktaInstance(),
+				ScimCompatibility.builder().features(features).build()))
+			assertRoleRefused(provider(compatibility, null, TYPE), "roles", role);
+		ScimAttributeDefinition roles = ScimSchemas.attribute(ScimSchema.userInstance().getAttributes(), "roles").orElseThrow();
+		ScimSchema schema = ScimSchema.withId("urn:example:staff").name("Staff").attributes(List.of(roles)).build();
+		ScimResourceType staff = extended(schema);
+		ScimResourceType user = extended(ScimSchema.userInstance(), schema);
+		ScimServiceProvider provider = provider(ENTRA, null, user, staff);
+		assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, staff, "{\"op\":\"Add\",\"path\":\"roles\",\"value\":[" + role + "]}"));
+		assertEquals(ScimErrorType.INVALID_VALUE, unparsed(provider, user, "{\"op\":\"Add\",\"path\":\"urn:example:staff:roles\",\"value\":[" + role + "]}"));
+	}
+
+	@Test
+	void aTopLevelNullForAnExtensionAttributeChangesNothing() {
+		for (boolean replacement : List.of(false, true))
+			for (Map.Entry<String, Map<String, String>> sent : Map.of(
+					",\"department\":null,\"manager\":null", Map.<String, String>of(),
+					",\"Department\":null,\"EMPLOYEENUMBER\":null", Map.<String, String>of(),
+					",\"department\":null,\"" + ENTERPRISE + "\":{\"department\":\"Support\"}", Map.of("department", "\"Support\"")).entrySet()) {
+				List<ScimCompatibilityFeature> used = new ArrayList<>();
+				ScimServiceProvider provider = provider(ENTRA, recording(used), TYPE);
+				ScimResource current = user(provider, ",\"" + ENTERPRISE + "\":{\"department\":\"Sales\"}");
+				used.clear();
+				ScimResourceParseResult.Succeeded result = assertInstanceOf(ScimResourceParseResult.Succeeded.class, replacement
+						? provider.parseReplacementResult(TYPE, current, body(sent.getKey())) : provider.parseResourceResult(TYPE, body(sent.getKey())),
+						sent.getKey());
+				// Outside its extension object the null is no instruction: PUT clears an omitted department either way.
+				assertEquals(sent.getValue(), result.getResource().getExtension(ENTERPRISE).isEmpty() ? Map.of() : enterprise(result.getResource()), sent.getKey());
+				for (String name : result.getResource().getDocument().getMembers().keySet())
+					assertTrue(Set.of("schemas", "id", "userName", ENTERPRISE).contains(name), name);
+				assertTrue(used.contains(ScimCompatibilityFeature.TOP_LEVEL_EXTENSION_NULLS_IGNORED), sent.getKey());
+				assertEquals(sent.getValue().isEmpty() ? Set.of("userName") : Set.of("userName", ENTERPRISE + ":department"),
+						expressions(result.getSuppliedAttributePaths()), sent.getKey());
+			}
+	}
+
+	@Test
+	void everyWorkBudgetEitherReadsTheWholeBodyOrRefusesItAsTooLarge() {
+		JsonDocument document = assertInstanceOf(JsonParseResult.Succeeded.class, JsonCodec.parseResult(
+				body(",\"department\":null,\"manager\":null"), JsonLimits.scim(2_048, 1_000))).getDocument();
+		long budget = 1;
+		for (; ; budget++) {
+			ScimResourceParseResult result = ScimResources.create(TYPE, document, ENTRA, new ScimWork(budget), new Object());
+			if (result instanceof ScimResourceParseResult.Succeeded)
+				break;
+			assertSame(ScimError.requestTooLargeInstance(), assertInstanceOf(ScimResourceParseResult.Rejected.class, result).getError(), "Budget " + budget);
+		}
+		assertTrue(budget > ScimSchema.enterpriseUserInstance().getAttributes().size());
+	}
+
+	@Test
+	void onlyANullForARegisteredExtensionAttributeIsIgnoredAtTheTopLevel() {
+		ScimServiceProvider provider = provider(ENTRA, null, TYPE);
+		ScimResource current = user(provider, "");
+		for (String sent : List.of("\"department\":\"Sales\"", "\"department\":\"\"", "\"department\":false", "\"department\":[]",
+				"\"department\":{}", "\"manager\":\"boss-1\"", "\"manager\":{\"value\":\"boss-1\"}", "\"manager\":{\"value\":null}", "\"manager\":\"\"",
+				"\"unknown\":null", "\"manager.value\":null", "\"" + MANAGER + "\":null", "\"urn:example:staff\":null",
+				"\"department\":null,\"unknown\":null", "\"department\":null,\"manager\":\"boss-1\"", "\"name\":{\"department\":null}",
+				"\"emails\":[{\"value\":\"a@example.com\",\"department\":null}]")) {
+			assertEquals(ScimErrorType.INVALID_VALUE, refused(provider, TYPE, sent), sent);
+			assertEquals(ScimErrorType.INVALID_VALUE, assertInstanceOf(ScimResourceParseResult.Rejected.class,
+					provider.parseReplacementResult(TYPE, current, body("," + sent)), sent).getError().getErrorType().orElseThrow(), sent);
+		}
+		assertInstanceOf(ScimPatchParseResult.Rejected.class, parse(provider, TYPE, "{\"op\":\"Replace\",\"value\":{\"department\":null}}"));
+		// The name counts only while the resource type registers the extension that declares it.
+		ScimResourceType plain = extended(ScimSchema.userInstance());
+		ScimResourceType staff = extended(ScimSchema.userInstance(), ScimSchema.withId("urn:example:staff").name("Staff").attributes(List.of(
+				ScimAttributeDefinition.withName("badge").build())).build());
+		for (String name : List.of("department", "manager")) {
+			assertEquals(ScimErrorType.INVALID_VALUE, refused(provider(ENTRA, null, plain), plain, "\"" + name + "\":null"), name);
+			assertEquals(ScimErrorType.INVALID_VALUE, refused(provider(ENTRA, null, staff), staff, "\"" + name + "\":null"), name);
+		}
+		assertInstanceOf(ScimResourceParseResult.Succeeded.class, provider(ENTRA, null, staff).parseResourceResult(staff, body(",\"badge\":null")));
+		assertEquals(ScimErrorType.INVALID_VALUE, refused(provider(ENTRA, null, staff), staff, "\"badge\":\"7\""));
+	}
+
+	@Test
+	void ignoringATopLevelExtensionNullNeedsTheFeature() {
+		EnumSet<ScimCompatibilityFeature> features = EnumSet.allOf(ScimCompatibilityFeature.class);
+		features.remove(ScimCompatibilityFeature.TOP_LEVEL_EXTENSION_NULLS_IGNORED);
+		features.remove(ScimCompatibilityFeature.IGNORE_UNKNOWN_ATTRIBUTES);
+		for (ScimCompatibility compatibility : List.of(ScimCompatibility.strictInstance(), ScimCompatibility.oktaInstance(),
+				ScimCompatibility.builder().features(features).build()))
+			assertEquals(ScimErrorType.INVALID_VALUE, refused(provider(compatibility, null, TYPE), TYPE, "\"department\":null,\"manager\":null"));
+	}
+
+	private static @NonNull ScimErrorType refused(@NonNull ScimServiceProvider provider, @NonNull ScimResourceType type, @NonNull String fields) {
+		return assertInstanceOf(ScimResourceParseResult.Rejected.class, provider.parseResourceResult(type, body("," + fields)), fields)
+				.getError().getErrorType().orElseThrow();
+	}
+
+	private static void assertRoleRefused(@NonNull ScimServiceProvider provider, @NonNull String attribute, @NonNull String value) {
+		String field = "\"" + attribute + "\":[" + value + "]";
+		for (String operation : List.of("{\"op\":\"add\",\"path\":\"" + attribute + "\",\"value\":[" + value + "]}",
+				"{\"op\":\"replace\",\"value\":{" + field + "}}"))
+			assertInstanceOf(ScimPatchParseResult.Rejected.class, parse(provider, TYPE, operation), operation);
+		assertEquals(ScimErrorType.INVALID_VALUE, assertInstanceOf(ScimResourceParseResult.Rejected.class,
+				provider.parseResourceResult(TYPE, body("," + field)), value).getError().getErrorType().orElseThrow(), value);
+	}
+
+	/** One value for the manager in every place where a PATCH can carry it. */
+	private static @NonNull List<@NonNull String> managerOperations(@NonNull String value) {
+		List<String> operations = new ArrayList<>();
+		for (String kind : List.of("Add", "Replace")) {
+			for (String path : List.of("manager", "Manager", MANAGER, MANAGER.toUpperCase(Locale.ROOT)))
+				operations.add("{\"op\":\"" + kind + "\",\"path\":\"" + path + "\",\"value\":" + value + "}");
+			operations.add("{\"op\":\"" + kind + "\",\"value\":{\"" + ENTERPRISE + "\":{\"manager\":" + value + "}}}");
+			operations.add("{\"op\":\"" + kind + "\",\"value\":{\"" + MANAGER + "\":" + value + "}}");
+		}
+		return operations;
+	}
+
+	private static @NonNull ScimResourceType extended(@NonNull ScimSchema core, @NonNull ScimSchema @NonNull ... extensions) {
+		List<ScimSchemaExtension> registered = new ArrayList<>();
+		for (ScimSchema extension : extensions)
+			registered.add(ScimSchemaExtension.fromSchema(extension, false));
+		return ScimResourceType.withName(core.getName()).endpoint("/" + core.getName()).schema(core).schemaExtensions(registered).build();
+	}
+
+	private static @NonNull ScimObserver recording(@NonNull List<@NonNull ScimCompatibilityFeature> used) {
+		return new ScimObserver() {
+			@Override
+			public void didUseCompatibilityFeature(@NonNull ScimCompatibilityFeature feature) {
+				used.add(feature);
+			}
+		};
+	}
+
+	private static @NonNull ScimErrorType unparsed(@NonNull ScimServiceProvider provider, @NonNull ScimResourceType type, @NonNull String operation) {
+		return assertInstanceOf(ScimPatchParseResult.Rejected.class, parse(provider, type, operation), operation)
+				.getError().getErrorType().orElseThrow();
+	}
+
+	/** The stored Enterprise User members as JSON text. */
+	private static @NonNull Map<@NonNull String, @NonNull String> enterprise(@NonNull ScimResource resource) {
+		Map<String, String> members = new HashMap<>();
+		resource.getExtension(ENTERPRISE).orElseThrow().getMembers().forEach((name, value) -> members.put(name, value.toJson()));
+		return members;
+	}
+
+	private static @NonNull Map<@NonNull String, @NonNull String> manager(@NonNull ScimResource resource) {
+		Map<String, String> members = new HashMap<>();
+		ScimEnterpriseUser.fromResource(resource).getManager().orElseThrow().getMembers()
+				.forEach((name, value) -> members.put(name, assertInstanceOf(JsonString.class, value).getValue()));
+		return members;
 	}
 
 	private static void assertEveryCaseIsAccepted() {

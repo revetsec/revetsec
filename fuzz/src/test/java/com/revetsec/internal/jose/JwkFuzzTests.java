@@ -150,7 +150,7 @@ public class JwkFuzzTests {
 			Map.entry("ML-DSA-65", JwsAlgorithm.ML_DSA_65), Map.entry("ML-DSA-87", JwsAlgorithm.ML_DSA_87));
 
 	/**
-	 * The default JWKS limits (256 KiB, 100 keys), which {@link Jwks#fromJsonResult} uses too, and tight ones.
+	 * The default JWKS limits (1 MiB, 500 keys), which {@link Jwks#fromJsonResult} uses too, and tight ones.
 	 */
 	private static final List<SetLimits> SET_LIMITS = List.of(
 			new SetLimits(Limits.JWKS_RESPONSE_BODY_SIZE.getDefaultIntValue(), Limits.JWKS_KEY_COUNT.getDefaultIntValue()),

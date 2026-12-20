@@ -30,14 +30,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** MIG-04 WAR2 native payload and authenticated chunk/framing matrix; removed WAR1 corpus frames have no fallback. */
 final class WebAuthnMigrationCorruptionConformanceTests {
- @Test void corpusAndAllApplicablePositiveControls()throws Exception{verifyCorpus();for(Spec s:specs("WEBAUTHN"))if(s.format()==2){byte[] positive=frame(s,s.bytes(),"payload");if(retiredActive(s))assertThrows(WebAuthnRecordException.class,()->open(s,positive));else open(s,positive);}}
- @TestFactory @NonNull List<@NonNull DynamicTest> normalAuthenticatedCorruptions(){List<DynamicTest> tests=new ArrayList<>();for(Case c:cases("WEBAUTHN"))if(c.spec().format()==2&&!retiredActive(c.spec()))tests.add(DynamicTest.dynamicTest(c.name(),()->assertThrows(WebAuthnRecordException.class,()->open(c.spec(),frame(c.spec(),c.body(),c.op())))));return tests;}
+ @Test void corpusAndAllApplicablePositiveControls()throws Exception{verifyCorpus();for(Spec s:specs("WEBAUTHN"))if(s.format()==2){byte[] positive=frame(s,s.bytes(),"payload");if(retired(s))assertThrows(WebAuthnRecordException.class,()->open(s,positive));else open(s,positive);}}
+ @TestFactory @NonNull List<@NonNull DynamicTest> normalAuthenticatedCorruptions(){List<DynamicTest> tests=new ArrayList<>();for(Case c:cases("WEBAUTHN"))if(c.spec().format()==2&&!retired(c.spec()))tests.add(DynamicTest.dynamicTest(c.name(),()->assertThrows(WebAuthnRecordException.class,()->open(c.spec(),frame(c.spec(),c.body(),c.op())))));return tests;}
  @TestFactory @NonNull List<@NonNull DynamicTest> retiredWar1FramesHaveNoNormalFallback(){List<DynamicTest> tests=new ArrayList<>();for(Spec s:specs("WEBAUTHN"))if(s.format()==1)tests.add(DynamicTest.dynamicTest("MIG-04/no-fallback/"+s.name(),()->{
   byte[] old=frame(s,s.bytes(),"payload");var key=WebAuthnStoreKey.fromStoredForm(s.get("key"));var codec=new WebAuthnRecordCodecV2(sealer());
   assertThrows(WebAuthnRecordException.class,()->codec.open(key,old,CLOCK));assertThrows(WebAuthnRecordException.class,()->codec.openRecord(key,old,CLOCK));
   assertThrows(WebAuthnRecordException.class,()->new WebAuthnRecordCodec(sealer()).openAdmitted(key,old,CLOCK));
  }));return tests;}
- private static boolean retiredActive(@NonNull Spec spec){return spec.get("kind").equals("CREDENTIAL")&&spec.get("name").startsWith("active/");}
+ private static boolean retired(@NonNull Spec spec){return (spec.get("kind").equals("CREDENTIAL")&&spec.get("name").startsWith("active/"))||spec.get("kind").equals("ACCOUNT_CREDENTIAL_INDEX");}
  private static void open(@NonNull Spec s,byte @NonNull [] raw)throws Exception{
   try(var decoded=new WebAuthnRecordCodecV2(sealer()).openRecord(WebAuthnStoreKey.fromStoredForm(s.get("key")),raw,CLOCK)){assertNotNull(decoded);}
  }

@@ -153,7 +153,7 @@ public final class OidcTransactionAccess {
 		}
 		@Override public @NonNull String toString() { return "Completion{credentials=<redacted>}"; }
 	}
-	/** Credential-bearing refresh handle; public tokens are released only after optional ID-token validation. */
+	/** Credential-bearing refresh handle. Access and ID tokens reach the caller only after optional ID-token validation. */
 	@ThreadSafe
 	public static final class RefreshCompletion {
 		private final @Nullable String idToken;

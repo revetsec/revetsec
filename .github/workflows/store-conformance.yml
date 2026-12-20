@@ -26,11 +26,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
-          cache: maven
+          cache-jdk: true
+
+      - name: Locate Maven repository
+        id: maven
+        run: printf 'repository=%s\n' "$HOME/.m2/repository" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
+            setup-java-${{ runner.os }}-x64-maven-
+
+      - &exclude-revetsec
+        name: Keep locally built Revetsec artifacts out of the dependency cache
+        shell: bash
+        run: |
+          repository="$HOME/.m2/repository"
+          mkdir -p "$repository"
+          if [[ -d "$repository/com/revetsec" ]]; then
+            mv "$repository/com/revetsec" "$(mktemp -d)/"
+          fi
       - name: Install core and the test kit
         run: |
           mvn -B -ntp -Dmaven.javadoc.skip=true -Dmaven.test.skip=true install
@@ -39,13 +63,15 @@ jobs:
         run: sh store-conformance/consumer/test-module-path.sh
       - name: Run the packaged consumer suites
         env:
-          REVETSEC_STORE_TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/storekit_test
+          REVETSEC_STORE_TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports['5432'] }}/storekit_test
           REVETSEC_STORE_TEST_DB_USER: storekit_user
           REVETSEC_STORE_TEST_DB_PASSWORD: disposable
         run: mvn -B -ntp -f store-conformance/consumer/pom.xml -Ppostgresql test
       - name: Exercise transactional PostgreSQL back-channel logout
         env:
-          REVETSEC_STORE_TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/storekit_test
+          REVETSEC_STORE_TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports['5432'] }}/storekit_test
           REVETSEC_STORE_TEST_DB_USER: storekit_user
           REVETSEC_STORE_TEST_DB_PASSWORD: disposable
         run: mvn -B -ntp -f examples/postgresql-backchannel-logout/pom.xml verify
+
+      - *exclude-revetsec

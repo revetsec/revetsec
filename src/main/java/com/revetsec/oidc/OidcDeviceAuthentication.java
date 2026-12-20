@@ -55,8 +55,13 @@ public final class OidcDeviceAuthentication {
 	 * @since 1.1.0
 	 */
 	public void cancel() { this.grant.cancel(); }
-	/** Polls at most once, returning identity only after ID-token validation succeeds.
+	/** Polls at most once, returning identity only after ID-token validation succeeds. The provider's keys are loaded
+	 * first, unless usable keys are cached. If they are temporarily unavailable, nothing is sent and polling can continue.
 	 * @return poll outcome with a delay when polling may continue
+	 * @throws com.revetsec.jose.JwksUnavailableException if the keys cannot be loaded and the failure is lasting, or the
+	 * failure follows the token response; the grant is then finished. Also thrown, with reason {@code INTERRUPTED}, if the
+	 * thread is interrupted while the keys are loaded before the token request; nothing was sent, the grant stays open
+	 * and polling can continue
 	 * @since 1.1.0
 	 */
 	@CheckReturnValue

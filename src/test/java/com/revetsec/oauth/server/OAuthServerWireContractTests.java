@@ -50,6 +50,8 @@ final class OAuthServerWireContractTests {
   List<DynamicTest> tests = new ArrayList<>();
   for (java.lang.reflect.Field constant : Limits.class.getFields()) {
    if (!constant.getName().startsWith("AS_")) continue;
+   // A fixed limit, and the limits of OAuthIdentityAssertionPolicy.
+   if (constant.getName().equals("AS_CLIENT_ASSERTION_LIFETIME") || constant.getName().startsWith("AS_IDENTITY_")) continue;
    Limit row = (Limit)requireNonNull(constant.get(null)); String name = row.getName().substring("Issuer ".length());
    boolean duration = row.getUnit() == Unit.DURATION;
    List<Object> accepted = duration ? List.of(row.getFloorDuration(), row.getDefaultDuration(), row.getCapDuration())
@@ -75,7 +77,7 @@ final class OAuthServerWireContractTests {
     assertEquals(duration ? row.getDefaultDuration() : row.getDefaultIntValue(), OAuthServerSettings.class.getDeclaredField(name).get(settings));
    }));
   }
-  assertEquals(158, tests.size()); return tests.stream();
+  assertEquals(164, tests.size()); return tests.stream();
  }
  private static OAuthServerSettings.@NonNull Builder set(OAuthServerSettings.@NonNull Builder builder, @NonNull String name, @Nullable Object value, boolean duration) throws Exception {
   try { return (OAuthServerSettings.Builder)requireNonNull(OAuthServerSettings.Builder.class

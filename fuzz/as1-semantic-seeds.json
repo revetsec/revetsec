@@ -4,7 +4,7 @@
     "ingress": [
       "endpoint AUTHORIZATION/TOKEN/REVOCATION/INTROSPECTION",
       "method exact/wrong/lowercase/OPTIONS",
-      "form style0..17",
+      "form style0..35",
       "header variant0..17"
     ],
     "code": [
@@ -3086,6 +3086,486 @@
       "meaning": "Authorization state grammar/boundary carried by raw extension mode12",
       "sha256": "3d9c2c1f9b2e689cfd9ef83a7b1a09e99c3e6e2569ed3f4840eb936bc2b5ae2d",
       "bytes": 29
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e0-s18.bin",
+      "bytes": 17,
+      "controls": [
+        0,
+        0,
+        18,
+        0
+      ],
+      "meaning": "endpoint=0, form style=18: percent-encoded client secret in the form body",
+      "sha256": "d179ab40f7524272ce5ff595819eb930154d13805fdff05f44a5ba18e0941f66"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e0-s19.bin",
+      "bytes": 17,
+      "controls": [
+        0,
+        0,
+        19,
+        0
+      ],
+      "meaning": "endpoint=0, form style=19: empty client secret",
+      "sha256": "fe645b43fcf429514544d79a66de5a39b04b8d662e50b62272301b785e852a10"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e0-s20.bin",
+      "bytes": 17,
+      "controls": [
+        0,
+        0,
+        20,
+        0
+      ],
+      "meaning": "endpoint=0, form style=20: repeated client secret",
+      "sha256": "585ae20c5391c8dafaa51bb2a300a67700d679a4b5c6d762cb32663116a72610"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e0-s21.bin",
+      "bytes": 17,
+      "controls": [
+        0,
+        0,
+        21,
+        0
+      ],
+      "meaning": "endpoint=0, form style=21: client assertion",
+      "sha256": "87d3423910ebf0afa02729160e17ec3f0fbd9fbc9368cac5245037a7642168d3"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e0-s22.bin",
+      "bytes": 17,
+      "controls": [
+        0,
+        0,
+        22,
+        0
+      ],
+      "meaning": "endpoint=0, form style=22: client secret and client assertion",
+      "sha256": "36c88b03374f96a6723409741554f0863b4b2b0fe85130d6d8883c8a7e1fc097"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s18.bin",
+      "bytes": 17,
+      "controls": [
+        1,
+        0,
+        18,
+        0
+      ],
+      "meaning": "endpoint=1, form style=18: percent-encoded client secret in the form body",
+      "sha256": "fba03b272fc74ecc4fb7d379734fa7c166211211d2203f818dbc5466414bb5c1"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s19.bin",
+      "bytes": 17,
+      "controls": [
+        1,
+        0,
+        19,
+        0
+      ],
+      "meaning": "endpoint=1, form style=19: empty client secret",
+      "sha256": "53fdb71bc7dabb606c92c09c244238e88a940d873b3047d7a4726b81a8f9b9a2"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s20.bin",
+      "bytes": 17,
+      "controls": [
+        1,
+        0,
+        20,
+        0
+      ],
+      "meaning": "endpoint=1, form style=20: repeated client secret",
+      "sha256": "f2ad5168f4dc84c81c691dc948405abff555c0d40dde0a7d1b54a642425da7ab"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s21.bin",
+      "bytes": 17,
+      "controls": [
+        1,
+        0,
+        21,
+        0
+      ],
+      "meaning": "endpoint=1, form style=21: client assertion",
+      "sha256": "824642646178ea392bbdb565a8fa5d27d0a53e7941a4cd6c8a85300eae697bde"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s22.bin",
+      "bytes": 17,
+      "controls": [
+        1,
+        0,
+        22,
+        0
+      ],
+      "meaning": "endpoint=1, form style=22: client secret and client assertion",
+      "sha256": "39a82ce3cf2c0c0d88ebbdf078dcd9ad5161b35bf1a412ab0c2482c0c0c31339"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e2-s18.bin",
+      "bytes": 17,
+      "controls": [
+        2,
+        0,
+        18,
+        0
+      ],
+      "meaning": "endpoint=2, form style=18: percent-encoded client secret in the form body",
+      "sha256": "d8c9b73ec675efc59b8ea7ef7706d57d0cb858ade6f3f19992bd888a892e4994"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e2-s19.bin",
+      "bytes": 17,
+      "controls": [
+        2,
+        0,
+        19,
+        0
+      ],
+      "meaning": "endpoint=2, form style=19: empty client secret",
+      "sha256": "4da21e5a89465849b305cfe1e090bd9de177c849efe5c201a8c5669cf6cf78c3"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e2-s20.bin",
+      "bytes": 17,
+      "controls": [
+        2,
+        0,
+        20,
+        0
+      ],
+      "meaning": "endpoint=2, form style=20: repeated client secret",
+      "sha256": "0b53a3eb409f531a85016d653022aa476dcf95978c7159a59ad69838ff88941f"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e2-s21.bin",
+      "bytes": 17,
+      "controls": [
+        2,
+        0,
+        21,
+        0
+      ],
+      "meaning": "endpoint=2, form style=21: client assertion",
+      "sha256": "4a94c95326a9f74ed27aebb368ada3a22b4b673e40ad28b99444def403172af6"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e2-s22.bin",
+      "bytes": 17,
+      "controls": [
+        2,
+        0,
+        22,
+        0
+      ],
+      "meaning": "endpoint=2, form style=22: client secret and client assertion",
+      "sha256": "31bd767d530b80e0801f3b809eab44c2f36bb871c709e1d7491e0636fc9579c4"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e3-s18.bin",
+      "bytes": 17,
+      "controls": [
+        3,
+        0,
+        18,
+        0
+      ],
+      "meaning": "endpoint=3, form style=18: percent-encoded client secret in the form body",
+      "sha256": "bf474eb9b994b143425402577000a7d76564fdc622f2e9421231189642361418"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e3-s19.bin",
+      "bytes": 17,
+      "controls": [
+        3,
+        0,
+        19,
+        0
+      ],
+      "meaning": "endpoint=3, form style=19: empty client secret",
+      "sha256": "64c324e99cc09f306ce5fef111469e1cc0699230b47d865ed826de230dad42b2"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e3-s20.bin",
+      "bytes": 17,
+      "controls": [
+        3,
+        0,
+        20,
+        0
+      ],
+      "meaning": "endpoint=3, form style=20: repeated client secret",
+      "sha256": "e7b3d6c0881bde90e268e1fd655fb3094e1ea8611d6562dcbb1efa9bba2e0896"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e3-s21.bin",
+      "bytes": 17,
+      "controls": [
+        3,
+        0,
+        21,
+        0
+      ],
+      "meaning": "endpoint=3, form style=21: client assertion",
+      "sha256": "beafca198d69d5ec4071bcc3c5ec459afd933423b3ae956442dc2e1b75712e4d"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e3-s22.bin",
+      "bytes": 17,
+      "controls": [
+        3,
+        0,
+        22,
+        0
+      ],
+      "meaning": "endpoint=3, form style=22: client secret and client assertion",
+      "sha256": "40854b9fa238db687205f0df84e359d80fe550566a3a16b3ac756bd9b859c452"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s18-basic.bin",
+      "bytes": 17,
+      "controls": [
+        1,
+        0,
+        18,
+        1
+      ],
+      "meaning": "endpoint=1, form style=18: percent-encoded client secret in the form body, together with an Authorization header",
+      "sha256": "41eeede8a2351767dd99711ad1d7c8dbff428f628dbadc46ea97303aefed5f6c"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e2-s18-basic.bin",
+      "bytes": 17,
+      "controls": [
+        2,
+        0,
+        18,
+        1
+      ],
+      "meaning": "endpoint=2, form style=18: percent-encoded client secret in the form body, together with an Authorization header",
+      "sha256": "1d34c517158b27a37d5fd2c704f464cd28d7b6f8534c9c2bb70fb8ccd7bbed4b"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s21-basic.bin",
+      "bytes": 17,
+      "controls": [
+        1,
+        0,
+        21,
+        1
+      ],
+      "meaning": "endpoint=1, form style=21: client assertion, together with an Authorization header",
+      "sha256": "e58df58b509a1d3333b26dd7ae659d058a28d8d5618e3d77fb09dff05c67244d"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s23.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        23,
+        0
+      ],
+      "meaning": "endpoint=1, form style=23: client_credentials alone",
+      "sha256": "364d67a880e5ba86e8f95b037f599f4be627eb806c34be45b4caf64cbc1c83d2"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s24.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        24,
+        0
+      ],
+      "meaning": "endpoint=1, form style=24: client_credentials with client ID, secret and scope",
+      "sha256": "247728e499d62d76d345f68031f824fbfb72f7e14aa709abda0b4f2462e3f411"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s25.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        25,
+        0
+      ],
+      "meaning": "endpoint=1, form style=25: client_credentials with a code",
+      "sha256": "25f2002366f1c6842944e1791bef096071a302717fca54cc77a942290d88b485"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s26.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        26,
+        0
+      ],
+      "meaning": "endpoint=1, form style=26: client_credentials with a redirect URI",
+      "sha256": "62cc978fc106d188ba5018bb5e5fd36125562e8ed1f3a0c26f8bbdb8dbd419dd"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s27.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        27,
+        0
+      ],
+      "meaning": "endpoint=1, form style=27: client_credentials with a code verifier",
+      "sha256": "a8bb3b28e8fbfeeb69b71520bde9289a2a35e506eaaa044bf9cd95d937d5f767"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s28.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        28,
+        0
+      ],
+      "meaning": "endpoint=1, form style=28: client_credentials with a refresh token",
+      "sha256": "2b88dbcefbcdc48a0b2a37892a2f32bb81f5a9ebdac336c81c3c105260a18a9a"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s29.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        29,
+        0
+      ],
+      "meaning": "endpoint=1, form style=29: client_credentials with an assertion",
+      "sha256": "177979871e6f979a0809290bce9daf9f5951d2fb7a2eb57596c71921c29f7262"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s30.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        30,
+        0
+      ],
+      "meaning": "endpoint=1, form style=30: client_credentials with empty fields of other grants",
+      "sha256": "e267b8e414fc3352f0615e098960f6e7e23296cc89849af9f8d3c9169916eebc"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s31.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        31,
+        0
+      ],
+      "meaning": "endpoint=1, form style=31: client_credentials followed by a space",
+      "sha256": "c27a17dc028eac34ed122c96ae548e89d75686e5d5650ac0b0f128da1236eaf0"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s32.bin",
+      "bytes": 20,
+      "controls": [
+        1,
+        0,
+        32,
+        0
+      ],
+      "meaning": "endpoint=1, form style=32: client_credentials with arbitrary further fields",
+      "sha256": "4720dc1e3a1286a2efd2bdaa752a0fceb9a9ec5e6ac909a6b922e94b79cab0ff"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s33.bin",
+      "bytes": 24,
+      "controls": [
+        1,
+        0,
+        33,
+        0
+      ],
+      "meaning": "endpoint=1, form style=33: arbitrary grant type",
+      "sha256": "eb4d61639aa5bc6822cc669d099b62af33279a7bd7ebd64e52f4adde9120de3d"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s34.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        34,
+        0
+      ],
+      "meaning": "endpoint=1, form style=34: complete code redemption",
+      "sha256": "330712c02de07b21e707765528dce2b5f25257685b868dd466b7e14275ecb20e"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s35.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        35,
+        0
+      ],
+      "meaning": "endpoint=1, form style=35: complete refresh request",
+      "sha256": "4e66780b706b3a1ea60e448d61a390c7ee8715a6396c6a208daec554b545be73"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s23-basic.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        23,
+        1
+      ],
+      "meaning": "endpoint=1, form style=23: client_credentials alone, together with an Authorization header",
+      "sha256": "1986f86803327325dbab9268a9796a3314b56b8ce2b7cdae38d84a5db19ec9ec"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e1-s24-basic.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        24,
+        1
+      ],
+      "meaning": "endpoint=1, form style=24: client_credentials with client ID, secret and scope, together with an Authorization header",
+      "sha256": "ce4a19f7e61c7d6945accb5255201783fe9d4e095b567ad2de40a720008b8fbb"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e2-s23.bin",
+      "bytes": 9,
+      "controls": [
+        2,
+        0,
+        23,
+        0
+      ],
+      "meaning": "endpoint=2, form style=23: client_credentials alone",
+      "sha256": "a35170a64315d2cff7f16448d58dcdb052e078cd4e4a033fc7adac68d3d47113"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerIngressFuzzTestsInputs/rawRequestsMatchIndependentGrammar/e3-s23.bin",
+      "bytes": 9,
+      "controls": [
+        3,
+        0,
+        23,
+        0
+      ],
+      "meaning": "endpoint=3, form style=23: client_credentials alone",
+      "sha256": "c31a10924c76c05527080342629da2de76aaca5477af779463b17164f78b60bb"
     }
   ]
 }

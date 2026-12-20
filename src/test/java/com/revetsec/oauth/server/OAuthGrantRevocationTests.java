@@ -158,7 +158,7 @@ final class OAuthGrantRevocationTests {
  private static @NonNull OAuthServerClientRegistration resourceClient(@NonNull Set<@NonNull String> allowed,boolean browser) {
   var b=OAuthServerClientRegistration.withClientId("resource").configurationVersion("r1")
    .authentication(OAuthServerClientAuthentication.fromClientSecretVerifier((id,secret,budget)->java.util.Arrays.equals(secret,"secret".getBytes(StandardCharsets.UTF_8))))
-   .authorizationCodePermitted(browser).introspectionResources(allowed);
+   .authorizationCodePermitted(browser).introspectionResources(browser?Set.of():allowed);
   if(browser)b=b.redirectUris(List.of(URI.create(REDIRECT))).allowedScopesByResource(resources());return b.build();
  }
  private static @NonNull OAuthServerRequest endpoint(OAuthServerRequest.@NonNull Endpoint ep,@NonNull String token,@NonNull Map<@NonNull String,@NonNull String> extra,@Nullable String basic) {
@@ -214,10 +214,9 @@ final class OAuthGrantRevocationTests {
   revocations(3).revokeGrant(record(OAuthStoreKey.Kind.GRANT).text("id"),deadline());assertSame(row,entry(OAuthStoreKey.Kind.GRANT));assertTrue(requireNonNull(this.store.lastTransaction).getMutations().isEmpty());
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> wrongBindingsCannotPoisonGrant() {
-  return Stream.of("client","fingerprint","resource","subject","issuer","scope","iat","exp","sub","client_id","aud").map(binding->test(binding,()->{
+  return Stream.of("client","resource","subject","issuer","scope","iat","exp","sub","client_id","aud").map(binding->test(binding,()->{
    var f=new OAuthGrantRevocationTests();var issued=f.issued();String jwt=token(issued);OAuthServerClientRegistration c=client();Map<String,String> extra=Map.of();
    if(binding.equals("client")){c=client("other","v1",false);extra=Map.of("client_id","other");}
-   else if(binding.equals("fingerprint"))c=client("client","v2",false);
    else if(binding.equals("resource"))extra=Map.of("resource",RESOURCE+"/wrong");
    else if(binding.equals("subject"))f.coordinator.revokeSubject("subject",deadline());
    else if(binding.equals("issuer"))f.coordinator.revokeAll(deadline());
@@ -261,18 +260,19 @@ final class OAuthGrantRevocationTests {
   assertFalse(response.toString().contains("subject"));assertFalse(introspection().toString().contains("subject"));assertFalse(revocations(3).toString().contains("subject"));
  }
  @Test void managedIntrospectionChecksEndpointCallerAndOptionalResourceBeforeClaims() {
-  String jwt=token(issued());var engine=introspection();var keys=managedKeys();
+  String jwt=token(issued()),other=RESOURCE+"/wrong";var engine=introspection();var keys=managedKeys();
+  var machines=new OAuthClientTokenStatus(this.coordinator,this.codec,status(),LIMITS,new OAuthServerClientSelection((id,budget)->Optional.empty(),LIMITS,null),Map.of(),3);Set<String> users=Set.of(RESOURCE,other);
   OAuthServerClientRepository allowed=(id,budget)->Optional.of(resourceClient(Set.of(RESOURCE),false));
   var selected=endpoint(OAuthServerRequest.Endpoint.INTROSPECTION,jwt,Map.of("resource",RESOURCE),"resource:secret");
-  assertTrue(json(engine.introspect(selected,allowed,RESOURCE,keys,deadline()).body()).find("active")
+  for(String named:new String[]{RESOURCE,null})assertTrue(json(engine.introspect(selected,allowed,named,users,machines,keys,deadline()).body()).find("active")
    .map(value->((com.revetsec.json.JsonBoolean)value).getValue()).orElseThrow());
-  var mismatch=endpoint(OAuthServerRequest.Endpoint.INTROSPECTION,jwt,Map.of("resource",RESOURCE+"/wrong"),"resource:secret");
-  inactive(engine.introspect(mismatch,allowed,RESOURCE,keys,deadline()));
+  var mismatch=endpoint(OAuthServerRequest.Endpoint.INTROSPECTION,jwt,Map.of("resource",other),"resource:secret");
+  inactive(engine.introspect(mismatch,(id,budget)->Optional.of(resourceClient(users,false)),other,users,machines,keys,deadline()));
   admission(OAuthServerAdmissionFailure.Reason.INVALID_REQUEST,()->engine.introspect(
-   endpoint(OAuthServerRequest.Endpoint.REVOCATION,jwt,Map.of(),"resource:secret"),allowed,RESOURCE,keys,deadline()));
-  for(var caller:List.of(resourceClient(Set.of(RESOURCE),true),resourceClient(Set.of(RESOURCE+"/wrong"),false)))
+   endpoint(OAuthServerRequest.Endpoint.REVOCATION,jwt,Map.of(),"resource:secret"),allowed,RESOURCE,users,machines,keys,deadline()));
+  for(var caller:List.of(resourceClient(Set.of(RESOURCE),true),resourceClient(Set.of(other),false)))
    admission(OAuthServerAdmissionFailure.Reason.UNAUTHORIZED_CLIENT,()->engine.introspect(
-    selected,(id,budget)->Optional.of(caller),RESOURCE,keys,deadline()));
+    selected,(id,budget)->Optional.of(caller),RESOURCE,users,machines,keys,deadline()));
  }
  @Test void managedEncoderConveniencePathSignsWithoutAStoreSession() {
   issued();var encoder=new OAuthTokenResponse.Encoder(ISSUER,managedKeys(),32768,16384);
@@ -284,7 +284,7 @@ final class OAuthGrantRevocationTests {
   return Stream.of("public","wrong-secret","wrong-resource","browser","unknown").map(kind->test(kind,()->{
    var f=new OAuthGrantRevocationTests();String jwt=token(f.issued());int reads=f.store.reads;var req=endpoint(OAuthServerRequest.Endpoint.INTROSPECTION,jwt,Map.of(),kind.equals("public")?null:kind.equals("wrong-secret")?"resource:wrong":"resource:secret");
    var caller=kind.equals("public")?client():resourceClient(Set.of(kind.equals("wrong-resource")?RESOURCE+"/other":RESOURCE),kind.equals("browser"));
-   admission(kind.equals("public")||kind.equals("wrong-secret")||kind.equals("unknown")?OAuthServerAdmissionFailure.Reason.INVALID_CLIENT:OAuthServerAdmissionFailure.Reason.UNAUTHORIZED_CLIENT,
+   admission(kind.equals("unknown")?OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT:kind.equals("public")||kind.equals("wrong-secret")?OAuthServerAdmissionFailure.Reason.INVALID_CLIENT:OAuthServerAdmissionFailure.Reason.UNAUTHORIZED_CLIENT,
     ()->f.introspection().introspect(req,(id,b)->kind.equals("unknown")?Optional.empty():Optional.of(caller),RESOURCE,keys(),deadline()));assertEquals(reads,f.store.reads);
   }));
  }
@@ -333,7 +333,8 @@ final class OAuthGrantRevocationTests {
  }
  @Test void conflictReauthenticatesClientAndCannotDestroyUnderChangedRegistration() {
   var one=issued();this.store.conflicts=1;int[] calls={0};var before=Map.copyOf(this.store.rows);
-  ordinary(revocations(3).revoke(endpoint(OAuthServerRequest.Endpoint.REVOCATION,refresh(one),Map.of(),null),(id,b)->Optional.of(client("client",++calls[0]==1?"v1":"v2",false)),keys(),deadline()));assertEquals(2,calls[0]);assertEquals(before,this.store.rows);
+  admission(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->revocations(3).revoke(endpoint(OAuthServerRequest.Endpoint.REVOCATION,refresh(one),Map.of(),null),(id,b)->Optional.of(client("client","v1",++calls[0]>1)),keys(),deadline()));
+  assertEquals(2,calls[0]);assertEquals(before,this.store.rows);
  }
  @Test void trustedGrantRevocationAlsoTerminatesPendingAuthorization() {
   String code=code(true,client()),id=record(OAuthStoreKey.Kind.GRANT).text("id");revocations(3).revokeGrant(id,deadline());assertEquals("DENIED",record(OAuthStoreKey.Kind.GRANT).text("status"));admission(OAuthServerAdmissionFailure.Reason.INVALID_GRANT,()->redeem(code));
@@ -405,7 +406,7 @@ final class OAuthGrantRevocationTests {
   }));
  }
  @Test void invalidClientCannotRevokeKnownOrUnknownTokens() {
-  var one=issued();var before=Map.copyOf(this.store.rows);for(String t:List.of(refresh(one),"bad"))admission(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->revocations(3).revoke(endpoint(OAuthServerRequest.Endpoint.REVOCATION,t,Map.of(),null),(id,b)->Optional.empty(),keys(),deadline()));assertEquals(before,this.store.rows);
+  var one=issued();var before=Map.copyOf(this.store.rows);for(String t:List.of(refresh(one),"bad"))admission(OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT,()->revocations(3).revoke(endpoint(OAuthServerRequest.Endpoint.REVOCATION,t,Map.of(),null),(id,b)->Optional.empty(),keys(),deadline()));assertEquals(before,this.store.rows);
  }
  @Test void trustedConflictExhaustionIsUnavailableAndNeverAdvancesEpoch() {
   issued();String id=record(OAuthStoreKey.Kind.GRANT).text("id");var before=Map.copyOf(this.store.rows);int commits=this.store.commits;this.store.conflicts=5;failed(OAuthStoreFailure.Reason.UNAVAILABLE,()->revocations(3).revokeGrant(id,deadline()));assertEquals(before,this.store.rows);assertEquals(commits+3,this.store.commits);

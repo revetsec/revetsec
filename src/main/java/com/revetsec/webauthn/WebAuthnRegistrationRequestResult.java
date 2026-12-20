@@ -35,7 +35,9 @@ public abstract sealed class WebAuthnRegistrationRequestResult permits
     static @NonNull WebAuthnRegistrationRequestResult prepared(@NonNull WebAuthnBrowserRequest request) {
         return new Prepared(request);
     }
-    static @NonNull WebAuthnRegistrationRequestResult rejected() { return new Rejected(); }
+    static @NonNull WebAuthnRegistrationRequestResult rejected(@NonNull WebAuthnRejectionReason reason) {
+        return new Rejected(reason);
+    }
     static @NonNull WebAuthnRegistrationRequestResult unavailable() { return UNAVAILABLE; }
     static @NonNull WebAuthnRegistrationRequestResult indeterminate() { return INDETERMINATE; }
     static @NonNull WebAuthnRegistrationRequestResult reconciliationRequired() { return RECONCILIATION_REQUIRED; }
@@ -57,11 +59,13 @@ public abstract sealed class WebAuthnRegistrationRequestResult permits
     /** Enrollment policy did not admit the approved account.
      * @since 1.0.0 */
     @Immutable public static final class Rejected extends WebAuthnRegistrationRequestResult {
-        private Rejected() { }
-        /** Returns a fixed reason.
+        private final @NonNull WebAuthnRejectionReason reason;
+        private Rejected(@NonNull WebAuthnRejectionReason reason) { this.reason = requireNonNull(reason); }
+        /** Returns the first check that failed, for server logs and metrics only. Do not send it to the browser:
+         * it can reveal whether a credential or an account exists.
          * @return rejection reason
          * @since 1.0.0 */
-        public @NonNull WebAuthnRejectionReason getReason() { return WebAuthnRejectionReason.REJECTED; }
+        public @NonNull WebAuthnRejectionReason getReason() { return this.reason; }
     }
     /** Storage or admission was unavailable.
      * @since 1.0.0 */

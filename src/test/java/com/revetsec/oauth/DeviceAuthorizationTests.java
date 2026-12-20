@@ -142,7 +142,7 @@ final class DeviceAuthorizationTests {
 			assertRetry(grant, DeviceTokenPollResult.RetryReason.SLOW_DOWN, 10);
 			advance(now, 10);
 			unavailable.set(true);
-			assertRetry(grant, DeviceTokenPollResult.RetryReason.CLIENT_ASSERTION_KEY_UNAVAILABLE, 10);
+			assertRetry(grant, DeviceTokenPollResult.RetryReason.CLIENT_ASSERTION_UNAVAILABLE, 10);
 			assertEquals(1, server.getHitCount("/token"));
 			unavailable.set(false);
 			advance(now, 9);
@@ -297,6 +297,29 @@ final class DeviceAuthorizationTests {
 		}
 	}
 
+	// GitHub reports a disabled device flow this way.
+	@Test void aDeviceRequestErrorSentWithHttp200IsARejection() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var client = client(metadata(server));
+			var options = TokenRequestOptions.builder().build();
+			for (var example : Map.of("{\"error\":\"device_flow_disabled\",\"error_uri\":\"https://docs.example/\"}", OAuthEndpointError.UNRECOGNIZED,
+					"{\"error\":\"unauthorized_client\",\"device_code\":\"\"}", OAuthEndpointError.UNAUTHORIZED_CLIENT).entrySet()) {
+				server.script("/device", TestHttpsServer.Script.fromResponse(json(200, example.getKey())));
+				assertEquals(example.getValue(), assertInstanceOf(DeviceAuthorizationResult.Rejected.class,
+						client.beginDeviceAuthorizationResult(options)).getError());
+			}
+			server.script("/device", TestHttpsServer.Script.fromResponse(json(200, "{\"error\":\"temporarily_unavailable\"}")));
+			assertTrue(assertThrows(OAuthErrorResponseException.class, () -> client.beginDeviceAuthorizationResult(options)).isTemporaryCondition());
+			// An error beside device instructions or a token, or one that names nothing, is contradictory.
+			for (String body : List.of("{\"error\":\"unauthorized_client\"," + INSTRUCTIONS.substring(1), "{\"error\":null," + INSTRUCTIONS.substring(1),
+					"{\"error\":\"unauthorized_client\"," + TOKENS.substring(1), "{\"error\":\"\"}", "{\"error\":1}", "{}", "[]")) {
+				server.script("/device", TestHttpsServer.Script.fromResponse(json(200, body)));
+				assertEquals(OAuthException.Reason.ENDPOINT_RESPONSE_MALFORMED, assertThrows(OAuthResponseException.class,
+						() -> client.beginDeviceAuthorizationResult(options), body).getReason());
+			}
+		}
+	}
+
 	@Test void deviceRequestReservesTheDeviceCodeAndSendsRequestResourcesWithUnencodedBasic() throws Exception {
 		try (var server = TestHttpsServer.start()) {
 			server.script("/device", TestHttpsServer.Script.fromResponse(json(200, INSTRUCTIONS)));
@@ -357,7 +380,7 @@ final class DeviceAuthorizationTests {
 			var client = OAuthClient.withIssuer(server.getBaseUri().toString()).clientId("terminal")
 					.clientAuthentication(ClientAuthentication.noneInstance()).httpClient(TestTls.httpClient()).clock(clock)
 					.minimumTimeToLive(Duration.ofSeconds(30)).defaultTimeToLive(Duration.ofSeconds(30))
-					.discoveryCooldown(Duration.ofSeconds(30)).build();
+					.discoveryCooldown(Duration.ofSeconds(30)).discoveryMaximumStaleness(Duration.ZERO).build();
 			var metadata = metadata(server);
 			String document = "{\"issuer\":\"" + server.getBaseUri() + "\",\"token_endpoint\":\"" + server.uri("/token")
 					+ "\",\"device_authorization_endpoint\":\"" + server.uri("/device") + "\"}";
@@ -660,8 +683,8 @@ final class DeviceAuthorizationTests {
 	@Test void deviceErrorsDecideThePollOnHttp200AndEvery4xx() throws Exception {
 		try (var server = TestHttpsServer.start()) {
 			for (int status : List.of(200, 400, 401, 403, 404, 422, 428, 429, 499)) {
-				// An access token beside the error is never released.
-				String tokens = ",\"access_token\":\"TEST-ONLY\",\"token_type\":\"Bearer\"}";
+				// An access token beside the error is never released. On HTTP 200 it makes the answer malformed (below).
+				String tokens = status == 200 ? "}" : ",\"access_token\":\"TEST-ONLY\",\"token_type\":\"Bearer\"}";
 				server.script("/token", TestHttpsServer.Script.fromSequence(List.of(
 						json(status, "{\"error\":\"authorization_pending\"" + tokens),
 						json(status, "{\"error\":\"slow_down\"" + tokens),
@@ -691,20 +714,40 @@ final class DeviceAuthorizationTests {
 		}
 	}
 
-	@Test void serverErrorsAndUnrecognizedErrorsStillFinishTheGrantWithAnException() throws Exception {
+	@Test void anyOtherErrorOnHttp200RejectsTheGrant() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			for (var example : Map.of("invalid_grant", OAuthEndpointError.INVALID_GRANT, "AUTHORIZATION_PENDING", OAuthEndpointError.UNRECOGNIZED,
+					"incorrect_device_code", OAuthEndpointError.UNRECOGNIZED).entrySet()) {
+				server.script("/token", TestHttpsServer.Script.fromResponse(json(200, "{\"error\":\"" + example.getKey() + "\"}")));
+				var now = new AtomicLong();
+				var grant = timed(server, now);
+				advance(now, 5);
+				assertEquals(example.getValue(), assertInstanceOf(DeviceTokenPollResult.Rejected.class, grant.pollResult()).getError());
+				assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, grant.pollResult()).getReason());
+			}
+			assertEquals(3, server.getHitCount("/token"));
+		}
+	}
+
+	@Test void serverErrorsAndMalformedErrorsStillFinishTheGrantWithAnException() throws Exception {
 		try (var server = TestHttpsServer.start()) {
 			List<TestHttpsServer.Response> responses = new java.util.ArrayList<>();
 			for (String code : List.of("authorization_pending", "slow_down", "access_denied", "authorization_declined", "expired_token"))
 				for (int status : List.of(500, 502, 503)) responses.add(json(status, "{\"error\":\"" + code + "\"}"));
-			// HTTP 200 with any other error, with and without credentials beside it.
-			for (String error : List.of("\"invalid_grant\"", "\"AUTHORIZATION_PENDING\"", "\"pending\"", "\"\"", "null", "1"))
-				for (String rest : List.of("}", "," + TOKENS.substring(1))) responses.add(json(200, "{\"error\":" + error + rest));
-			for (var response : responses) {
+			responses.add(json(200, "{\"error\":\"temporarily_unavailable\"}"));
+			int endpointErrors = responses.size();
+			// HTTP 200 with an error that names nothing, or with credentials beside an error, a pending one included.
+			for (String error : List.of("\"\"", "null", "1")) responses.add(json(200, "{\"error\":" + error + "}"));
+			for (String error : List.of("\"authorization_pending\"", "\"access_denied\"", "\"invalid_grant\"", "\"\"", "null"))
+				responses.add(json(200, "{\"error\":" + error + "," + TOKENS.substring(1)));
+			for (int index = 0; index < responses.size(); index++) {
+				var response = responses.get(index);
 				server.script("/token", TestHttpsServer.Script.fromResponse(response));
 				var now = new AtomicLong();
 				var grant = timed(server, now);
 				advance(now, 5);
-				assertThrows(OAuthErrorResponseException.class, grant::pollResult);
+				if (index < endpointErrors) assertThrows(OAuthErrorResponseException.class, grant::pollResult);
+				else assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED, assertThrows(OAuthResponseException.class, grant::pollResult).getReason());
 				assertEquals(DeviceTokenPollResult.Reason.FINISHED, assertInstanceOf(DeviceTokenPollResult.Closed.class, grant.pollResult()).getReason());
 			}
 			// No error member and no credentials.

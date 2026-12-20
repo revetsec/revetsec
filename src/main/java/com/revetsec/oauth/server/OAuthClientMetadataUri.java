@@ -27,9 +27,17 @@ import static java.util.Objects.requireNonNull;
 final class OAuthClientMetadataUri {
  private OAuthClientMetadataUri() {}
  static @NonNull URI clientId(@NonNull String id, @NonNull OAuthClientMetadataPolicy policy, int cap) {
-  requireNonNull(policy); OAuthServerConfiguration.text(id, cap);
-  URI uri = URI.create(id); checked(uri);
+  requireNonNull(policy); URI uri = wellFormed(id, cap);
   if (!policy.getEnabled()) throw OAuthServerConfiguration.invalid();
+  var allowed = policy.getAllowedOrigins();
+  if (allowed.isPresent() && allowed.orElseThrow().stream().noneMatch(origin -> sameOrigin(origin, uri)))
+   throw OAuthServerConfiguration.invalid();
+  return uri;
+ }
+ /** The form alone, for work that does not fetch. Whether the policy would fetch the document is not decided here. */
+ static @NonNull URI wellFormed(@NonNull String id, int cap) {
+  OAuthServerConfiguration.text(id, cap);
+  URI uri = URI.create(id); checked(uri);
   String path = uri.getRawPath();
   if (path == null || path.isEmpty()) throw OAuthServerConfiguration.invalid();
   try {
@@ -38,9 +46,15 @@ final class OAuthClientMetadataUri {
    if (decoded.indexOf('\\') >= 0) throw OAuthServerConfiguration.invalid();
    OAuthServerConfiguration.text(decoded, OAuthServerConfiguration.MAXIMUM_URI_LENGTH);
   } catch (EncodingException failure) { throw OAuthServerConfiguration.invalid(); }
-  var allowed = policy.getAllowedOrigins();
-  if (allowed.isPresent() && allowed.orElseThrow().stream().noneMatch(origin -> sameOrigin(origin, uri)))
-   throw OAuthServerConfiguration.invalid();
+  return uri;
+ }
+ /**
+  * The key-set address of a client. It must have the origin of the client ID: whoever controls that origin already decides who
+  * the client is, and a document can therefore not make the issuer fetch from any other host.
+  */
+ static @NonNull URI keySet(@NonNull String keySet, @NonNull String clientId, int cap) {
+  URI uri = wellFormed(keySet, cap);
+  if (!sameOrigin(URI.create(clientId), uri)) throw OAuthServerConfiguration.invalid();
   return uri;
  }
  static void origin(@NonNull URI uri) {

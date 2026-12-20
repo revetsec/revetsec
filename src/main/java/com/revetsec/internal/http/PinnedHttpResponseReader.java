@@ -31,7 +31,7 @@ import java.util.Map;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Bounded HTTP/1.1 response admission for one anonymous metadata GET. It performs no I/O itself. A live TLS
+ * Bounded HTTP/1.1 response admission for one anonymous GET of a metadata document or key set. It performs no I/O itself. A live TLS
  * adapter must return minus one only on authenticated TLS end-of-stream, and honor the same deadline while
  * waiting. Every callback is checked before and after it returns. Only200 admits a JSON document body; redirects
  * reject, and other final statuses carry an empty body for the caller's protocol decision. Informational responses
@@ -45,6 +45,8 @@ final class PinnedHttpResponseReader {
  static final int MAXIMUM_HEADER_FIELDS = 128;
  static final int MAXIMUM_INFORMATIONAL_RESPONSES = 4;
  static final int MAXIMUM_FRAMING_BYTES = 65536;
+ /** The largest body of any kind. Together with the framing it stays well below what the TLS channel may carry. */
+ static final int MAXIMUM_BODY_BYTES = 65536;
 
  @FunctionalInterface
  interface ByteReader {
@@ -53,18 +55,26 @@ final class PinnedHttpResponseReader {
 
  private final @NonNull ByteReader reader;
  private final @NonNull Deadline deadline;
+ private final @NonNull ResponseProfile profile;
  private final int maximumDocumentBytes;
  private int wireBytes;
 
- private PinnedHttpResponseReader(@NonNull ByteReader reader, int maximumDocumentBytes, @NonNull Deadline deadline) {
+ private PinnedHttpResponseReader(@NonNull ByteReader reader, @NonNull ResponseProfile profile, int maximumBytes, @NonNull Deadline deadline) {
   this.reader = requireNonNull(reader);
-  this.maximumDocumentBytes = Limits.CIMD_MAXIMUM_DOCUMENT_BYTES.require(maximumDocumentBytes);
+  this.profile = requireNonNull(profile);
+  if (maximumBytes < 1 || maximumBytes > MAXIMUM_BODY_BYTES) throw new IllegalArgumentException("The body limit is out of range.");
+  this.maximumDocumentBytes = maximumBytes;
   this.deadline = requireNonNull(deadline);
  }
 
  static @NonNull RawResponse read(@NonNull ByteReader reader, int maximumDocumentBytes,
    @NonNull Deadline deadline, long exchangeStartedNanos) throws HttpExchangeException {
-  return new PinnedHttpResponseReader(reader, maximumDocumentBytes, deadline).response(exchangeStartedNanos);
+  return read(reader, ResponseProfile.METADATA, Limits.CIMD_MAXIMUM_DOCUMENT_BYTES.require(maximumDocumentBytes), deadline, exchangeStartedNanos);
+ }
+
+ static @NonNull RawResponse read(@NonNull ByteReader reader, @NonNull ResponseProfile profile, int maximumBytes,
+   @NonNull Deadline deadline, long exchangeStartedNanos) throws HttpExchangeException {
+  return new PinnedHttpResponseReader(reader, profile, maximumBytes, deadline).response(exchangeStartedNanos);
  }
 
  private @NonNull RawResponse response(long started) throws HttpExchangeException {
@@ -95,7 +105,7 @@ final class PinnedHttpResponseReader {
    throw new HttpExchangeException(HttpExchangeException.Kind.CONTENT_ENCODING);
   @Nullable String type = single(headers, "content-type");
   @Nullable MediaType media = type == null ? null : MediaType.parse(type).orElse(null);
-  if (media == null || !ResponseProfile.METADATA.accepts(media))
+  if (media == null || !this.profile.accepts(media))
    throw new HttpExchangeException(HttpExchangeException.Kind.MEDIA_TYPE);
 
   byte[] body;

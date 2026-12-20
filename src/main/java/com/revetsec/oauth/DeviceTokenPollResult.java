@@ -62,8 +62,12 @@ public abstract sealed class DeviceTokenPollResult {
 		/** The provider asked the client to increase its polling interval. */ SLOW_DOWN,
 		/** The discovery endpoint returned a temporary failure. */ DISCOVERY_UNAVAILABLE,
 		/** Discovery is temporarily holding back new requests. */ DISCOVERY_ATTEMPT_LIMIT,
-		/** The signing key for client authentication was unavailable before submission. */ CLIENT_ASSERTION_KEY_UNAVAILABLE,
+		/** The client assertion could not be obtained before submission: its signing key or its provider was unavailable, or the
+		 * supplied assertion had expired.
+		 * @since 1.2.0 */ CLIENT_ASSERTION_UNAVAILABLE,
 		/** The application clock was unavailable before submission. */ CLOCK_UNAVAILABLE,
+		/** The provider's ID-token signing keys could not be loaded before submission.
+		 * @since 1.2.0 */ SIGNING_KEYS_UNAVAILABLE,
 		/** A transport failure interrupted discovery or polling. A submitted token request increases the retry interval. */ NETWORK_FAILURE
 	}
 

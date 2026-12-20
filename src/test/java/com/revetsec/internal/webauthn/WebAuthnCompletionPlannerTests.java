@@ -25,6 +25,7 @@ import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
 import com.revetsec.internal.encoding.Base64Url;
 import com.revetsec.webauthn.WebAuthnRecoveryGate;
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import com.revetsec.webauthn.WebAuthnStore;
 import com.revetsec.webauthn.WebAuthnStoreCommitResult;
 import com.revetsec.webauthn.WebAuthnStoreEntry;
@@ -84,7 +85,7 @@ final class WebAuthnCompletionPlannerTests {
         var pending = registration();
         var first = first(pending);
         var inspected = planner.inspectRegistration(first, CEREMONY_ID, BINDING,
-                registrationJson(pair), CLOCK).orElseThrow();
+                registrationJson(pair), CLOCK);
         var keys = inspected.expandedKeys();
         var expanded = expanded(first, keys, Map.of(
                 credentialKey(), WebAuthnStoreEntry.Absent.confirmed(),
@@ -120,7 +121,7 @@ final class WebAuthnCompletionPlannerTests {
         var planner = planner();
         var first = first(registration());
         var inspected = planner.inspectRegistration(first, CEREMONY_ID, BINDING,
-                registrationJson(pair), CLOCK).orElseThrow();
+                registrationJson(pair), CLOCK);
         var keys = inspected.expandedKeys();
         var base = Map.<WebAuthnStoreKey, WebAuthnStoreEntry>of(
                 credentialKey(), WebAuthnStoreEntry.Absent.confirmed(),
@@ -130,7 +131,7 @@ final class WebAuthnCompletionPlannerTests {
                 planner.prepareRegistration(inspected, expanded(first, keys, base), CLOCK).status());
 
         byte[] changedChallenge = CHALLENGE.clone(); changedChallenge[0] ^= 1;
-        var swapped = WebAuthnCeremonyState.registration(CEREMONY_ID, changedChallenge, BINDING,
+        var swapped = WebAuthnCeremonyState.registration(WebAuthnCeremonyState.Kind.REGISTRATION, CEREMONY_ID, changedChallenge, BINDING,
                 Set.of("https://" + RP), HANDLE, NOW, NOW.plusSeconds(300));
         Map<WebAuthnStoreKey, WebAuthnStoreEntry> switched = new HashMap<>(base);
         switched.put(fenceKey(), present(new byte[] {2}, fence(true)));
@@ -145,10 +146,10 @@ final class WebAuthnCompletionPlannerTests {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         var planner = planner();
         var first = first(authentication());
-        var inspected = planner.inspectAuthentication(first, CEREMONY_ID, BINDING,
-                assertionJson(pair.getPrivate(), 8), CLOCK).orElseThrow();
+        var inspected = planner.inspectAuthentication(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, null, null, null, first, CEREMONY_ID, BINDING,
+                assertionJson(pair.getPrivate(), 8), CLOCK);
         var keys = inspected.expandedKeys();
-        var stored = WebAuthnCredentialState.checked(ID, HANDLE, new byte[16], edKey(pair), -8, 7, false, false, true);
+        var stored = WebAuthnCredentialState.checked(ID, HANDLE, new byte[16], edKey(pair), -8, 7, false, false, true, false);
         var credential = new WebAuthnCredentialRecordCodec(NAMESPACE, RP, records()).encode(stored, NOW);
         var expanded = expanded(first, keys, Map.of(
                 credentialKey(), present(new byte[] {5}, credential.sealedBytes()),
@@ -170,13 +171,13 @@ final class WebAuthnCompletionPlannerTests {
         assertEquals(WebAuthnCompletionPlanner.Preparation.Status.REJECTED,
                 planner.prepareAuthentication(inspected, revoked, CLOCK).status());
 
-        var stale = planner.inspectAuthentication(first, CEREMONY_ID, BINDING,
-                assertionJson(pair.getPrivate(), 7), CLOCK).orElseThrow();
-        assertEquals(WebAuthnCompletionPlanner.Preparation.Status.COUNTER_RISK,
-                planner.prepareAuthentication(stale, expanded, CLOCK).status());
+        var stale = planner.inspectAuthentication(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, null, null, null, first, CEREMONY_ID, BINDING,
+                assertionJson(pair.getPrivate(), 7), CLOCK);
+        assertEquals(WebAuthnRejectionReason.COUNTER_RISK,
+                planner.prepareAuthentication(stale, expanded, CLOCK).reason());
         KeyPair attacker = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
-        var invalidSignature = planner.inspectAuthentication(first, CEREMONY_ID, BINDING,
-                assertionJson(attacker.getPrivate(), 8), CLOCK).orElseThrow();
+        var invalidSignature = planner.inspectAuthentication(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, null, null, null, first, CEREMONY_ID, BINDING,
+                assertionJson(attacker.getPrivate(), 8), CLOCK);
         assertEquals(WebAuthnCompletionPlanner.Preparation.Status.REJECTED,
                 planner.prepareAuthentication(invalidSignature, expanded, CLOCK).status());
     }
@@ -187,8 +188,10 @@ final class WebAuthnCompletionPlannerTests {
         var pinned = WebAuthnCeremonyState.accountReauthentication(CEREMONY_ID, CHALLENGE,
                 BINDING, Set.of("https://" + RP), new byte[] {9}, "transfer", NOW,
                 NOW.plusSeconds(300));
-        assertTrue(planner().inspectAuthentication(first(pinned), CEREMONY_ID, BINDING,
-                assertionJson(pair.getPrivate(), 8), CLOCK).isEmpty());
+        assertEquals(WebAuthnRejectionReason.ACCOUNT_MISMATCH, assertThrows(WebAuthnResponseException.class,
+                () -> planner().inspectAuthentication(WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION, new byte[] {9}, "transfer", null,
+                        first(pinned), CEREMONY_ID, BINDING,
+                        assertionJson(pair.getPrivate(), 8), CLOCK)).reason());
     }
 
     @Test void runnerCommitsVerifiedRegistrationOnlyAfterBothReadsAndWithholdsProofOnUnknown()
@@ -197,7 +200,7 @@ final class WebAuthnCompletionPlannerTests {
         var planner = planner();
         var first = first(registration());
         var inspected = planner.inspectRegistration(first, CEREMONY_ID, BINDING,
-                registrationJson(pair), CLOCK).orElseThrow();
+                registrationJson(pair), CLOCK);
         var expanded = expanded(first, inspected.expandedKeys(), Map.of(
                 credentialKey(), WebAuthnStoreEntry.Absent.confirmed(),
                 indexKey(), WebAuthnStoreEntry.Absent.confirmed(),
@@ -247,9 +250,9 @@ final class WebAuthnCompletionPlannerTests {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         var planner = planner();
         var first = first(authentication());
-        var inspected = planner.inspectAuthentication(first, CEREMONY_ID, BINDING,
-                assertionJson(pair.getPrivate(), 8), CLOCK).orElseThrow();
-        var stored = WebAuthnCredentialState.checked(ID, HANDLE, new byte[16], edKey(pair), -8, 7, false, false, true);
+        var inspected = planner.inspectAuthentication(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, null, null, null, first, CEREMONY_ID, BINDING,
+                assertionJson(pair.getPrivate(), 8), CLOCK);
+        var stored = WebAuthnCredentialState.checked(ID, HANDLE, new byte[16], edKey(pair), -8, 7, false, false, true, false);
         var expanded = expanded(first, inspected.expandedKeys(), Map.of(
                 credentialKey(), present(new byte[] {5}, new WebAuthnCredentialRecordCodec(
                         NAMESPACE, RP, records()).encode(stored, NOW).sealedBytes()),
@@ -259,7 +262,7 @@ final class WebAuthnCompletionPlannerTests {
         AtomicInteger writes = new AtomicInteger();
         var runner = runner(first, expanded, WebAuthnStoreCommitResult.COMMITTED,
                 reads, writes, new AtomicLong());
-        var completion = runner.completeAuthenticationFact(CEREMONY_ID, BINDING,
+        var completion = runner.completeAuthenticationFact(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, null, null, null, CEREMONY_ID, BINDING,
                 assertionJson(pair.getPrivate(), 8));
         assertEquals(WebAuthnCompletionRunner.Outcome.COMMITTED_NO_PROOF, completion.outcome());
         assertEquals(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION,
@@ -269,15 +272,15 @@ final class WebAuthnCompletionPlannerTests {
         assertEquals(1, writes.get());
     }
 
-    @Test void confirmedAccountPinnedReauthenticationRetainsPurposeOnlyInVerifiedFact()
+    @Test void confirmedAccountPinnedReauthenticationCompletesOnlyForItsAccountAndPurpose()
             throws Exception {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         var pending = WebAuthnCeremonyState.accountReauthentication(CEREMONY_ID, CHALLENGE,
                 BINDING, Set.of("https://" + RP), HANDLE, "transfer", NOW, NOW.plusSeconds(300));
         var first = first(pending);
-        var inspected = planner().inspectAuthentication(first, CEREMONY_ID, BINDING,
-                assertionJson(pair.getPrivate(), 8), CLOCK).orElseThrow();
-        var stored = WebAuthnCredentialState.checked(ID, HANDLE, new byte[16], edKey(pair), -8, 7, false, false, true);
+        var inspected = planner().inspectAuthentication(WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION, HANDLE, "transfer", null, first, CEREMONY_ID, BINDING,
+                assertionJson(pair.getPrivate(), 8), CLOCK);
+        var stored = WebAuthnCredentialState.checked(ID, HANDLE, new byte[16], edKey(pair), -8, 7, false, false, true, false);
         var expanded = expanded(first, inspected.expandedKeys(), Map.of(
                 credentialKey(), present(new byte[] {5}, new WebAuthnCredentialRecordCodec(
                         NAMESPACE, RP, records()).encode(stored, NOW).sealedBytes()),
@@ -285,11 +288,12 @@ final class WebAuthnCompletionPlannerTests {
                 fenceKey(), present(new byte[] {7}, fence(true))));
         var completion = runner(first, expanded, WebAuthnStoreCommitResult.COMMITTED,
                 new AtomicInteger(), new AtomicInteger(), new AtomicLong())
-                .completeAuthenticationFact(CEREMONY_ID, BINDING, assertionJson(pair.getPrivate(), 8));
+                .completeAuthenticationFact(WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION, HANDLE, "transfer", null,
+                        CEREMONY_ID, BINDING, assertionJson(pair.getPrivate(), 8));
         assertEquals(WebAuthnCompletionRunner.Outcome.COMMITTED_NO_PROOF, completion.outcome());
         assertEquals(WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION,
                 completion.fact().orElseThrow().kind());
-        assertEquals("transfer", completion.fact().orElseThrow().actionPurpose());
+        assertTrue(completion.fact().orElseThrow().userVerificationEstablished());
         assertFalse(completion.toString().contains("transfer"));
     }
 
@@ -297,7 +301,7 @@ final class WebAuthnCompletionPlannerTests {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         var first = first(registration());
         var inspected = planner().inspectRegistration(first, CEREMONY_ID, BINDING,
-                registrationJson(pair), CLOCK).orElseThrow();
+                registrationJson(pair), CLOCK);
         var expanded = expanded(first, inspected.expandedKeys(), Map.of(
                 credentialKey(), WebAuthnStoreEntry.Absent.confirmed(),
                 indexKey(), WebAuthnStoreEntry.Absent.confirmed(),
@@ -335,7 +339,7 @@ final class WebAuthnCompletionPlannerTests {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         var first = first(registration());
         var inspected = planner().inspectRegistration(first, CEREMONY_ID, BINDING,
-                registrationJson(pair), CLOCK).orElseThrow();
+                registrationJson(pair), CLOCK);
         var expanded = expanded(first, inspected.expandedKeys(), Map.of(
                 credentialKey(), WebAuthnStoreEntry.Absent.confirmed(),
                 indexKey(), WebAuthnStoreEntry.Absent.confirmed(),
@@ -455,7 +459,7 @@ final class WebAuthnCompletionPlannerTests {
         return new WebAuthnCompletionPlanner(NAMESPACE, RP, records());
     }
     private static @NonNull WebAuthnCeremonyState registration() {
-        return WebAuthnCeremonyState.registration(CEREMONY_ID, CHALLENGE, BINDING,
+        return WebAuthnCeremonyState.registration(WebAuthnCeremonyState.Kind.REGISTRATION, CEREMONY_ID, CHALLENGE, BINDING,
                 Set.of("https://" + RP), HANDLE, NOW, NOW.plusSeconds(300));
     }
     private static @NonNull WebAuthnCeremonyState authentication() {
@@ -499,7 +503,7 @@ final class WebAuthnCompletionPlannerTests {
     }
     private static byte @NonNull [] index(byte @NonNull [] id) {
         var indexes = new WebAuthnCredentialIndex(NAMESPACE, RP, records());
-        return indexes.encode(indexes.empty(HANDLE).withAdded(id), NOW).sealedBytes();
+        return indexes.encode(indexes.empty(HANDLE).withAdded(id, 0), NOW).sealedBytes();
     }
     private static byte @NonNull [] changed(@NonNull WebAuthnStoreWrite write,
             @NonNull WebAuthnStoreKey key) {

@@ -189,8 +189,10 @@ final class PlaygroundSaml {
 
     @NonNull Response begin(BrowserSessions.@NonNull Session session) {
         synchronized (session) {
-            if (session.samlFlow != null || session.samlLogout != null)
-                return PlaygroundResources.fixed(409, "One SAML flow per browser session.");
+            if (session.samlLogout != null)
+                return PlaygroundResources.fixed(409, "SAML logout is in progress.");
+            // A callback holds this monitor until it finishes, so a flow found here is one the user left unfinished.
+            Flow earlier = session.samlFlow;
             SamlAuthenticationRequestResult result = sp.beginAuthenticationResult(idp);
             if (result instanceof SamlAuthenticationRequestResult.Unavailable)
                 return PlaygroundResources.fixed(503, "SAML login unavailable.");
@@ -204,7 +206,9 @@ final class PlaygroundSaml {
             Flow flow = new Flow(pending.getRelayStateHandle(), sealed, context, expires);
             long cookieSeconds = BrowserSessions.remainingCookieSeconds(clock.instant(), expires);
             if (cookieSeconds < 1) return PlaygroundResources.fixed(400, "SAML login expired or browser session unavailable.");
-            Response response = SokletSaml.authenticationRedirect(prepared, Set.of(cookie(flow.cookieName, sealed, cookieSeconds)));
+            ResponseCookie flowCookie = cookie(flow.cookieName, sealed, cookieSeconds);
+            Response response = SokletSaml.authenticationRedirect(prepared,
+                    earlier == null ? Set.of(flowCookie) : Set.of(flowCookie, clear(earlier.cookieName)));
             if (!sessions.saveSamlFlow(session, flow))
                 return PlaygroundResources.fixed(400, "SAML login expired or browser session unavailable.");
             return response;

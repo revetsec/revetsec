@@ -18,6 +18,7 @@ package com.revetsec.internal.jose;
 
 import com.revetsec.jose.Jwt;
 import com.revetsec.jose.JwsAlgorithm;
+import java.util.List;
 import java.util.Set;
 import com.revetsec.jose.RemoteJwksSource;
 import com.revetsec.jose.JwtValidator;
@@ -39,6 +40,8 @@ public final class JwtValidationAccess {
 	public interface Operations {
 		@NonNull Jwt validate(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validatePrepared(@NonNull JwtValidator validator, @NonNull PreparedJws prepared, @NonNull LongSupplier remainingNanos);
+		/** DPoP only: as validatePrepared, but a cnf claim stays in the result for the caller to compare with the proof's key. */
+		@NonNull Jwt validateDpopBound(@NonNull JwtValidator validator, @NonNull PreparedJws prepared, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validateIssuerRevocation(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validateUserInfo(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validateOidc(@NonNull JwtValidator validator, @NonNull String compact, @NonNull Set<@NonNull JwsAlgorithm> algorithms,
@@ -46,7 +49,10 @@ public final class JwtValidationAccess {
 		@NonNull Jwt validateMicrosoftEntra(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validateMicrosoftEntraUserInfo(@NonNull JwtValidator validator, @NonNull String compact,
 				@NonNull String verifiedTenantIssuer, @NonNull LongSupplier remainingNanos);
-		void warmUp(@NonNull RemoteJwksSource source, @NonNull LongSupplier remainingNanos);
+		/** Fetches a fresh key set that has a key for each kind of token, given as its effective algorithm set. */
+		void warmUp(@NonNull RemoteJwksSource source, @NonNull List<@NonNull Set<@NonNull JwsAlgorithm>> uses, @NonNull LongSupplier remainingNanos);
+		/** Fetches the key set unless a fresh or allowed stale one is cached. */
+		void requireKeySet(@NonNull RemoteJwksSource source, @NonNull LongSupplier remainingNanos);
 		/**
 		 * Builds a validator without the runtime check for allowed ML-DSA algorithms, for internal lazy builds whose
 		 * algorithms a public builder already checked.

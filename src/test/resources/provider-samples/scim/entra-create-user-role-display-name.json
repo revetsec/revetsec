@@ -1,0 +1,14 @@
+{
+  "preset": "entra",
+  "resourceType": "User",
+  "request": "create",
+  "body": {
+    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+    "userName": "sample@example.com",
+    "active": true,
+    "roles": [
+      {"primary": false, "type": "WindowsAzureActiveDirectoryRole", "displayName": "Administrator", "value": "Admin"}
+    ]
+  },
+  "resource": {"roles": [{"primary": false, "type": "WindowsAzureActiveDirectoryRole", "value": "Admin"}]}
+}

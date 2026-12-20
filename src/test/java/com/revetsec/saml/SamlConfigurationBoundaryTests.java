@@ -185,7 +185,7 @@ final class SamlConfigurationBoundaryTests {
             assertThrows(IllegalStateException.class, () -> validIdp(strong)
                     .authorizedIdentifierScopes(List.of(scope)).build(), scope);
         assertThrows(IllegalStateException.class, () -> validIdp(strong)
-                .authorizedIdentifierScopes(Collections.nCopies(33, "example.test")).build());
+                .authorizedIdentifierScopes(Collections.nCopies(2049, "example.test")).build());
         assertDoesNotThrow(() -> validIdp(strong).authorizedIdentifierScopes(List.of("example.test")).build());
     }
 
@@ -195,11 +195,11 @@ final class SamlConfigurationBoundaryTests {
         assertThrows(IllegalStateException.class,
                 () -> validIdp(strong).connectionId("c".repeat(257)).build());
 
-        List<String> scopes = IntStream.range(0, 32).mapToObj(i -> "scope" + i).toList();
+        List<String> scopes = IntStream.range(0, 2048).mapToObj(i -> "scope" + i).toList();
         assertEquals(scopes, validIdp(strong).authorizedIdentifierScopes(scopes)
                 .build().authorizedIdentifierScopes());
         assertThrows(IllegalStateException.class,
-                () -> validIdp(strong).authorizedIdentifierScopes(IntStream.range(0, 33)
+                () -> validIdp(strong).authorizedIdentifierScopes(IntStream.range(0, 2049)
                         .mapToObj(i -> "scope" + i).toList()).build());
         assertEquals(List.of("s".repeat(255)), validIdp(strong)
                 .authorizedIdentifierScopes(List.of("s".repeat(255)))

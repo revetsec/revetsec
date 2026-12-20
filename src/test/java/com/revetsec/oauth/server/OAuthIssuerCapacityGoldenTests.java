@@ -67,7 +67,7 @@ final class OAuthIssuerCapacityGoldenTests {
     private static final @NonNull Properties PROPERTIES = loadProperties();
 
     @Test void independentCorpusPinsExactCombinedEscapingAndUtf8Boundaries() throws Exception {
-        assertEquals("49b4152a89b160b1aa3e9df80bb7b0090b7f22d3c40ad445c2786a07c2313872",
+        assertEquals("d6311f64166e904e834262e05a9eca615920d73d2f4345058ce47d7c92410992",
                 HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(GOLDEN)));
         assertEquals(42, vectors().size());
         assertEquals(36, selected("golden").size());

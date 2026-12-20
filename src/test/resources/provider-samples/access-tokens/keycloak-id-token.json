@@ -1,0 +1,20 @@
+{
+  "issuer": "https://idp.example/realms/sample",
+  "audience": "https://api.example",
+  "untypedAccessTokens": true,
+  "requiredClaimValues": {"typ": "Bearer"},
+  "header": {"alg": "RS256", "typ": "JWT", "kid": "key"},
+  "claims": {
+    "exp": 1797422700,
+    "iat": 1797422400,
+    "auth_time": 1797422340,
+    "jti": "sample-jti",
+    "iss": "https://idp.example/realms/sample",
+    "aud": "https://api.example",
+    "sub": "sample-user",
+    "typ": "ID",
+    "azp": "sample-client",
+    "acr": "1",
+    "sid": "sample-session"
+  }
+}

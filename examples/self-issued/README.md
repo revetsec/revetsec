@@ -1,6 +1,6 @@
 # Self-issued MCP Playground (unpublished)
 
-**Shared-clock consumer join:** build this recipe with the same selected core artifact as the companion TOTP, WebAuthn and issuer consumers and all three framework adapters. A typed successful service result is still subject to the host's session/action/recovery-controller completion before output. Handle known committed reconciliation and uncertain effects deliberately, with no automatic retry or reconstruction from a later matching row. Raw initialization/reseal receipts are effect acknowledgements; they cannot open serving admission by themselves. This example's local checks do not qualify a live shared clock, retained-data migration or combined production deployment.
+**Use matching versions:** build this example with the Revetsec version that it came with. After a successful call, finish your own session change before you send the response. If a result says that a change may or may not have been stored, do not retry automatically and do not guess from a later read; [what each failure means](../../docs/failure-effects.md) says what to do. A receipt from initializing or resealing a store only says what was written. It does not mean that the server may accept requests. Running the example on one computer does not show how several servers with separate clocks, or data kept from an earlier version, behave.
 
 Use JDK 21 or newer for this Soklet application. Revetsec core retains Java 17 compatibility.
 
@@ -74,10 +74,28 @@ Configure a client using `/.well-known/oauth-authorization-server`. Authorizatio
 | Client | Allowed use | Authentication |
 |---|---|---|
 | `demo-public` | Authorization code and rotating refresh | Public ID; S256 PKCE |
-| `demo-confidential` | Authorization code and rotating refresh | `client_secret_basic` with client key; S256 PKCE |
+| `demo-confidential` | Authorization code and rotating refresh | `client_secret_basic` or `client_secret_post` with client key; S256 PKCE |
 | `resource-client` | Introspection for this MCP resource only | `client_secret_basic` with resource key |
 
-Confidential Basic requests must omit a body `client_secret`; a body `client_id` is optional and must equal the Basic client ID. Registration is fixed and app-owned. No DCR, client-credentials issuance, OP/ID tokens or other server extensions are implemented here. `mcp:discover` permits discovery/list/initialize; `mcp:whoami` permits `whoami` for tenant `local` and object `self` only. Its optional string arguments are advertised explicitly so ordinary client forms can exercise both allowed and denied selections; the schema does not grant permission. Missing scopes produce a step-up challenge. Tool output omits raw subjects/credentials. The MCP hostname allowlist comes from the configured resource, and app Host/Origin checks use exact configured identities. CORS preflight does not establish an authenticated principal.
+Send the client key in the Basic header or as `client_secret` in the form body, never both. With Basic, a body `client_id` is optional and must equal the Basic client ID. Registration is fixed and app-owned. This example has no dynamic registration, machine clients or ID tokens. The Playground does not enable identity assertions; see [access without a browser](#access-without-a-browser) for a separate program that does. `mcp:discover` permits discovery/list/initialize; `mcp:whoami` permits `whoami` for tenant `local` and object `self` only. Its optional string arguments are advertised explicitly so ordinary client forms can exercise both allowed and denied selections; the schema does not grant permission. Missing scopes produce a step-up challenge. Tool output omits raw subjects/credentials. The MCP hostname allowlist comes from the configured resource, and app Host/Origin checks use exact configured identities. CORS preflight does not establish an authenticated principal.
+
+## Access without a browser
+
+`IdentityAssertionDemo` shows [enterprise-managed authorization](../../docs/enterprise-managed-authorization.md): a customer's identity provider (IdP) vouches for a user, and the client exchanges this identity assertion for an access token without a login or consent page. It follows an IETF draft (ID-JAG, draft-06), which can still change. The program needs no configuration and ends by itself:
+
+```sh
+java -cp examples/self-issued/target/self-issued-1.0.0.jar example.issuer.IdentityAssertionDemo
+```
+
+It starts the same issuer and MCP server as the Playground on two free loopback ports, calls them over HTTP and prints each answer: the exchange, an MCP tool call with the new token, the refusal of the same assertion a second time, and what happens after the account is disabled.
+
+| Class | What it stands for |
+|---|---|
+| `SyntheticIdentityProvider` | The customer's IdP. It has a key that exists only in this process and signs assertions with plain Java, because the core library has no API to issue them. Never use it as a template for a real one. In your own tests, use `FakeOidcProvider.issueIdentityAssertion` from the [test kit](../../testkit/README.md) instead. |
+| `EnterpriseConnections` | Your application's part: which IdP belongs to which customer, and which of its users may sign in. Copy its checks, not its in-memory maps. |
+| `IdentityAssertionDemo` | The client and the sequence of the demonstration. It authenticates as `demo-confidential` with a secret. |
+
+The issuer gets the IdP's keys directly through `jwksSource(...)`. With a real IdP you leave this out and supply an `addressResolver(...)`, and Revetsec fetches the keys itself. This demonstration was not made with, and does not imitate, a particular product.
 
 ## Optional second resource
 
@@ -108,7 +126,7 @@ The fixed mapping above admits documents from one origin at a time, for example 
 
 Retrieved names are untrusted display text, not identity evidence or authorization. Login, explicit consent, exact requested resource/scopes/return, S256 and continuing application decisions remain required. The client document must permit refresh for the example to issue it. This optional volatile demonstration does not supply durable or distributed deployment/recovery.
 
-Discovered clients remain public. Missing authentication declarations select `none`; a plural `token_endpoint_auth_methods_supported` must contain `none`. It may also advertise `private_key_jwt` or another unsupported method, and a consistent singular legacy preference may name that method, but the effective registration is still `none`. Shared-secret methods are always rejected. A signing-algorithm string is unused metadata, and `jwks`/`jwks_uri` are mutually exclusive and never fetched for client authentication. This is bounded CIMD negotiation, not private-key assertion support. A complete client-assertion pair at the token endpoint receives `invalid_client` without parsing the assertion; incomplete pairs remain malformed requests.
+In this example, discovered clients are public. The server does not set `clientAssertionAlgorithms`, so it accepts no client assertion and does not offer `private_key_jwt`. Missing authentication declarations select `none`. A document that supports other methods next to `none` still works without them; one that supports no method the server accepts is refused, and so is every shared-secret method. `jwks` and `jwks_uri` are mutually exclusive and are not fetched here. A complete client-assertion pair at the token or revocation endpoint receives `invalid_client`; incomplete pairs are malformed requests. To let clients use their own keys, see [Authenticate clients with their own key](../../docs/oauth-server-application-contracts.md#authenticate-clients-with-their-own-key) first, because it changes which client ID some products send.
 
 ### IPv6 native browser return
 

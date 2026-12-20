@@ -48,7 +48,7 @@ public final class ScimM11FuzzTests {
     private static final @NonNull List<@NonNull ScimServiceProvider> PROVIDERS=List.of(
             provider(ScimCompatibility.strictInstance()),provider(ScimCompatibility.microsoftEntraIdInstance()),provider(ScimCompatibility.oktaInstance()),
             provider(ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.PATCH_EXTENSION_SCHEMA_ROOT,
-                    ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR)).build()));
+                    ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES)).build()));
     private static final @NonNull List<@NonNull ScimResource> RESOURCES=List.of(resource(USER),resource(GROUP),resource(COUNTER),resource(REBUILT_GROUP),resource(REBUILT_USER),resource(PRIMARY_LOWER),resource(PRIMARY_UPPER));
     private static @NonNull ScimResourceType primaryType(boolean upper) {
         return ScimResourceType.withName(upper ? "UpperPrimary" : "LowerPrimary").endpoint(upper ? "/UpperPrimary" : "/LowerPrimary")

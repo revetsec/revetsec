@@ -58,6 +58,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -652,7 +653,7 @@ final class CapturedProviderKeySetTests {
 			JwtFixtures.assertAccepted(validator, compact);
 			Assertions.assertEquals(2, server.getHitCount(path));
 			Assertions.assertEquals(2, observer.getCalls("didFetchJwks").size());
-			Assertions.assertEquals(Stream.concat(skips.stream(), skips.stream()).toList(),
+			Assertions.assertEquals(Collections.nCopies(2, skips).stream().flatMap(List::stream).toList(),
 					arguments(observer, "didSkipJwk"));
 			Assertions.assertEquals(List.of(), observer.getCalls("didFailToFetchJwks"));
 		})).onClose(server::close);

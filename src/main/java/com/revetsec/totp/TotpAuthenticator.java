@@ -46,7 +46,8 @@ import java.util.Objects;
  * as attempts; longer inputs are rejected before recovery admission or storage access. A successful
  * attempt removes only its own reservations; earlier failed or unsettled attempts remain charged
  * until their respective windows expire.
- * A confirmed factor has ten random 128-bit recovery codes from separate draws. Pending enrollment
+ * A confirmed factor has ten random 128-bit recovery codes from separate draws. An imported factor has none until the
+ * application rotates its batch. Pending enrollment
  * lasts five minutes; starting replacement leaves the old factor active until confirmation commits.
  * <p>
  * Only confirmed, timely, recovery-admitted operations release proofs or secrets. Unknown writes
@@ -238,6 +239,38 @@ public final class TotpAuthenticator {
             case UNAVAILABLE -> TotpEnrollmentCancellationResult.unavailable(result.unavailable);
             case INDETERMINATE -> TotpEnrollmentCancellationResult.indeterminate();
 			case RECONCILIATION_REQUIRED -> TotpEnrollmentCancellationResult.reconciliationRequired();
+            default -> throw new IllegalStateException("Unexpected TOTP operation outcome");
+        };
+    }
+    /** Registers an authenticator-app secret that another system enrolled, so that the user does not have to enroll
+     * again. Call it only from a job that an operator runs, with values from the application's own table.
+     * <p>
+     * It adds a factor and never changes one. An account with another active factor, or with a pending enrollment, is
+     * rejected. Running the same import again returns {@link TotpFactorImportResult.AlreadyPresent}. Failed attempts
+     * stay counted. The library does not remember the secret of a removed factor, so importing it again would bring
+     * the factor back: do not repeat the job after users can remove factors here.
+     * <p>
+     * An import is not a proof. The application learns that the user holds the authenticator when
+     * {@link #verifyResult(String, String, OperationBinding)} accepts a code. Codes of the current 30-second step, the
+     * one before and the one after are refused, because the old system may have accepted one of them; the user may have
+     * to wait about a minute for the first code that works.
+     * <p>
+     * The account gets no recovery codes, and codes of the old system do not work here. Create a batch with
+     * {@link #rotateRecoveryCodesResult} at the user's next visit; {@link #getStatusResult} gives the batch identifier
+     * and shows that no code remains.
+     * @param factor the secret and its account
+     * @return the canonical operation outcome
+     * @since 1.2.0 */
+    @CheckReturnValue
+    public @NonNull TotpFactorImportResult importFactorResult(@NonNull TotpFactorImport factor) {
+        TotpEngine.Result result = this.engine.execute(new TotpEngine.Command(Objects.requireNonNull(factor)));
+        return switch (result.status) {
+            case SUCCEEDED -> TotpFactorImportResult.imported(Objects.requireNonNull(result.factor));
+            case ALREADY_CURRENT -> TotpFactorImportResult.alreadyPresent(Objects.requireNonNull(result.factor));
+            case REJECTED -> TotpFactorImportResult.rejected(result.rejection);
+            case UNAVAILABLE -> TotpFactorImportResult.unavailable(result.unavailable);
+            case INDETERMINATE -> TotpFactorImportResult.indeterminate();
+            case RECONCILIATION_REQUIRED -> TotpFactorImportResult.reconciliationRequired();
             default -> throw new IllegalStateException("Unexpected TOTP operation outcome");
         };
     }

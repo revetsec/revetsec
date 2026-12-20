@@ -17,6 +17,7 @@
 package com.revetsec.internal.webauthn;
 
 import com.revetsec.internal.encoding.Base64Url;
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
 
@@ -31,7 +32,6 @@ import java.util.Arrays;
 import java.util.Set;
 
 import static com.revetsec.internal.webauthn.WebAuthnCredentialState.Assessment.Status.CANDIDATE;
-import static com.revetsec.internal.webauthn.WebAuthnCredentialState.Assessment.Status.COUNTER_RISK;
 import static com.revetsec.internal.webauthn.WebAuthnCredentialState.Assessment.Status.REJECTED;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,50 +54,56 @@ final class WebAuthnCredentialStateTests {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         byte[] storedKey = edKey(pair);
         var response = parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x05, 8);
-        var stored = WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], storedKey, -8, 7, false, false, true);
+        var stored = WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], storedKey, -8, 7, false, false, true, false);
 
-        var assessment = stored.assess(response, USER_HANDLE);
+        var assessment = stored.assess(WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION, response, USER_HANDLE);
         assertEquals(CANDIDATE, assessment.status());
         assertEquals(8, assessment.candidate().orElseThrow().counter());
         assertArrayEquals(CREDENTIAL_ID, assessment.candidate().orElseThrow().credentialId());
         assertEquals("WebAuthnCredentialState.Assessment{CANDIDATE, <no proof>}", assessment.toString());
 
-        assertRejected(WebAuthnCredentialState.checked(new byte[] {9}, USER_HANDLE, new byte[16], storedKey, -8, 7,
-                false, false, true).assess(response, null));
-        assertRejected(WebAuthnCredentialState.checked(CREDENTIAL_ID, new byte[] {9}, new byte[16], storedKey, -8, 7,
-                false, false, true).assess(response, null));
-        assertRejected(stored.assess(response, new byte[] {9}));
+        assertRejected(WebAuthnRejectionReason.CREDENTIAL_UNKNOWN,
+                WebAuthnCredentialState.checked(new byte[] {9}, USER_HANDLE, new byte[16], storedKey, -8, 7,
+                false, false, true, false).assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, response, null));
+        assertRejected(WebAuthnRejectionReason.ACCOUNT_MISMATCH,
+                WebAuthnCredentialState.checked(CREDENTIAL_ID, new byte[] {9}, new byte[16], storedKey, -8, 7,
+                false, false, true, false).assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, response, null));
+        assertRejected(WebAuthnRejectionReason.ACCOUNT_MISMATCH,
+                stored.assess(WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION, response, new byte[] {9}));
         KeyPair otherPair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
-        assertRejected(WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], edKey(otherPair), -8, 7,
-                false, false, true).assess(response, null));
-        assertRejected(stored.assess(parsed(otherPair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x05, 8), null));
+        assertRejected(WebAuthnRejectionReason.SIGNATURE_INVALID,
+                WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], edKey(otherPair), -8, 7,
+                false, false, true, false).assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, response, null));
+        assertRejected(WebAuthnRejectionReason.SIGNATURE_INVALID,
+                stored.assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, parsed(otherPair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x05, 8), null));
     }
 
     @Test
     void appliesCounterHighWaterAndBackupTransitionsOnlyAfterValidSignature() throws Exception {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         byte[] key = edKey(pair);
-        var zero = WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, 0, true, false, true);
-        var five = WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, 5, true, false, true);
+        var zero = WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, 0, true, false, true, false);
+        var five = WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, 5, true, false, true, false);
 
-        var stillZero = zero.assess(parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 0), null);
+        var stillZero = zero.assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 0), null);
         assertEquals(CANDIDATE, stillZero.status());
         assertEquals(0, stillZero.candidate().orElseThrow().counter());
-        var firstNonzero = zero.assess(parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x1d, 5), null);
+        var firstNonzero = zero.assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x1d, 5), null);
         assertEquals(CANDIDATE, firstNonzero.status());
         assertEquals(5, firstNonzero.candidate().orElseThrow().counter());
         assertTrue(firstNonzero.candidate().orElseThrow().backedUp());
         assertFalse(zero.backedUp());
 
-        var signedZero = five.assess(parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 0), null);
-        assertEquals(COUNTER_RISK, signedZero.status());
-        assertEquals(COUNTER_RISK, five.assess(parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 5),
-                null).status());
-        assertEquals(COUNTER_RISK, five.assess(parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 4),
-                null).status());
-        assertEquals(6, five.assess(parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 6), null)
+        var signedZero = five.assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 0), null);
+        assertRejected(WebAuthnRejectionReason.COUNTER_RISK, signedZero);
+        assertRejected(WebAuthnRejectionReason.COUNTER_RISK,
+                five.assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 5), null));
+        assertRejected(WebAuthnRejectionReason.COUNTER_RISK,
+                five.assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 4), null));
+        assertEquals(6, five.assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x0d, 6), null)
                 .candidate().orElseThrow().counter());
-        assertRejected(five.assess(parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x05, 6), null));
+        assertRejected(WebAuthnRejectionReason.BACKUP_ELIGIBILITY_CHANGED,
+                five.assess(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x05, 6), null));
     }
 
     @Test
@@ -105,7 +111,7 @@ final class WebAuthnCredentialStateTests {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         byte[] key = edKey(pair);
         var state = WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, 0xffff_ffffL,
-                true, true, true);
+                true, true, true, false);
         assertEquals(-8, state.algorithm());
         assertEquals(0xffff_ffffL, state.counter());
         assertTrue(state.backupEligible());
@@ -116,21 +122,21 @@ final class WebAuthnCredentialStateTests {
 
         for (byte[] badId : new byte[][]{new byte[0], new byte[1_024]})
             assertThrows(WebAuthnCborException.class,
-                    () -> WebAuthnCredentialState.checked(badId, USER_HANDLE, new byte[16], key, -8, 0, false, false, true));
+                    () -> WebAuthnCredentialState.checked(badId, USER_HANDLE, new byte[16], key, -8, 0, false, false, true, false));
         assertThrows(WebAuthnCborException.class,
-                () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, new byte[65], new byte[16], key, -8, 0, false, false, true));
+                () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, new byte[65], new byte[16], key, -8, 0, false, false, true, false));
         assertThrows(WebAuthnCborException.class,
-                () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -7, 0, false, false, true));
+                () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -7, 0, false, false, true, false));
         assertThrows(WebAuthnCborException.class,
-                () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, -1, false, false, true));
+                () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, -1, false, false, true, false));
         assertThrows(WebAuthnCborException.class,
                 () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, 0x1_0000_0000L,
-                        false, false, true));
+                        false, false, true, false));
         assertThrows(WebAuthnCborException.class,
-                () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, 0, false, true, true));
+                () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], key, -8, 0, false, true, true, false));
         assertThrows(WebAuthnCborException.class,
                 () -> WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], new byte[]{(byte) 0xa0},
-                        -8, 0, false, false, true));
+                        -8, 0, false, false, true, false));
     }
 
     @Test
@@ -141,22 +147,83 @@ final class WebAuthnCredentialStateTests {
         auth.writeBytes(RP_HASH); auth.write(0x45); auth.writeBytes(new byte[4]);
         auth.writeBytes(new byte[16]); auth.write(0); auth.write(CREDENTIAL_ID.length);
         auth.writeBytes(CREDENTIAL_ID); auth.writeBytes(key);
-        var registration = WebAuthnAuthenticatorData.parseRegistration(auth.toByteArray(), RP_HASH);
+        var registration = WebAuthnAuthenticatorData.parseRegistration(auth.toByteArray(), RP_HASH, WebAuthnAuthenticatorData.RegistrationFlags.USER_PRESENT_AND_VERIFIED, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES);
         byte[] approved = USER_HANDLE.clone();
-        var state = WebAuthnCredentialState.fromRegistration(registration, approved);
+        var state = WebAuthnCredentialState.fromRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, registration, approved);
         approved[0] = 99;
         assertArrayEquals(USER_HANDLE, state.userHandle());
         assertArrayEquals(CREDENTIAL_ID, state.credentialId());
         assertEquals(0, state.counter());
     }
 
-    private static void assertRejected(WebAuthnCredentialState.@NonNull Assessment assessment) {
+    @Test
+    void theCeremonyKindDecidesWhichCredentialMayComplete() throws Exception {
+        KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var response = parsed(pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x05, 8);
+        // Nothing about the signature matters for a credential that may not complete the ceremony.
+        var unsigned = parsed(KeyPairGenerator.getInstance("Ed25519").generateKeyPair().getPrivate(), CREDENTIAL_ID,
+                USER_HANDLE, 0x05, 8);
+        for (boolean established : new boolean[] {true, false}) for (boolean secondFactorOnly : new boolean[] {true, false}) {
+            var stored = WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], edKey(pair), -8, 7,
+                    false, false, established, secondFactorOnly);
+            for (var kind : WebAuthnCeremonyState.Kind.values()) {
+                if (kind.isRegistration()) {
+                    assertThrows(IllegalArgumentException.class, () -> stored.assess(kind, response, USER_HANDLE));
+                    continue;
+                }
+                WebAuthnRejectionReason refusal = switch (kind) {
+                    case DISCOVERABLE_AUTHENTICATION -> secondFactorOnly
+                            ? WebAuthnRejectionReason.CREDENTIAL_SECOND_FACTOR_ONLY : null;
+                    case ACCOUNT_REAUTHENTICATION -> secondFactorOnly
+                            ? WebAuthnRejectionReason.CREDENTIAL_SECOND_FACTOR_ONLY
+                            : established ? null : WebAuthnRejectionReason.USER_VERIFICATION_NOT_ESTABLISHED;
+                    case SECOND_FACTOR_AFTER_PASSKEY -> secondFactorOnly || established
+                            ? null : WebAuthnRejectionReason.USER_VERIFICATION_NOT_ESTABLISHED;
+                    default -> null;
+                };
+                byte[] pinned = kind == WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION ? null : USER_HANDLE;
+                assertRejected(refusal == null ? WebAuthnRejectionReason.SIGNATURE_INVALID : refusal,
+                        stored.assess(kind, unsigned, pinned));
+                var assessment = stored.assess(kind, response, pinned);
+                if (refusal != null) {
+                    assertRejected(refusal, assessment);
+                    continue;
+                }
+                var updated = assessment.candidate().orElseThrow();
+                assertEquals(established, updated.userVerificationEstablished(), "An assertion never establishes it");
+                assertEquals(secondFactorOnly, updated.secondFactorOnly());
+                assertEquals(secondFactorOnly, stored.withUserVerificationEstablished().secondFactorOnly());
+            }
+        }
+    }
+
+    @Test
+    void theSignatureCheckRepeatsTheVerificationRuleOfTheCeremony() throws Exception {
+        KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var stored = WebAuthnCredentialState.checked(CREDENTIAL_ID, USER_HANDLE, new byte[16], edKey(pair), -8, 7,
+                false, false, true, false);
+        // The first parse allowed a missing verification for a second factor. Another kind must still refuse it.
+        var touched = parsed(WebAuthnCeremonyState.Kind.SECOND_FACTOR, pair.getPrivate(), CREDENTIAL_ID, USER_HANDLE, 0x01, 8);
+        assertEquals(CANDIDATE, stored.assess(WebAuthnCeremonyState.Kind.SECOND_FACTOR, touched, USER_HANDLE).status());
+        for (var kind : new WebAuthnCeremonyState.Kind[] {WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION,
+                WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION})
+            assertTrue(stored.assess(kind, touched, USER_HANDLE).candidate().isEmpty(), kind.name());
+    }
+
+    private static void assertRejected(@NonNull WebAuthnRejectionReason reason,
+            WebAuthnCredentialState.@NonNull Assessment assessment) {
         assertEquals(REJECTED, assessment.status());
+        assertEquals(reason, assessment.reason());
         assertTrue(assessment.candidate().isEmpty());
     }
 
     private static WebAuthnResponseJson.@NonNull Assertion parsed(@NonNull PrivateKey key,
             byte @NonNull [] id, byte @NonNull [] handle, int flags, long counter) throws Exception {
+        return parsed(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, key, id, handle, flags, counter);
+    }
+
+    private static WebAuthnResponseJson.@NonNull Assertion parsed(WebAuthnCeremonyState.@NonNull Kind kind,
+            @NonNull PrivateKey key, byte @NonNull [] id, byte @NonNull [] handle, int flags, long counter) throws Exception {
         byte[] auth = authenticatorData(flags, counter);
         byte[] signature = sign(key, auth);
         String encodedId = Base64Url.encode(id);
@@ -166,8 +233,7 @@ final class WebAuthnCredentialStateTests {
                 + "\",\"signature\":\"" + Base64Url.encode(signature) + "\",\"userHandle\":\""
                 + Base64Url.encode(handle) + "\"},\"clientExtensionResults\":{}}";
         var policy = new WebAuthnClientData(RP_ID, Set.of("https://" + RP_ID), 8_192);
-        return new WebAuthnResponseJson(policy, 64 * 1_024).parseAssertion(
-                body.getBytes(StandardCharsets.UTF_8), CHALLENGE);
+        return new WebAuthnResponseJson(policy, 64 * 1_024).parseAssertion(kind, body.getBytes(StandardCharsets.UTF_8), CHALLENGE);
     }
 
     private static byte @NonNull [] authenticatorData(int flags, long counter) {

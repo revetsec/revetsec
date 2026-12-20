@@ -1,0 +1,26 @@
+{
+  "response": {
+    "status": 200,
+    "contentType": "application/json;charset=ISO-8859-1",
+    "body": {
+      "keys": [
+        {
+          "kty": "RSA",
+          "e": "AQAB",
+          "kid": "sample-1",
+          "n": "41NZFXFwm-5EsUmWW0d5s_f_Oeh9nbJmU6rPNlo8wk22hEqQ_21vCCR8cOA_bcNCHQOwY8CorzVirmrJp5xylgGpA5R6dx7l0eEPFSODw3Et4bQ-V80o-UvKnWi_9l7s8Z887_U2X_V8k2rbFhQQnFSBYj7MHYqyU3emIMyLJ4Dd5VC4JyZS3IElogXdGAyqew0mBMiFJVM-N7_CCxU5Ldz3joVJeLbpDuAS5_o9phYVwRArUcF_OAQbH1UAiWco_Sgdxo31p4tIw7pFUqiWUd_6POlnRcMEzTuWjJL8WNdDT4Xhy0IkUBQcrGGONTB-KyxmSTYErGVhZdL-Gg8G8Q"
+        },
+        {
+          "kty": "RSA",
+          "e": "AQAB",
+          "kid": "sample-2",
+          "n": "tnAHDhrvFJmBe1ZQwafd-3D8t_LRIXMb7peCdu1e1NEF3y7UQbUsqdj_RqPRdnVJWFjfnlLyUqMuGmRd0UHRnzXNskjZJw-OIqL3IqqmdcjymQ0-GRWTwN_TSQFHBKtFBmM0elV-X5f4Zagx0-285gk5Y8Awopt7sRuwPM-F_NbdRcygJ_ZHn49HaZY3gaD2MfXCtDq3advS98_OyVHrWfiLshbGZzOQW9-szFreTVTDm_F9hwz51z3sJ3T29qNDRbTu8eFTA-ZrdDfzDZJ1ByQVcX87YhseTPRu_MH0ztNawKyEfpBe1kilcjz6N8uSGPaidKQeim2X-Uyb2p4YPw"
+        }
+      ]
+    }
+  },
+  "tokens": [
+    {"kid": "sample-1", "alg": "RS256", "key": "IDP_SIGNING_RSA_2048"},
+    {"kid": "sample-2", "alg": "RS256", "key": "SP_SIGNING_RSA_2048"}
+  ]
+}

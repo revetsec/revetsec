@@ -39,12 +39,46 @@ starts no worker threads.
 The gate briefly serializes reservation-counter updates. Admission waits
 interruptibly for its counter update; password hashing and application callbacks
 run outside the accounting lock. If the concurrency or memory budget is exhausted,
-the operation returns `Unavailable(WORK_CAPACITY)` without waiting for existing
-admitted password work to finish. Admission precedes password normalization/encoding and pepper callbacks; one permit stays held through KDF cleanup. A full gate returns this operational outcome before checking password shape. Native stored-form and trusted legacy configuration/record-field checks still precede admission. Interruption during the accounting wait returns
+this gate returns `Unavailable(WORK_CAPACITY)` without waiting for existing
+admitted password work to finish; the [next section](#let-a-short-burst-wait) shows how to let
+calls wait. Admission precedes password normalization/encoding and pepper callbacks; one permit stays held through KDF cleanup. A full gate returns this operational outcome before checking password shape. Native stored-form and trusted legacy configuration/record-field checks still precede admission. Interruption during the accounting wait returns
 `Unavailable(INTERRUPTED)` and preserves the thread's interrupt flag. Size
 request admission separately from this brief accounting wait and the calling
 thread's password work. Permit release completes its accounting even when the
 thread is interrupted.
+
+### Let a short burst wait
+
+With the gate above, the fifth simultaneous login fails even though the password is correct and
+capacity comes free a fraction of a second later. To let such logins wait instead, also give the gate a
+maximum wait and a maximum number of waiting calls:
+
+```java
+// Share this in-memory work gate across this JVM.
+PasswordWorkGate workGate = PasswordWorkGate.fromInMemoryLimits(
+    4, 262_144, Duration.ofSeconds(2), 40);
+```
+
+Calls wait in arrival order, so a small request does not overtake a large one. A call returns
+`Unavailable(WORK_CAPACITY)` when its wait ends without capacity, when 40 calls already wait, or at
+once when it needs more memory than the whole gate has. Interruption ends the wait, keeps the
+thread's interrupt flag and returns `Unavailable(INTERRUPTED)`. The wait can be from 1 millisecond
+through 30 seconds and the line from 1 through 1,024 calls.
+
+Every waiting call holds its request thread, and the submitted password stays in memory meanwhile.
+Keep the line well below the number of request threads, and the wait plus one hash below the
+request timeout of the client and proxy. Otherwise a slow login page can stop unrelated requests, or
+the gate hashes for a client that has already left.
+
+The wait helps with a burst, not with a flood. Guesses that arrive faster than the gate can hash
+keep the line full, so correct logins fail as before, and each guess now holds a thread as well. Apply
+per-account and per-source attempt limits before calling the hasher, with or without a wait.
+
+To estimate capacity, measure one verification on a production-class host while as many run at once
+as the gate admits. Logins per second are then about the number of admitted calls divided by that time in
+seconds: 4 calls at 0.2 seconds give about 20 logins per second. If the memory limit admits fewer
+calls than the call limit, use that smaller number. Maximum wait multiplied by logins per second gives a useful
+length for the line, here 2 × 20 = 40; calls beyond it would mostly time out.
 
 The default `PasswordVerificationLimits` cap stored forms at 512 characters,
 input at 1,024 UTF-16 code units and 4,096 normalized UTF-8 bytes, and Argon2id
@@ -56,7 +90,7 @@ before allocating memory or performing the KDF. A stored cost over the configure
 verification ceiling is rejected; the stored form cannot ask the verifier to
 raise the ceiling. Keep a migration window only for bounded hashes you can
 actually verify, then narrow or remove it.
-Verification ceilings and the gate are independent policies. A stored Argon2 memory cost inside the verification ceiling but above the gate's entire memory budget returns `Unavailable(WORK_CAPACITY)` even when the gate is idle. That record is intentionally unserviceable under this configuration. To make every accepted cost serviceable, set the verification memory ceiling at or below the gate's memory and qualify the largest enabled cost; do not downgrade a stored cost or raise a ceiling automatically. New-hash parameters must fit both limits at construction.
+Verification ceilings and the gate are independent policies. A stored Argon2 memory cost inside the verification ceiling but above the gate's entire memory budget returns `Unavailable(WORK_CAPACITY)` even when the gate is idle, and never waits. That record is intentionally unserviceable under this configuration. To make every accepted cost serviceable, set the verification memory ceiling at or below the gate's memory and qualify the largest enabled cost; do not downgrade a stored cost or raise a ceiling automatically. New-hash parameters must fit both limits at construction.
 
 Passing null to a limit-builder property restores its finite default.
 `PasswordHasher.Builder.workGate(null)` clears a required setting, so `build()`

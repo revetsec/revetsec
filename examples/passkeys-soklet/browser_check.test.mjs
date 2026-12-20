@@ -80,3 +80,13 @@ test("Maven JAR launch and custom fixture classpath are explicit alternatives", 
   assert.equal(options([...required, "--main-class", "example.CustomFixture"])
     .get("--main-class"), "example.CustomFixture");
 });
+
+test("the localhost lane needs the standalone JAR, no certificate and no DNS mapping", () => {
+  const local = ["--localhost", "--jar", "/tmp/passkeys.jar", ...required.slice(4)];
+  assert.equal(options(local).get("--localhost"), true);
+  assert.throws(() => options([...local, "--tls-dir", "/tmp/tls"]));
+  assert.throws(() => options([...local, "--physical-key"]));
+  assert.throws(() => options(["--localhost", "--classpath-file", "/tmp/classpath", ...required.slice(4)]));
+  const chrome = chromeArguments({ profile: "/tmp/private-profile", debugPort: 12345, pin: null });
+  assert.equal(chrome.some((arg) => arg.includes("host-resolver-rules") || arg.includes("certificate")), false);
+});

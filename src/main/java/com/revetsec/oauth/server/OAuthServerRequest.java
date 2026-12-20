@@ -22,6 +22,8 @@ import com.revetsec.internal.encoding.StrictUtf8;
 import com.revetsec.internal.http.MediaType;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -31,22 +33,23 @@ import static java.util.Objects.requireNonNull;
 import static com.revetsec.oauth.server.OAuthServerAdmissionFailure.Reason.INVALID_REQUEST;
 
 /** Bounded, collapse-free wire admission. Trusted edge owns raw allocation, framing, routing and TLS. */
-final class OAuthServerRequest {
+final class OAuthServerRequest implements AutoCloseable {
 	enum Endpoint { AUTHORIZATION, TOKEN, REVOCATION, INTROSPECTION }
 	private static final @NonNull Set<@NonNull String> RECOGNIZED = Set.of("response_type", "client_id",
 			"redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource", "grant_type",
-			"code", "code_verifier", "refresh_token", "token", "token_type_hint", "client_secret", "client_assertion",
+			"code", "code_verifier", "refresh_token", "assertion", "token", "token_type_hint", "client_secret", "client_assertion",
 			"client_assertion_type", "request", "request_uri", "response_mode", "authorization_details", "username", "password");
 	private static final @NonNull Set<@NonNull String> UNSUPPORTED = Set.of("client_secret", "request", "request_uri",
 			"authorization_details", "username", "password");
 	private final @NonNull Endpoint endpoint;
 	private final @NonNull Map<@NonNull String, @NonNull String> parameters;
 	private final @Nullable String authorization;
-	private final boolean clientAssertion;
+	private final byte @Nullable [] clientSecret;
+	private final @Nullable ClientAssertion clientAssertion;
 	private OAuthServerRequest(@NonNull Endpoint endpoint, @NonNull Map<@NonNull String, @NonNull String> parameters,
-			@Nullable String authorization, boolean clientAssertion) {
+			@Nullable String authorization, byte @Nullable [] clientSecret, @Nullable ClientAssertion clientAssertion) {
 		this.endpoint = endpoint; this.parameters = Map.copyOf(parameters); this.authorization = authorization;
-		this.clientAssertion = clientAssertion;
+		this.clientSecret = clientSecret; this.clientAssertion = clientAssertion;
 	}
 	static @NonNull OAuthServerRequest parse(@NonNull Endpoint endpoint, @NonNull String method,
 			@Nullable String rawQuery, byte @NonNull [] body,
@@ -60,6 +63,8 @@ final class OAuthServerRequest {
 		boolean authorizationEndpoint = endpoint == Endpoint.AUTHORIZATION;
 		if (!method.equals(authorizationEndpoint ? "GET" : "POST")) throw invalid();
 		Map<String, String> parameters = new LinkedHashMap<>();
+		byte[] clientSecret = null;
+		boolean accepted = false;
 		try {
 			int fields = parameters(rawQuery == null ? "" : rawQuery, parameters, limits, !authorizationEndpoint, 0);
 			if (authorizationEndpoint) {
@@ -69,26 +74,70 @@ final class OAuthServerRequest {
 				if (contentType == null) throw invalid();
 				MediaType mime = MediaType.parse(contentType).orElseThrow(OAuthServerRequest::invalid);
 				if (!mime.getEssence().equals("application/x-www-form-urlencoded") || !mime.hasUtf8OrNoCharset()) throw invalid();
-				parameters(StrictUtf8.decode(body), parameters, limits, false, fields);
+				byte[] form = body.clone();
+				try {
+					if (endpoint == Endpoint.TOKEN || endpoint == Endpoint.REVOCATION) clientSecret = takeClientSecret(form);
+					parameters(StrictUtf8.decode(form), parameters, limits, false, clientSecret == null ? fields : fields + 1);
+				} finally { Arrays.fill(form, (byte) 0); }
 			}
+			OAuthServerRequest request = checked(endpoint, parameters, headers.get("authorization"), clientSecret, limits);
+			accepted = true;
+			return request;
 		} catch (EncodingException failure) { throw invalid(); }
-		boolean clientAssertion = parameters.containsKey("client_assertion") || parameters.containsKey("client_assertion_type");
-		if (clientAssertion) {
+		finally { if (!accepted && clientSecret != null) Arrays.fill(clientSecret, (byte) 0); }
+	}
+	/**
+	 * Takes the client_secret field out of a private copy of the form, before any String is made from it: a String cannot be
+	 * overwritten after use. Separators replace the field, so the form parser neither sees it nor copies it.
+	 */
+	private static byte @Nullable [] takeClientSecret(byte @NonNull [] form) throws EncodingException {
+		byte[] secret = null;
+		for (int start = 0, end; start < form.length; start = end + 1) {
+			end = start; while (end < form.length && form[end] != '&') end++;
+			int separator = start; while (separator < end && form[separator] != '=') separator++;
+			if (!isClientSecretName(form, start, separator)) continue;
+			// A repeated or empty secret is no credential. Guessing which one was meant could hide a mistake or an attack.
+			if (secret != null || separator + 1 >= end) {
+				if (secret != null) Arrays.fill(secret, (byte) 0);
+				throw invalid();
+			}
+			secret = FormUrlEncoding.decodeSecret(form, separator + 1, end);
+			Arrays.fill(form, start, end, (byte) '&');
+		}
+		return secret;
+	}
+	private static boolean isClientSecretName(byte @NonNull [] form, int start, int end) {
+		// Each of the thirteen characters can also arrive percent-encoded, as three.
+		if (end - start < 13 || end - start > 39) return false;
+		// A malformed name is not this name; the form parser refuses it afterwards.
+		try { return FormUrlEncoding.decode(new String(form, start, end - start, StandardCharsets.ISO_8859_1)).equals("client_secret"); }
+		catch (EncodingException failure) { return false; }
+	}
+	private static @NonNull OAuthServerRequest checked(@NonNull Endpoint endpoint, @NonNull Map<@NonNull String, @NonNull String> parameters,
+			@Nullable String authorization, byte @Nullable [] clientSecret, @NonNull OAuthServerIngressLimits limits) {
+		ClientAssertion clientAssertion = null;
+		if (parameters.containsKey("client_assertion") || parameters.containsKey("client_assertion_type")) {
 			String assertion = parameters.remove("client_assertion");
 			String type = parameters.remove("client_assertion_type");
-			if (endpoint != Endpoint.TOKEN || assertion == null || type == null || assertion.isEmpty() || type.isEmpty()) throw invalid();
+			// Introspection stays with the Basic header. The other two endpoints share one authentication step.
+			if ((endpoint != Endpoint.TOKEN && endpoint != Endpoint.REVOCATION) || assertion == null || type == null || assertion.isEmpty()
+					|| type.isEmpty()) throw invalid();
+			clientAssertion = new ClientAssertion(type, assertion);
 			try {
 				OAuthServerConfiguration.text(assertion, limits.bodyBytes);
 				OAuthServerConfiguration.text(type, limits.bodyBytes);
 			} catch (IllegalArgumentException failure) { throw invalid(); }
 		}
-		if (authorizationEndpoint) {
+		// RFC 6749 section 2.3: a client must not use more than one authentication method in one request. This comes before any
+		// lookup, so the answer is the same whichever of them is right.
+		if ((authorization == null ? 0 : 1) + (clientSecret == null ? 0 : 1) + (clientAssertion == null ? 0 : 1) > 1) throw invalid();
+		if (endpoint == Endpoint.AUTHORIZATION) {
 			String state = parameters.get("state");
 			// RFC 6749 VSCHAR. Preserve the existing absent/empty distinction; never normalize opaque state.
 			if (state != null) for (int i = 0; i < state.length(); i++)
 				if (state.charAt(i) < 0x20 || state.charAt(i) > 0x7e) throw invalid();
 		}
-		return new OAuthServerRequest(endpoint, parameters, headers.get("authorization"), clientAssertion);
+		return new OAuthServerRequest(endpoint, parameters, authorization, clientSecret, clientAssertion);
 	}
 	/** Same aggregate admission as parse, with the public fixed method verdict. */
 	static @NonNull OAuthServerRequest parseForServer(@NonNull Endpoint endpoint,@NonNull String method,@Nullable String query,
@@ -161,7 +210,29 @@ final class OAuthServerRequest {
 		String value = value(name); if (value == null || value.isEmpty()) throw invalid(); return value;
 	}
 	@Nullable String authorization() { return this.authorization; }
-	boolean clientAssertion() { return this.clientAssertion; }
+	/** A copy of the secret from the form body for one check. The caller overwrites it. */
+	byte @Nullable [] clientSecret() { return this.clientSecret == null ? null : this.clientSecret.clone(); }
+	/** The client_assertion parameters as received. */
+	@Nullable ClientAssertion clientAssertion() { return this.clientAssertion; }
+	record ClientAssertion(@NonNull String type, @NonNull String value) {
+		@Override public @NonNull String toString() { return "ClientAssertion{<redacted>}"; }
+	}
+	/** The one way in which this request authenticates its client. An Authorization header of any kind counts as a secret. */
+	OAuthServerClientIdentity.@NonNull Method clientMethod() {
+		if (this.clientAssertion != null) return OAuthServerClientIdentity.Method.PRIVATE_KEY_JWT;
+		return this.authorization == null && this.clientSecret == null ? OAuthServerClientIdentity.Method.NONE : OAuthServerClientIdentity.Method.CLIENT_SECRET;
+	}
+	/** Bytes following token=... to revoke using the same authentication method and credential size. */
+	int revocationAuthenticationBytes(@NonNull String clientId) throws EncodingException {
+		if (this.authorization != null) return 0;
+		if (this.clientAssertion != null)
+			return "&client_assertion_type=&client_assertion=".length()
+					+ FormUrlEncoding.encode(this.clientAssertion.type()).length() + this.clientAssertion.value().length();
+		return "&client_id=".length() + FormUrlEncoding.encode(clientId).length()
+				+ (this.clientSecret == null ? 0 : "&client_secret=".length() + FormUrlEncoding.encodedLength(this.clientSecret));
+	}
+	/** Overwrites the secret from the form body. Keep the request open through all attempts of its operation. */
+	@Override public void close() { if (this.clientSecret != null) Arrays.fill(this.clientSecret, (byte) 0); }
 	static @NonNull OAuthServerAdmissionFailure invalid() { return new OAuthServerAdmissionFailure(INVALID_REQUEST); }
 	@Override public @NonNull String toString() { return "OAuthServerRequest{<redacted>}"; }
 }

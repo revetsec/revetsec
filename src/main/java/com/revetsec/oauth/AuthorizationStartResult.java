@@ -45,6 +45,7 @@ public abstract sealed class AuthorizationStartResult {
 				return new RejectedEndpoint(remote);
 			if (failure.isTemporaryCondition() || switch (failure.getReason()) {
 				case INTERRUPTED, CLOCK_UNAVAILABLE, HTTP_CLIENT_UNAVAILABLE, CLIENT_ASSERTION_KEY_UNAVAILABLE,
+						CLIENT_ASSERTION_UNAVAILABLE, CLIENT_ASSERTION_EXPIRED,
 						ISSUER_POLICY_UNAVAILABLE, PENDING_AUTHORIZATION_EXPIRED, PUSHED_AUTHORIZATION_REQUEST_EXPIRED -> true;
 				default -> false;
 			}) {

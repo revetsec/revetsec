@@ -20,13 +20,16 @@ import com.revetsec.internal.encoding.EncodingException;
 import com.revetsec.internal.encoding.FormUrlEncoding;
 import com.revetsec.internal.encoding.StrictUtf8;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import static java.util.Objects.requireNonNull;
@@ -76,6 +79,60 @@ final class OAuthServerConfiguration {
 		} catch (URISyntaxException failure) { throw invalid(); }
 		return value;
 	}
+	/**
+	 * The configured spelling of a resource that a client names, or the value as it is. An http(s) URI with an empty
+	 * path equals the same URI with the path "/" (RFC 3986 section 6.2.3), and URL libraries add that slash. Nothing
+	 * else is normalized.
+	 */
+	static @NonNull String configuredResource(@NonNull String named, @NonNull Set<@NonNull String> configured) {
+		if (configured.contains(named)) return named;
+		String other = otherRootPathSpelling(named);
+		return other != null && configured.contains(other) ? other : named;
+	}
+	/** Adds the path "/" to an http(s) URI whose path is empty, or removes it; null when there is another path. */
+	private static @Nullable String otherRootPathSpelling(@NonNull String value) {
+		int authority = value.regionMatches(true, 0, "https://", 0, 8) ? 8 : value.regionMatches(true, 0, "http://", 0, 7) ? 7 : -1;
+		if (authority < 0) return null;
+		int end = authority;
+		while (end < value.length() && "/?#".indexOf(value.charAt(end)) < 0) end++;
+		if (end == authority) return null;
+		if (end == value.length() || value.charAt(end) != '/') return value.substring(0, end) + "/" + value.substring(end);
+		int after = end + 1;
+		return after == value.length() || value.charAt(after) == '?' ? value.substring(0, end) + value.substring(after) : null;
+	}
+	/**
+	 * The configured resource that an identity assertion or its request names, or null. An administrator typed this name at the
+	 * identity provider, so letter case in the scheme and host, a default port and an empty path instead of "/" do
+	 * not matter for an http(s) URI. Everything else does.
+	 */
+	static @Nullable String equalResource(@NonNull String named, @NonNull Set<@NonNull String> configured) {
+		String comparable = comparableResource(named);
+		for (String candidate : configured) if (comparableResource(candidate).equals(comparable)) return candidate;
+		return null;
+	}
+	private static @NonNull String comparableResource(@NonNull String value) {
+		boolean https = value.regionMatches(true, 0, "https://", 0, 8);
+		if (!https && !value.regionMatches(true, 0, "http://", 0, 7)) return value;
+		int start = https ? 8 : 7, end = start;
+		while (end < value.length() && "/?#".indexOf(value.charAt(end)) < 0) {
+			// Only an ASCII host is compared without case, and user information is never changed.
+			if (value.charAt(end) > 0x7F || value.charAt(end) == '@') return value;
+			end++;
+		}
+		String authority = value.substring(start, end).toLowerCase(Locale.ROOT), defaultPort = https ? ":443" : ":80";
+		if (authority.endsWith(defaultPort)) authority = authority.substring(0, authority.length() - defaultPort.length());
+		return (https ? "https://" : "http://") + authority + (value.startsWith("/", end) ? "" : "/") + value.substring(end);
+	}
+	/** Whether any resource is in both sets, also when the sets spell it differently. */
+	static boolean shareResource(@NonNull Set<@NonNull String> first, @NonNull Set<@NonNull String> second) {
+		for (String resource : second) if (equalResource(resource, first) != null) return true;
+		return false;
+	}
+	/** Two spellings of one resource would leave it open which of them a token names. */
+	private static void requireOneSpelling(@NonNull Set<@NonNull String> resources) {
+		Set<String> comparable = new HashSet<>();
+		for (String resource : resources) if (!comparable.add(comparableResource(resource))) throw invalid();
+	}
 	static @NonNull String scope(@NonNull String value) {
 		requireNonNull(value);
 		if (value.isEmpty() || value.length() > MAXIMUM_SCOPE_LENGTH) throw invalid();
@@ -105,6 +162,7 @@ final class OAuthServerConfiguration {
 			if (copy.put(id, Collections.unmodifiableSet(scopeCopy)) != null) throw invalid();
 			if (copy.size() > maximumResources) throw invalid();
 		}
+		requireOneSpelling(copy.keySet());
 		return Collections.unmodifiableMap(copy);
 	}
 	static @NonNull Set<@NonNull String> introspectionResources(@NonNull Set<@NonNull String> value) {
@@ -117,6 +175,7 @@ final class OAuthServerConfiguration {
 			used = addBytes(used, id);
 			if (!copy.add(id) || copy.size() > MAXIMUM_RESOURCES) throw invalid();
 		}
+		requireOneSpelling(copy);
 		return Collections.unmodifiableSet(copy);
 	}
 	static @NonNull List<@NonNull URI> redirects(@NonNull List<@NonNull URI> value) {

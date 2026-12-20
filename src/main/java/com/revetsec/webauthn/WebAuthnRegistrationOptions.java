@@ -34,12 +34,14 @@ public final class WebAuthnRegistrationOptions {
     private final byte @NonNull [] userHandle;
     private final @NonNull String userName;
     private final @NonNull String userDisplayName;
+    private final @NonNull WebAuthnRegistrationMode mode;
 
     private WebAuthnRegistrationOptions(byte @NonNull [] userHandle, @NonNull String userName,
-            @NonNull String userDisplayName) {
+            @NonNull String userDisplayName, @NonNull WebAuthnRegistrationMode mode) {
         this.userHandle = userHandle.clone();
         this.userName = userName;
         this.userDisplayName = userDisplayName;
+        this.mode = mode;
     }
 
     /** Starts account-approved enrollment options.
@@ -62,6 +64,10 @@ public final class WebAuthnRegistrationOptions {
      * @return the display label
      * @since 1.0.0 */
     public @NonNull String getUserDisplayName() { return this.userDisplayName; }
+    /** Returns what kind of credential to register.
+     * @return the registration mode
+     * @since 1.2.0 */
+    public @NonNull WebAuthnRegistrationMode getMode() { return this.mode; }
     /** Redacts the account fields.
      * @return a fixed description
      * @since 1.0.0 */
@@ -74,6 +80,7 @@ public final class WebAuthnRegistrationOptions {
         private final byte @NonNull [] userHandle;
         private @Nullable String userName;
         private @Nullable String userDisplayName;
+        private @NonNull WebAuthnRegistrationMode mode = WebAuthnRegistrationMode.PASSKEY;
         private Builder(byte @NonNull [] userHandle) {
             requireNonNull(userHandle);
             if (userHandle.length < 1 || userHandle.length > 64)
@@ -94,13 +101,20 @@ public final class WebAuthnRegistrationOptions {
         public @NonNull Builder userDisplayName(@Nullable String name) {
             this.userDisplayName = name == null ? null : boundedName(name); return this;
         }
+        /** Selects what kind of credential to register.
+         * @param mode registration mode, or null to restore {@link WebAuthnRegistrationMode#PASSKEY}
+         * @return this builder
+         * @since 1.2.0 */
+        public @NonNull Builder mode(@Nullable WebAuthnRegistrationMode mode) {
+            this.mode = mode == null ? WebAuthnRegistrationMode.PASSKEY : mode; return this;
+        }
         /** Builds immutable enrollment options.
          * @return the options
          * @since 1.0.0 */
         public @NonNull WebAuthnRegistrationOptions build() {
             return new WebAuthnRegistrationOptions(this.userHandle,
                     requireNonNull(this.userName, "userName"),
-                    requireNonNull(this.userDisplayName, "userDisplayName"));
+                    requireNonNull(this.userDisplayName, "userDisplayName"), this.mode);
         }
         /** Redacts the builder fields.
          * @return a fixed description

@@ -1,0 +1,24 @@
+{
+  "client": "OidcClient",
+  "issuer": "https://idp.example",
+  "idTokenSigningAlgorithms": ["RS256"],
+  "clientAuthentication": "client_secret_basic",
+  "responses": [
+    {
+      "url": "https://idp.example/.well-known/openid-configuration",
+      "status": 200,
+      "contentType": "application/json",
+      "body": {
+        "issuer": "https://idp.example",
+        "authorization_endpoint": "https://idp.example/signin/authorize",
+        "token_endpoint": "https://api.idp.example/v1/oauth2/token",
+        "jwks_uri": "https://api.idp.example/v1/oauth2/certs",
+        "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+        "response_types_supported": ["code", "code id_token"],
+        "subject_types_supported": ["pairwise"],
+        "id_token_signing_alg_values_supported": ["HS256", "RS256"],
+        "code_challenge_methods_supported": ["RS256", "ES256", "S256"]
+      }
+    }
+  ]
+}

@@ -89,7 +89,7 @@ class OAuthStoreCoordinationTests {
         String payload=com.revetsec.json.JsonObject.builder().put("schema",1L).put("id",id).put("status","UNUSED")
           .put("expires",expiry.getEpochSecond()).put("issuerIncarnation",NONCE).put("issuerEpoch",0L)
           .put("subjectIncarnation",NONCE).put("subjectEpoch",0L).put("grantId",NONCE)
-          .put("challenge","E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM").put("redirect","https://client.example/cb").build().toJson();
+          .put("challenge","E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM").build().toJson();
         return IssuerTestRecords.seal(this.codec,key,expiry,payload);
 	}
 

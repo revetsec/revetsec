@@ -41,8 +41,6 @@ import javax.annotation.concurrent.NotThreadSafe;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneId;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Map;
@@ -55,7 +53,8 @@ import static com.revetsec.oauth.server.OAuthServerException.Reason.*;
 import static com.revetsec.oauth.server.OAuthServerObserver.Endpoint.*;
 
 /**
- * Caller-thread OAuth code issuer with authoritative online grant status. Applications supply users, consent,
+ * Caller-thread OAuth issuer with authoritative online token status. It serves applications in which users sign in, machine
+ * clients that get tokens for themselves, or both; see {@link Builder} for what each needs. Applications supply users, consent,
  * atomic durable storage, admitted store time, healthy worker clocks, keys and authorization policy. Register the exact configured
  * routes; request headers never select issuer authority. Protect completion with the app's session and CSRF
  * controls. Infrastructure faults remain exceptions; expected remote rejection is a restricted result.
@@ -67,24 +66,28 @@ import static com.revetsec.oauth.server.OAuthServerObserver.Endpoint.*;
 @ThreadSafe
 public final class OAuthAuthorizationServer {
  private final @NonNull String issuer;
- private final @NonNull URI authorizationEndpoint, tokenEndpoint, jwksEndpoint;
- private final @Nullable URI revocationEndpoint, introspectionEndpoint;
+ private final @NonNull URI tokenEndpoint, jwksEndpoint;
+ private final @Nullable URI authorizationEndpoint, revocationEndpoint, introspectionEndpoint;
  private final @NonNull OAuthServerSettings settings;
  private final @NonNull OAuthServerIngressLimits limits;
- private final @NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> resources;
+ private final @NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> resources, clientCredentialsResources;
  private final @NonNull OAuthServerClientRepository repository;
- private final @NonNull OAuthGrantPolicy policy;
+ private final @Nullable OAuthGrantPolicy policy;
+ private final @NonNull OAuthIssuerCapabilities capabilities;
  private final @NonNull OAuthServerObserver observer;
  private final @NonNull Clock clock;
- private final boolean nativeLoopback, localhost, localhostAnyPort, refresh;
+ private final boolean nativeLoopback, localhost, localhostAnyPort;
  private final @NonNull OAuthServerClientSelection clients;
  private final @NonNull OAuthStoreCoordinator coordinator;
  private final @NonNull OAuthAuthorizationLedger ledger;
  private final @NonNull OAuthAuthorizationResponseEncoder authorizationEncoder;
  private final @NonNull OAuthCodeRedemption codes;
  private final @NonNull OAuthRefreshRotation rotations;
+ private final @NonNull OAuthClientCredentialsIssuance machineTokens;
+ private final @Nullable OAuthIdentityAssertionRedemption identityAssertions;
  private final @NonNull OAuthIssuerKeyLifecycle keys;
  private final @NonNull OAuthIssuerTokenStatus status;
+ private final @NonNull OAuthClientTokenStatus machineStatus;
  private final @NonNull OAuthGrantRevocation revocation;
  private final @NonNull OAuthResourceIntrospection introspection;
  private final @NonNull OAuthIssuerMetadata metadata;
@@ -98,50 +101,66 @@ public final class OAuthAuthorizationServer {
    if(first.getReasonCode().equals("REQUIRED")) throw new IllegalStateException("Required authorization-server configuration is absent.");
    if(first==ConfigurationDiagnostic.OAUTH_REFRESH_REQUIRES_REVOCATION_ENDPOINT)
     throw new IllegalStateException("Refresh requires a revocation endpoint.");
-   if(first==ConfigurationDiagnostic.OAUTH_CLIENT_METADATA_RUNTIME_INCOMPATIBLE)
+   if(first==ConfigurationDiagnostic.OAUTH_CLIENT_CREDENTIALS_RESOURCES_INCOMPATIBLE)
+    throw new IllegalArgumentException("A resource serves users or machine clients, never both.");
+   if(first==ConfigurationDiagnostic.OAUTH_CLIENT_METADATA_RUNTIME_INCOMPATIBLE || first==ConfigurationDiagnostic.OAUTH_IDENTITY_ASSERTION_RUNTIME_INCOMPATIBLE)
     RuntimeFloor.require(runtimeVersion,b.acknowledgeUnpatchedRuntime);
    throw OAuthStoreFormat.invalid();
   }
-  this.issuer=b.issuer; this.authorizationEndpoint=required(b.authorizationEndpoint); this.tokenEndpoint=required(b.tokenEndpoint);
+  this.issuer=b.issuer; this.authorizationEndpoint=b.authorizationEndpoint; this.tokenEndpoint=required(b.tokenEndpoint);
   this.jwksEndpoint=required(b.jwksEndpoint); this.revocationEndpoint=b.revocationEndpoint; this.introspectionEndpoint=b.introspectionEndpoint;
-  this.repository=required(b.clientRepository); this.policy=required(b.grantPolicy); OAuthAuthorizationServerStore store=required(b.store);
+  this.repository=required(b.clientRepository); this.policy=b.grantPolicy; OAuthAuthorizationServerStore store=required(b.store);
   OAuthIssuerKeyProvider provider=required(b.signingKeys); StateSealer sealer=required(b.stateSealer);
-  this.refresh=b.refreshTokensEnabled;
-  if (this.refresh && this.revocationEndpoint==null) throw new IllegalStateException("Refresh requires a revocation endpoint.");
-  this.settings=b.settings.build(this.refresh,SealedStateAccess.get().getMaximumSealedLength(sealer)); this.limits=this.settings.ingress();
-  this.resources=OAuthServerAuthorizationAdmission.checkedServerResources(required(b.resources),this.limits);
+  this.capabilities=new OAuthIssuerCapabilities(this.authorizationEndpoint!=null,b.refreshTokensEnabled,b.clientMetadataPolicy.getEnabled(),!b.clientCredentialsResources.isEmpty(),
+   b.identityAssertionPolicy.getEnabled(),b.clientAssertionAlgorithms);
+  boolean refresh=b.refreshTokensEnabled;
+  if (refresh && this.revocationEndpoint==null) throw new IllegalStateException("Refresh requires a revocation endpoint.");
+  this.settings=b.settings.build(refresh,SealedStateAccess.get().getMaximumSealedLength(sealer)); this.limits=this.settings.ingress();
+  this.resources=b.resources==null ? Map.of() : OAuthServerAuthorizationAdmission.checkedServerResources(b.resources,this.limits);
+  this.clientCredentialsResources=b.clientCredentialsResources.isEmpty() ? Map.of() : OAuthServerAuthorizationAdmission.checkedServerResources(b.clientCredentialsResources,this.limits);
   this.clock=b.clock; this.observer=b.observer; this.nativeLoopback=b.allowNativeLoopbackRedirects; this.localhost=b.allowLocalhostRedirects; this.localhostAnyPort=b.allowLocalhostAnyPortRedirects;
   URI issuerUri=endpoint(URI.create(this.issuer),b.allowInsecureLoopback);
   Set<String> routes=new HashSet<>();
-  for (URI route:List.of(this.authorizationEndpoint,this.tokenEndpoint,this.jwksEndpoint)) checkRoute(issuerUri,route,b.allowInsecureLoopback,routes);
+  if(this.authorizationEndpoint!=null) checkRoute(issuerUri,this.authorizationEndpoint,b.allowInsecureLoopback,routes);
+  for (URI route:List.of(this.tokenEndpoint,this.jwksEndpoint)) checkRoute(issuerUri,route,b.allowInsecureLoopback,routes);
   if(this.revocationEndpoint!=null) checkRoute(issuerUri,this.revocationEndpoint,b.allowInsecureLoopback,routes);
   if(this.introspectionEndpoint!=null) checkRoute(issuerUri,this.introspectionEndpoint,b.allowInsecureLoopback,routes);
   OAuthClientMetadataPolicy metadataPolicy=b.clientMetadataPolicy;
-  if(metadataPolicy.getEnabled()) RuntimeFloor.require(runtimeVersion,b.acknowledgeUnpatchedRuntime);
-  OAuthClientMetadataFetcher fetcher=metadataPolicy.getEnabled() ? b.clientMetadataTransport==null
-   ? new OAuthClientMetadataFetcher(this.issuer,sealer,metadataPolicy,this.limits,this.nativeLoopback,this.localhost,this.localhostAnyPort,
-    b.outboundUriPolicy,this.clock,this.settings.requestTimeout)
-   : new OAuthClientMetadataFetcher(this.issuer,sealer,metadataPolicy,this.limits,this.nativeLoopback,this.localhost,this.localhostAnyPort,
-    b.outboundUriPolicy,this.clock,b.clientMetadataTransport) : null;
-  this.clients=new OAuthServerClientSelection(this.repository,this.limits,fetcher,true);
+  if(metadataPolicy.getEnabled() || b.identityAssertionPolicy.getAddressResolver().isPresent()) RuntimeFloor.require(runtimeVersion,b.acknowledgeUnpatchedRuntime);
+  OAuthClientMetadataFetcher fetcher=metadataPolicy.getEnabled() ? new OAuthClientMetadataFetcher(this.issuer,sealer,metadataPolicy,this.limits,
+   this.nativeLoopback,this.localhost,this.localhostAnyPort,b.outboundUriPolicy,this.clock,this.settings.requestTimeout,b.clientMetadataTransport,b.clientAssertionAlgorithms) : null;
+  this.clients=new OAuthServerClientSelection(this.repository,this.limits,fetcher,b.clientAssertionAlgorithms.isEmpty() ? null
+   : new OAuthClientAssertionVerifier(this.issuer,b.clientAssertionAlgorithms,this.settings.clockSkew,this.clock),true);
   OAuthStoreRecordCodec codec=new OAuthStoreRecordCodec(this.issuer,sealer,this.settings.maximumStoreRecordBytes);
   this.coordinator=new OAuthStoreCoordinator(store,codec,this.clock,this.settings.clockSkew,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
   this.ledger=new OAuthAuthorizationLedger(this.coordinator,codec,this.limits,this.settings.authorizationInteractionLifetime,
-   this.settings.authorizationCodeLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,this.refresh);
+   this.settings.authorizationCodeLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,refresh);
   OAuthGrantRetention retention=new OAuthGrantRetention(this.settings.accessTokenLifetime,this.settings.clockSkew,this.settings.totalDeadline,this.settings.publicMetadataHttpCacheMaxAge);
+  OAuthGrantRetention machineRetention=OAuthGrantRetention.forClientTokens(this.settings.clientAccessTokenLifetime,this.settings.clockSkew,this.settings.totalDeadline,this.settings.publicMetadataHttpCacheMaxAge);
+  // Both retentions have the same margin after a token's expiry, which is all that the key lifecycle takes from this one.
   this.keys=new OAuthIssuerKeyLifecycle(provider,this.clock,this.settings.publicMetadataHttpCacheMaxAge,retention,true);
-  OAuthTokenResponse.Encoder encoder=new OAuthTokenResponse.Encoder(this.issuer,this.keys,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes);
-  this.codes=new OAuthCodeRedemption(this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,this.refresh,
+  OAuthTokenResponse.Encoder encoder=new OAuthTokenResponse.Encoder(this.issuer,this.keys,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes,
+   new OAuthTokenResponse.RequestLimits(this.settings.maximumRequestBodyBytes,this.revocationEndpoint!=null,this.introspectionEndpoint!=null));
+  this.codes=new OAuthCodeRedemption(this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,refresh,
    this.settings.refreshTokenIdleLifetime,this.settings.refreshTokenAbsoluteLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
-  this.rotations=new OAuthRefreshRotation(this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,this.refresh,
+  this.rotations=new OAuthRefreshRotation(this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,refresh,
    this.settings.refreshTokenIdleLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
+  this.machineTokens=new OAuthClientCredentialsIssuance(this.coordinator,codec,this.limits,machineRetention,encoder,this.settings.clientAccessTokenLifetime,
+   this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
+  OAuthIdentityAssertionPolicy identityPolicy=b.identityAssertionPolicy;
+  this.identityAssertions=identityPolicy.getAuthorizer().map(authorizer->new OAuthIdentityAssertionRedemption(
+   new OAuthIdentityAssertionVerifier(this.issuer,identityPolicy,this.settings.clockSkew,this.clock,
+    new OAuthIdentityIssuerKeys(identityPolicy,b.outboundUriPolicy,this.clock,this.settings.requestTimeout,this.settings.totalDeadline,b.identityIssuerTransport)),
+   authorizer,this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength)).orElse(null);
   this.authorizationEncoder=new OAuthAuthorizationResponseEncoder(issuerUri,b.allowInsecureLoopback,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes,this.settings.maximumStateLength);
   this.status=new OAuthIssuerTokenStatus(this.coordinator,codec,this.limits,this.clock,this.settings.clockSkew,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,this.settings.maximumRequestBodyBytes);
+  this.machineStatus=new OAuthClientTokenStatus(this.coordinator,codec,this.status,this.limits,this.clients,this.clientCredentialsResources,this.settings.maximumStoreCommitAttempts);
   this.revocation=new OAuthGrantRevocation(this.coordinator,codec,this.status,this.limits,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes);
   this.introspection=new OAuthResourceIntrospection(this.status,this.limits,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes);
+  // Scopes of machine clients stay out of the metadata, so that applications for users do not ask for them (RFC 8414 section 2).
   Set<String> scopes=new HashSet<>(); for(Set<String> values:this.resources.values()) scopes.addAll(values);
   this.metadata=new OAuthIssuerMetadata(issuerUri,this.authorizationEndpoint,this.tokenEndpoint,this.jwksEndpoint,this.revocationEndpoint,this.introspectionEndpoint,
-   this.refresh,b.allowInsecureLoopback,scopes,this.settings.publicMetadataHttpCacheMaxAge,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes,metadataPolicy.getEnabled());
+   this.capabilities,b.allowInsecureLoopback,scopes,this.settings.publicMetadataHttpCacheMaxAge,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes);
   if(this.localhostAnyPort) ObserverDispatch.dispatch(this.observer,OAuthServerObserver::didEnableLocalhostAnyPortRedirects);
  }
  /**
@@ -163,6 +182,7 @@ public final class OAuthAuthorizationServer {
   * @param rawHeaderValues original header names and all occurrences
   * @param browserBinding independent app-owned canonical random binding
   * @return interaction or fixed local rejection
+  * @throws IllegalStateException if users do not sign in through this issuer
   * @since 1.0.0
   */
  @CheckReturnValue public @NonNull OAuthAuthorizationResult beginAuthorizationResult(@NonNull String httpMethod,@Nullable String rawQuery,
@@ -171,7 +191,7 @@ public final class OAuthAuthorizationServer {
  }
  @CheckReturnValue @NonNull OAuthAuthorizationResult beginAuthorizationResult(@NonNull String httpMethod,@Nullable String rawQuery,
    byte @NonNull [] rawBody,@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> rawHeaderValues,@NonNull String browserBinding) {
-  inputs(httpMethod,rawBody,rawHeaderValues); requireNonNull(browserBinding);
+  inputs(httpMethod,rawBody,rawHeaderValues); requireNonNull(browserBinding);browserPolicy();
   return execute(AUTHORIZATION,d->{
    OAuthServerRequest request=parse(OAuthServerRequest.Endpoint.AUTHORIZATION,httpMethod,rawQuery,rawBody,rawHeaderValues);
    binding(browserBinding);
@@ -184,34 +204,48 @@ public final class OAuthAuthorizationServer {
   * @param interactionValue secret continuation
   * @param browserBinding independent app-owned binding
   * @return checked restricted interaction or rejection
+  * @throws IllegalStateException if users do not sign in through this issuer
   * @since 1.0.0
   */
  @CheckReturnValue public @NonNull OAuthAuthorizationResult resumeAuthorizationResult(@NonNull String interactionValue,@NonNull BrowserBinding browserBinding) {
   return resumeAuthorizationResult(interactionValue,requireNonNull(browserBinding).toSecretString());
  }
  @CheckReturnValue @NonNull OAuthAuthorizationResult resumeAuthorizationResult(@NonNull String interactionValue,@NonNull String browserBinding) {
-  requireNonNull(interactionValue); requireNonNull(browserBinding);
+  requireNonNull(interactionValue); requireNonNull(browserBinding);browserPolicy();
   return execute(AUTHORIZATION,d->{binding(interactionValue);binding(browserBinding);
    return interaction(interactionValue,browserBinding,selected(interactionValue,browserBinding,d),d);
   },r->OAuthAuthorizationResult.fromRejection(r,rejection(OAuthServerRequest.Endpoint.AUTHORIZATION,r,false)));
  }
  /** Completes app-protected consent once, with a fresh narrowing policy check before commit.
+  * If the user ID, the approved scopes and the redirect URI are together too long for
+  * {@link Builder#maximumStoreRecordBytes(Integer)}, the result is a {@link OAuthServerException.Reason#MALFORMED_REQUEST}
+  * rejection. The interaction stays pending, so the user can still approve fewer scopes.
   * @param interactionValue secret continuation
   * @param browserBinding independent app-owned binding
   * @param decision trusted server-side app decision
   * @return retained committed redirect or rejection
+  * @throws IllegalStateException if users do not sign in through this issuer
   * @since 1.0.0
   */
  @CheckReturnValue public @NonNull OAuthAuthorizationResult completeAuthorizationResult(@NonNull String interactionValue,@NonNull BrowserBinding browserBinding,@NonNull OAuthAuthorizationDecision decision) {
   return completeAuthorizationResult(interactionValue,requireNonNull(browserBinding).toSecretString(),decision);
  }
  @CheckReturnValue @NonNull OAuthAuthorizationResult completeAuthorizationResult(@NonNull String interactionValue,@NonNull String browserBinding,@NonNull OAuthAuthorizationDecision decision) {
-  requireNonNull(interactionValue);requireNonNull(browserBinding);requireNonNull(decision);
+  requireNonNull(interactionValue);requireNonNull(browserBinding);requireNonNull(decision);OAuthGrantPolicy continuing=browserPolicy();
   return execute(AUTHORIZATION,d->{binding(interactionValue);binding(browserBinding);
-   return this.ledger.completeResult(interactionValue,browserBinding,()->selected(interactionValue,browserBinding,d),this.resources,decision,this.policy,this.authorizationEncoder,d);
+   return this.ledger.completeResult(interactionValue,browserBinding,()->selected(interactionValue,browserBinding,d),this.resources,decision,continuing,this.authorizationEncoder,d);
   },r->OAuthAuthorizationResult.fromRejection(r,rejection(OAuthServerRequest.Endpoint.AUTHORIZATION,r,false)));
  }
  /** Handles one bounded token form request on its configured route.
+  * The request is refused before any lookup if the issuer does not offer its grant type, if a field that the grant requires is
+  * missing, if it carries the credential of another grant, or if it authenticates its client in more than one way.
+  * A client authenticates as its registration or its metadata document requires: with its ID alone, with its secret, or with a
+  * signed assertion if {@link Builder#clientAssertionAlgorithms(Set)} permits it.
+  * A refused identity assertion gets one of a few fixed explanations in {@code error_description}, which never repeats
+  * anything from the request. Other refusals carry only the error code.
+  * {@code rawBody} can hold the client's secret. This method overwrites its own copies; do not log yours.
+  * A machine client uses the grant type {@code client_credentials}, if {@link Builder#clientCredentialsResources(Map)} is set.
+  * It can leave out {@code scope}, which then means every scope of its registration, and {@code resource}.
   * @param httpMethod materialized method
   * @param rawQuery original query or absence
   * @param rawBody materialized body
@@ -222,18 +256,35 @@ public final class OAuthAuthorizationServer {
  @CheckReturnValue public @NonNull OAuthTokenResult tokenResult(@NonNull String httpMethod,@Nullable String rawQuery,
    byte @NonNull [] rawBody,@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> rawHeaderValues) {
   inputs(httpMethod,rawBody,rawHeaderValues);
-  boolean[] basic={false};
+  boolean[] basic={false};@Nullable String[] description={null};
   return execute(TOKEN,d->{
-   OAuthServerRequest request=parse(OAuthServerRequest.Endpoint.TOKEN,httpMethod,rawQuery,rawBody,rawHeaderValues);basic[0]=request.authorization()!=null;
-   String grant=request.required("grant_type");
-   OAuthTokenResponse response;
-   if(grant.equals("authorization_code")) response=this.codes.redeem(request,this.clients,this.resources,this.policy,d);
-   else if(grant.equals("refresh_token") && this.refresh) response=this.rotations.rotate(request,this.clients,this.resources,this.policy,d);
-   else throw OAuthServerValidationException.fromReason(UNSUPPORTED_GRANT_TYPE);
-   return OAuthTokenResult.fromSucceeded(response.response());
-  },r->OAuthTokenResult.fromRejection(r,rejection(OAuthServerRequest.Endpoint.TOKEN,r,basic[0])));
+   try(OAuthServerRequest request=parse(OAuthServerRequest.Endpoint.TOKEN,httpMethod,rawQuery,rawBody,rawHeaderValues)){
+    basic[0]=request.authorization()!=null;
+    OAuthTokenResponse response=switch(OAuthServerGrant.requested(request,this.capabilities.grants())){
+     case AUTHORIZATION_CODE -> this.codes.redeem(request,this.clients,this.resources,browserPolicy(),d);
+     case REFRESH_TOKEN -> this.rotations.rotate(request,this.clients,this.resources,browserPolicy(),d);
+     case CLIENT_CREDENTIALS -> this.machineTokens.issue(request,this.clients,this.clientCredentialsResources,d);
+     case IDENTITY_ASSERTION -> {
+      try{yield required(this.identityAssertions).redeem(request,this.clients,this.resources,d);}
+      catch(OAuthServerAdmissionFailure refused){description[0]=OAuthServerFailureBoundary.identityAssertionDescription(refused);throw refused;}
+     }
+    };
+    return OAuthTokenResult.fromSucceeded(response.response());
+   }
+  },r->OAuthTokenResult.fromRejection(r,OAuthServerFailureBoundary.rejection(OAuthServerRequest.Endpoint.TOKEN,r,basic[0],description[0],
+   this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes)));
  }
- /** Handles one bounded revocation form request on its configured route.
+ /** Handles one bounded revocation form request on its configured route. A user's refresh token, or an access token of
+  * the user that the issuer still recognizes, ends its whole grant. A token that a client got for itself ends alone;
+  * the client's other tokens and its secret or key keep working. The issuer no longer recognizes an access token after its
+  * stored record expires or its signing key leaves the published key set.
+  * A registered client authenticates as its current registration requires, in the same ways as for
+  * {@link #tokenResult(String, String, byte[], Map)}. Any other client ID must be a well-formed client metadata URL, and
+  * metadata documents must be enabled. Without an assertion it counts as a public client, whose document is never fetched, and
+  * which cannot end a grant last used with the key of that document. With an assertion, the document and the keys are
+  * fetched only if the token belongs to an active grant of that client.
+  * The token must belong to the same client ID and to the optional {@code resource}. Permissions, redirect URIs and
+  * the configuration version do not matter. An unknown, foreign or already revoked token gets the same empty 200 response.
   * @param httpMethod materialized method
   * @param rawQuery original query or absence
   * @param rawBody materialized body
@@ -247,11 +298,18 @@ public final class OAuthAuthorizationServer {
   if(this.revocationEndpoint==null) throw new IllegalStateException("The endpoint is disabled.");
   boolean[] basic={false};
   return execute(REVOCATION,d->{
-   OAuthServerRequest request=parse(OAuthServerRequest.Endpoint.REVOCATION,httpMethod,rawQuery,rawBody,rawHeaderValues);basic[0]=request.authorization()!=null;
-   return OAuthRevocationResult.fromSucceeded(this.revocation.revoke(request,this.clients,this.resources,this.keys,d).response());
+   try(OAuthServerRequest request=parse(OAuthServerRequest.Endpoint.REVOCATION,httpMethod,rawQuery,rawBody,rawHeaderValues)){
+    basic[0]=request.authorization()!=null;
+    return OAuthRevocationResult.fromSucceeded(this.revocation.revoke(request,this.clients,this.keys,d).response());
+   }
   },r->OAuthRevocationResult.fromRejection(r,rejection(OAuthServerRequest.Endpoint.REVOCATION,r,basic[0])));
  }
- /** Handles one bounded introspection form request on its configured route.
+ /** Handles one bounded introspection form request on its configured route. The {@code resource} parameter says for which
+  * resource the caller asks. The caller can leave it out if its registration names exactly one of this issuer's resources in
+  * {@link OAuthServerClientRegistration.Builder#introspectionResources(Set)}. A resource from
+  * {@link Builder#clientCredentialsResources(Map)} gets the same check as
+  * {@link #validateClientAccessTokenResult(BearerToken, String)}, and any other the check for tokens of users, so a token
+  * of the other kind is inactive.
   * @param httpMethod materialized method
   * @param rawQuery original query or absence
   * @param rawBody materialized body
@@ -266,19 +324,21 @@ public final class OAuthAuthorizationServer {
   boolean[] basic={false};
   return execute(INTROSPECTION,d->{
    OAuthServerRequest request=parse(OAuthServerRequest.Endpoint.INTROSPECTION,httpMethod,rawQuery,rawBody,rawHeaderValues);basic[0]=request.authorization()!=null;
-   String resource=request.value("resource");
-   if(resource==null) { if(this.resources.size()!=1) throw OAuthServerValidationException.fromReason(INVALID_RESOURCE); resource=this.resources.keySet().iterator().next(); }
-   if(!this.resources.containsKey(resource)) throw OAuthServerValidationException.fromReason(INVALID_RESOURCE);
-   return OAuthIntrospectionResult.fromSucceeded(this.introspection.introspect(request,this.repository,resource,this.keys,d).response());
+   String named=request.value("resource");if(named!=null && named.isEmpty()) named=null;
+   if(named!=null && !this.resources.containsKey(named) && !this.machineStatus.serves(named)) throw OAuthServerValidationException.fromReason(INVALID_RESOURCE);
+   return OAuthIntrospectionResult.fromSucceeded(this.introspection.introspect(request,this.repository,named,this.resources.keySet(),this.machineStatus,this.keys,d).response());
   },r->OAuthIntrospectionResult.fromRejection(r,rejection(OAuthServerRequest.Endpoint.INTROSPECTION,r,basic[0])));
  }
  /**
   * Validates local M5 signature/profile facts and uncached authoritative issuer status before releasing the
   * checked token and its sensitive issuer-local grant management handle. The handle is constructed from the
   * same access/grant snapshot only after the atomic status barrier commits; it is not a generic JWT claim.
+  * This accepts only tokens of users. Use {@link #validateClientAccessTokenResult(BearerToken, String)} where machine
+  * clients call.
   * @param token unverified bearer credential
   * @param resource exact configured application resource
   * @return restricted checked proof plus grant handle, or fixed rejection
+  * @throws IllegalArgumentException if {@code resource} is not one of {@link Builder#resources(Map)}
   * @since 1.0.0
   */
  @CheckReturnValue public @NonNull OAuthIssuerAccessTokenResult validateAccessTokenResult(@NonNull BearerToken token,@NonNull String resource) {
@@ -308,6 +368,35 @@ public final class OAuthAuthorizationServer {
    });
   },r->OAuthIssuerAccessTokenResult.fromRejection(r,null,null));
  }
+ /**
+  * Validates an access token that a client got for itself, without a user, for example for SCIM provisioning. It checks the
+  * signature and the claims, then the stored token, and then asks the client repository for the current registration. The
+  * token is refused as soon as the repository no longer returns the client, its
+  * {@linkplain OAuthServerClientRegistration.Builder#configurationVersion(String) configuration version} changes, or the
+  * registration or this issuer no longer permits the resource or a scope of the token. Nothing is cached, so this takes
+  * effect with the next call. A token of a user is refused.
+  * <p>
+  * Identify the caller, and its tenant, only by {@link OAuthIssuerClientAccessTokenResult.Succeeded#getClientId()}, and
+  * check {@link OAuthIssuerClientAccessTokenResult.Succeeded#getScopes()} before you act.
+  * @param token unverified bearer credential
+  * @param resource exact resource from {@link Builder#clientCredentialsResources(Map)} that was called
+  * @return the checked client, resource and scopes, or fixed rejection
+  * @throws IllegalArgumentException if {@code resource} is not one of {@link Builder#clientCredentialsResources(Map)}
+  * @throws OAuthServerException if the store, the client repository or the signing keys are unavailable; answer with HTTP 503
+  * @since 1.2.0
+  */
+ @CheckReturnValue public @NonNull OAuthIssuerClientAccessTokenResult validateClientAccessTokenResult(@NonNull BearerToken token,@NonNull String resource) {
+  requireNonNull(token);OAuthServerConfiguration.resource(resource);
+  if(!this.clientCredentialsResources.containsKey(resource)) throw OAuthServerConfiguration.invalid();
+  return execute(CLIENT_ACCESS_TOKEN_VALIDATION,d->{
+   String compact=OidcTransactionAccess.get().bearerValue(token);
+   if(compact.length()>this.settings.maximumRequestBodyBytes) return OAuthIssuerClientAccessTokenResult.fromRejection(MALFORMED_REQUEST,null);
+   com.revetsec.json.JsonObject claims;
+   try{claims=this.status.recognizeForProof(compact,resource,this.keys.recognitionKeys(d),d);}
+   catch(OAuthIssuerTokenStatus.RecognitionFailure rejected){return OAuthIssuerClientAccessTokenResult.fromRejection(TOKEN_REVOKED,rejected.joseReason());}
+   return this.machineStatus.validate(compact,claims,resource,this.keys,d,()->{},OAuthIssuerClientAccessTokenResult::fromSucceeded);
+  },r->OAuthIssuerClientAccessTokenResult.fromRejection(r,null));
+ }
  /** Revokes a trusted grant reference monotonically.
   * @param grantValue trusted management identity
   * @since 1.0.0
@@ -315,14 +404,16 @@ public final class OAuthAuthorizationServer {
  public void revokeGrant(@NonNull String grantValue) { OAuthStoreFormat.nonce(grantValue);
   execute(GRANT_REVOCATION,d->{this.revocation.revokeGrant(grantValue,d);return Boolean.TRUE;},r->{throw OAuthServerValidationException.fromReason(r);});
  }
- /** Advances an established subject fence; UNKNOWN requires reconciliation.
+ /** Advances an established subject fence; UNKNOWN requires reconciliation. This never ends a token that a client got for
+  * itself, even if its client ID equals the subject.
   * @param subject trusted management identity
   * @since 1.0.0
   */
  public void revokeSubject(@NonNull String subject) { OAuthServerConfiguration.text(subject,this.settings.maximumSubjectLength);
   execute(SUBJECT_REVOCATION,d->{this.coordinator.revokeSubject(subject,d);return Boolean.TRUE;},r->{throw OAuthServerValidationException.fromReason(r);});
  }
- /** Advances the established issuer fence; UNKNOWN requires reconciliation.
+ /** Advances the established issuer fence; UNKNOWN requires reconciliation. This ends every grant and also every access token
+  * that a client got for itself.
   * @since 1.0.0
   */
  public void revokeAllGrants() { 
@@ -401,10 +492,10 @@ public final class OAuthAuthorizationServer {
   */
  @CheckReturnValue public @NonNull String getIssuer() {return this.issuer;}
  /** Returns configured AuthorizationEndpoint.
-  * @return exact setting or optional absence
+  * @return exact setting, or absence if users do not sign in through this issuer
   * @since 1.0.0
   */
- @CheckReturnValue public @NonNull URI getAuthorizationEndpoint() {return this.authorizationEndpoint;}
+ @CheckReturnValue public @NonNull Optional<@NonNull URI> getAuthorizationEndpoint() {return Optional.ofNullable(this.authorizationEndpoint);}
  /** Returns configured TokenEndpoint.
   * @return exact setting or optional absence
   * @since 1.0.0
@@ -430,6 +521,12 @@ public final class OAuthAuthorizationServer {
   * @since 1.0.0
   */
  @Override public @NonNull String toString() {return "OAuthAuthorizationServer{<redacted>}";}
+ /** The policy for every operation that acts for a signed-in user. */
+ private @NonNull OAuthGrantPolicy browserPolicy() {
+  OAuthGrantPolicy configured=this.policy;
+  if(configured==null) throw new IllegalStateException("The endpoint is disabled.");
+  return configured;
+ }
  private OAuthServerClientSelection.@NonNull Selected selected(@NonNull String interaction,@NonNull String browser,@NonNull Deadline d) {
   return this.clients.authorization(this.ledger.clientId(interaction,browser,d),this.resources,d);
  }
@@ -461,7 +558,11 @@ public final class OAuthAuthorizationServer {
   catch(OAuthServerAdmissionFailure f) {
    OAuthServerException translated=OAuthServerFailureBoundary.admission(f);
    rethrowEffect(scope,observation,translated instanceof OAuthServerValidationException);
-   if(translated instanceof OAuthServerValidationException) result=rejectionResult(reject,translated.getReason(),observation);
+   if(translated instanceof OAuthServerValidationException) {
+    OAuthServerAdmissionFailure.AssertionRejection assertion=f.assertion();
+    if(assertion!=null) observation.assertionRejected(assertion);
+    result=rejectionResult(reject,translated.getReason(),observation);
+   }
    else {observation.failed(translated);throw translated;}
   }
   catch(OAuthServerValidationException rejected) {rethrowEffect(scope,observation,true);result=rejectionResult(reject,rejected.getReason(),observation);}
@@ -491,6 +592,7 @@ public final class OAuthAuthorizationServer {
   if(result instanceof OAuthRevocationResult.Rejected r) return r.getReason();
   if(result instanceof OAuthIntrospectionResult.Rejected r) return r.getReason();
   if(result instanceof OAuthIssuerAccessTokenResult.Rejected r) return r.getReason();
+  if(result instanceof OAuthIssuerClientAccessTokenResult.Rejected r) return r.getReason();
   if(result instanceof OAuthServerResponse r && r.getStatusCode()==405) return METHOD_NOT_ALLOWED;
   return null;
  }
@@ -529,11 +631,19 @@ public final class OAuthAuthorizationServer {
   * Application collaborators remain retained references and must satisfy their thread-safety, budget
   * and lifetime contracts; the server does not copy or close them.
   * <p>
-  * Required configuration has no inferred defaults: authorization, token and JWKS routes, client
-  * repository, authoritative store, signing-key provider, state sealer, grant policy and resource map.
+  * Required configuration has no inferred defaults: token and JWKS routes, client repository,
+  * authoritative store, signing-key provider and state sealer. An issuer also needs at least one kind of client:
+  * <ul>
+  * <li>Applications in which users sign in need three settings, which belong together: the authorization route, the
+  * grant policy and {@link #resources(Map)}.</li>
+  * <li>Machine clients that get tokens for themselves need only {@link #clientCredentialsResources(Map)}.</li>
+  * </ul>
+  * An issuer for machine clients alone leaves the three settings out, and refresh tokens, client metadata documents, identity
+  * assertions and the loopback redirect options off. If any one of these is set, users are meant to sign in, so build requires all three.
   * Null clears those required values. Revocation and introspection routes default absent; refresh
   * defaults off and requires a revocation route when enabled. Collection setters replace complete
-  * values; {@link #resources(Map)} snapshots the map and its scope sets rather than merging them.
+  * values; {@link #resources(Map)} and {@link #clientCredentialsResources(Map)} snapshot the map and its scope sets
+  * rather than merging them.
   * <p>
   * Numeric setters accept a nullable value and defer bounds to build. In addition to each documented
   * inclusive interval, code lifetime must not exceed interaction lifetime; with refresh enabled,
@@ -560,8 +670,12 @@ public final class OAuthAuthorizationServer {
   private @Nullable StateSealer stateSealer;
   private @Nullable OAuthGrantPolicy grantPolicy;
   private @Nullable Map<@NonNull String,@NonNull Set<@NonNull String>> resources;
+  private @NonNull Map<@NonNull String,@NonNull Set<@NonNull String>> clientCredentialsResources=Map.of();
   private @NonNull OAuthClientMetadataPolicy clientMetadataPolicy=OAuthClientMetadataPolicy.disabledInstance();
+  private @NonNull Set<@NonNull JwsAlgorithm> clientAssertionAlgorithms=Set.of();
   private OAuthClientMetadataFetcher.@Nullable Transport clientMetadataTransport;
+  private @NonNull OAuthIdentityAssertionPolicy identityAssertionPolicy=OAuthIdentityAssertionPolicy.disabledInstance();
+  private OAuthIdentityIssuerKeys.@Nullable Transport identityIssuerTransport;
   private @NonNull Clock clock=Clock.systemUTC();
   private @NonNull OutboundUriPolicy outboundUriPolicy=OutboundUriPolicy.publicAddressesOnlyInstance();
   private @NonNull OAuthServerObserver observer=OAuthServerObserver.disabledInstance();
@@ -571,9 +685,12 @@ public final class OAuthAuthorizationServer {
   @CheckReturnValue @NonNull Builder clientMetadataTransport(OAuthClientMetadataFetcher.@NonNull Transport value) {
    this.clientMetadataTransport=requireNonNull(value);return this;
   }
+  @CheckReturnValue @NonNull Builder identityIssuerTransport(OAuthIdentityIssuerKeys.@NonNull Transport value) {
+   this.identityIssuerTransport=requireNonNull(value);return this;
+  }
   /**
-   * Sets the required browser authorization route; there is no default.
-   * Null clears the required route, so the next build fails until it is supplied again.
+   * Sets the browser authorization route, which is required if users sign in; there is no default.
+   * Null clears the route. An issuer for machine clients alone has none; see {@link Builder}.
    * The route must use the issuer's scheme and exact raw authority, be distinct from every other configured
    * route, and contain no user info, query or fragment. It is not inferred from the issuer or request headers.
    * These checks run at {@link #build()}; the application owns HTTP routing and TLS termination.
@@ -583,7 +700,7 @@ public final class OAuthAuthorizationServer {
    */
   @CheckReturnValue public @NonNull Builder authorizationEndpoint(@Nullable URI value) {this.authorizationEndpoint=value;return this;}
   /**
-   * Sets the required code-exchange and refresh token route; there is no default.
+   * Sets the required token route for every grant type; there is no default.
    * Null clears the required route, so the next build fails until it is supplied again.
    * The route must use the issuer's scheme and exact raw authority, be distinct from every other configured
    * route, and contain no user info, query or fragment. It is not inferred from the issuer or request headers.
@@ -672,8 +789,9 @@ public final class OAuthAuthorizationServer {
    */
   @CheckReturnValue public @NonNull Builder stateSealer(@Nullable StateSealer value) {this.stateSealer=value;return this;}
   /**
-   * Sets the required application-owned continuing authorization policy; there is no default.
-   * Null clears it and makes the next build fail. Construction retains the thread-safe callback without
+   * Sets the application-owned continuing authorization policy, which is required if users sign in; there is no default.
+   * Null clears it. An issuer for machine clients alone has none, and their requests never reach a policy; see
+   * {@link Builder}. Construction retains the thread-safe callback without
    * invoking it. Approval, code exchange and refresh recheck current permissions under the remaining
    * cooperative budget. A decision can deny or narrow authority; it cannot replace application login,
    * session/CSRF protection or consent. See {@link OAuthGrantPolicy}.
@@ -683,21 +801,54 @@ public final class OAuthAuthorizationServer {
    */
   @CheckReturnValue public @NonNull Builder grantPolicy(@Nullable OAuthGrantPolicy value) {this.grantPolicy=value;return this;}
   /**
-   * Replaces the required complete map of exact resource identifiers to allowed scope sets.
-   * There is no default; null clears the required map. Non-null maps and their scope sets are validated
+   * Replaces the complete map of exact resource identifiers to allowed scope sets for tokens of users, which is required if
+   * users sign in. For machine clients use {@link #clientCredentialsResources(Map)}; one resource cannot be in both maps.
+   * There is no default; null clears the map. Non-null maps and their scope sets are validated
    * and defensively copied when set, rather than merged or retained. Resource identifiers are absolute,
-   * fragment-free URI spellings compared exactly and never fetched. The map must be nonempty; an empty
+   * fragment-free URI spellings compared exactly and never fetched, with one exception for clients: for an
+   * http(s) resource whose path is empty or "/", such as {@code https://mcp.example.com}, a client may name either
+   * spelling. Grants, access tokens and introspection always use the spelling configured here, and so must your
+   * resource servers and client registrations. The map must not contain both. The map must be nonempty; an empty
    * scope set grants no authority. Carrier/aggregate ceilings are checked here; the selected
    * {@link #maximumResources(Integer)}, {@link #maximumScopesPerResource(Integer)} and
    * {@link #maximumScopeLength(Integer)} are checked at build. Per-client and grant policy can only narrow
    * this configuration.
    * @param value the complete resource/scope map, or null to clear it
    * @return this builder
-   * @throws IllegalArgumentException if the non-null replacement violates resource/scope carrier limits
+   * @throws IllegalArgumentException if the non-null replacement violates resource/scope carrier limits or
+   * contains an http(s) resource without a path both with and without the slash
    * @throws NullPointerException if a non-null map contains a null key, scope set or scope
    * @since 1.0.0
    */
   @CheckReturnValue public @NonNull Builder resources(@Nullable Map<@NonNull String,@NonNull Set<@NonNull String>> value) {this.resources=value==null ? null : OAuthServerConfiguration.resources(value,1024);return this;}
+  /**
+   * Replaces the complete map of exact resource identifiers to allowed scope sets for machine clients. It turns on the grant
+   * type {@code client_credentials}, with which a registered client gets an access token for itself, without a user. SCIM
+   * provisioning services work this way. The default, null and an empty map turn the grant off.
+   * <p>
+   * One resource serves users or machine clients, never both, so {@link #build()} refuses a resource that is also in
+   * {@link #resources(Map)}. This is what keeps a machine from passing as a user: each kind of token names its own
+   * resource, and each has its own validation method. Each resource needs at least one scope. Identifiers, limits and the
+   * one tolerated difference in spelling are as for {@link #resources(Map)}, and {@link #maximumResources(Integer)} counts
+   * both maps together. These scopes are not in the issuer metadata.
+   * <p>
+   * Do not move a resource identifier from one map to the other before every token for it has expired, clock skew included.
+   * This issuer refuses the old tokens, but a service that verifies the JWT itself would take them for the other kind.
+   * <p>
+   * A client also needs {@link OAuthServerClientRegistration.Builder#clientCredentialsPermitted(Boolean)}. Protect the
+   * resource with {@link OAuthAuthorizationServer#validateClientAccessTokenResult(BearerToken, String)}.
+   * @param value the complete resource/scope map, or null to turn the grant off
+   * @return this builder
+   * @throws IllegalArgumentException if the replacement violates resource/scope carrier limits, names a resource without a
+   * scope, or contains an http(s) resource without a path both with and without the slash
+   * @throws NullPointerException if a non-null map contains a null key, scope set or scope
+   * @since 1.2.0
+   */
+  @CheckReturnValue public @NonNull Builder clientCredentialsResources(@Nullable Map<@NonNull String,@NonNull Set<@NonNull String>> value) {
+   Map<String,Set<String>> checked=value==null || value.isEmpty() ? Map.of() : OAuthServerConfiguration.resources(value,1024);
+   if(checked.containsValue(Set.of())) throw OAuthServerConfiguration.invalid();
+   this.clientCredentialsResources=checked;return this;
+  }
   /**
    * Selects opt-in client-ID metadata document (CIMD) policy.
    * The default and null are {@link OAuthClientMetadataPolicy#disabledInstance()}; null disables CIMD,
@@ -712,6 +863,54 @@ public final class OAuthAuthorizationServer {
    */
   @CheckReturnValue public @NonNull Builder clientMetadataPolicy(@Nullable OAuthClientMetadataPolicy value) {this.clientMetadataPolicy=value==null ? OAuthClientMetadataPolicy.disabledInstance() : value;return this;}
   /**
+   * Lets clients authenticate with their own key at the token and revocation endpoints (private_key_jwt), and selects the
+   * signing algorithms that the issuer accepts and advertises for it. Default: empty, which accepts no client assertion. Null
+   * restores the default.
+   * <p>
+   * The setting applies to registered clients with {@link OAuthServerClientAuthentication#fromJwksSource(com.revetsec.jose.JwksSource)}, and to
+   * clients that a metadata document describes when {@link #clientMetadataPolicy(OAuthClientMetadataPolicy)} permits them. Such a
+   * document must name private_key_jwt as its method or as one of its supported methods. If it also names a signing algorithm,
+   * that must be one of these. The key is then required: the same client can no longer act as a public client here. Its
+   * document must contain the keys, or name a key set with the same origin as the client ID. The server fetches the key set
+   * only for a request that presents a live code or token of that client, or an unused identity assertion of a trusted identity
+   * provider that names that client.
+   * <p>
+   * Turning this on can change which client ID a product sends, because the issuer metadata then offers a method that it did not
+   * offer before. Check the documentation of the clients you support first. Turning it off again ends the sign-ins that a
+   * metadata-document client started with its key.
+   * <p>
+   * An assertion must name the client as issuer and subject, name exactly this issuer as its only audience, expire at most one
+   * hour from now, and be signed by one of the client's current keys. It works once: the proof of use is stored together with
+   * the result. A client must therefore sign a new assertion for every request.
+   * {@link OAuthServerObserver#didRejectAssertion(OAuthServerObserver.AssertionKind, OAuthServerObserver.AssertionRejectionReason)} reports why one
+   * was refused. After you restore the store from a backup, keep both endpoints closed for one hour plus twice the clock
+   * skew, because the restored store can have lost the newest proofs.
+   * @param value the accepted algorithms, or null to accept no client assertion; HMAC and ML-DSA algorithms are not supported here
+   * @return this builder
+   * @throws NullPointerException if an element is null
+   * @throws IllegalArgumentException if an algorithm is not supported for client assertions
+   * @since 1.2.0
+   */
+  @CheckReturnValue public @NonNull Builder clientAssertionAlgorithms(@Nullable Set<@NonNull JwsAlgorithm> value) {
+   this.clientAssertionAlgorithms=value==null ? Set.of() : OAuthClientAssertionVerifier.checkedAlgorithms(value);return this;
+  }
+  /**
+   * Lets confidential clients exchange a customer's identity assertion for an access token, without a browser
+   * (Identity Assertion JWT Authorization Grant, ID-JAG, draft-ietf-oauth-identity-assertion-authz-grant-06). The default and
+   * null are {@link OAuthIdentityAssertionPolicy#disabledInstance()}; the grant type is then refused as unsupported.
+   * <p>
+   * The grant issues tokens for the {@link #resources(Map) resources} that users reach through the browser, so that
+   * configuration is required too. {@link #grantPolicy(OAuthGrantPolicy)} is not called for it: the policy's own
+   * {@link OAuthIdentityAssertionAuthorizer} decides. If {@link #clientMetadataPolicy(OAuthClientMetadataPolicy)} is on as well,
+   * {@link #clientAssertionAlgorithms(Set)} must not be empty, because a client with a metadata document can only prove itself
+   * with its key. An address resolver in the policy makes this issuer fetch over the network, which requires the runtime
+   * described by {@link #acknowledgeUnpatchedRuntime(Boolean)} and uses {@link #outboundUriPolicy(OutboundUriPolicy)}.
+   * @param value the complete policy, or null to turn the grant off
+   * @return this builder
+   * @since 1.2.0
+   */
+  @CheckReturnValue public @NonNull Builder identityAssertionPolicy(@Nullable OAuthIdentityAssertionPolicy value) {this.identityAssertionPolicy=value==null ? OAuthIdentityAssertionPolicy.disabledInstance() : value;return this;}
+  /**
    * Sets the worker wall clock; the default and null select {@link Clock#systemUTC()}.
    * The reference is retained without sampling it during construction. Operations use it for worker
    * health checks, provisional key-lifecycle preparation and optional metadata-cache freshness. Timed
@@ -723,7 +922,8 @@ public final class OAuthAuthorizationServer {
    */
   @CheckReturnValue public @NonNull Builder clock(@Nullable Clock value) {this.clock=value==null ? Clock.systemUTC() : value;return this;}
   /**
-   * Selects the immutable outbound URI policy for opt-in CIMD address admission.
+   * Selects the immutable outbound URI policy for opt-in CIMD address admission, and for the discovery documents and keys of the
+   * identity providers that {@link #identityAssertionPolicy(OAuthIdentityAssertionPolicy)} trusts.
    * The default and null select {@link OutboundUriPolicy#publicAddressesOnlyInstance()}. This is a
    * restriction on approved metadata requests, not permission to fetch arbitrary client URLs. The pinned
    * transport still enforces its address, redirect and TLS/hostname rules. This setting does not change
@@ -805,13 +1005,14 @@ public final class OAuthAuthorizationServer {
    */
   @CheckReturnValue public @NonNull Builder allowLocalhostAnyPortRedirects(@Nullable Boolean value) {this.allowLocalhostAnyPortRedirects=Boolean.TRUE.equals(value);return this;}
   /**
-   * Acknowledges the runtime TLS risk when opt-in CIMD requires network access; the default is false.
+   * Acknowledges the runtime TLS risk when opt-in CIMD, or an identity assertion policy with an address resolver, requires network access; the default is false.
    * False or null restores refusal on runtimes below 17.0.3 on Java 17 or 18.0.1 on Java 18. The guard is
-   * checked at build only when {@link #clientMetadataPolicy(OAuthClientMetadataPolicy)} enables CIMD;
+   * checked at build only when {@link #clientMetadataPolicy(OAuthClientMetadataPolicy)} enables CIMD or
+   * {@link #identityAssertionPolicy(OAuthIdentityAssertionPolicy)} has an address resolver;
    * Java 19 and later pass this guard. The flag does not patch TLS or alter signature, claim, address or
-   * peer-verification policy. The issuer observer has no acknowledgment event. With CIMD disabled it has
+   * peer-verification policy. The issuer observer has no acknowledgment event. Without either of them it has
    * no runtime-floor effect on issuer construction.
-   * @param value true to accept the runtime risk for CIMD; false or null to restore refusal
+   * @param value true to accept the runtime risk; false or null to restore refusal
    * @return this builder
    * @since 1.0.0
    */
@@ -840,17 +1041,34 @@ public final class OAuthAuthorizationServer {
    * Sets the maximum issued access-token lifetime.
    * Default: 5 minutes; inclusive range: 30 seconds through 15 minutes. Null restores the default.
    * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
-   * With refresh enabled, must not exceed refresh idle lifetime; clock skew must not exceed half this value. Existing families keep their pinned maximum. Raising this value beyond a family pin causes its next refresh to revoke it rather than enlarge the pin.
+   * With refresh enabled, must not exceed refresh idle lifetime; clock skew must not exceed half this value. Each grant stores its maximum access lifetime at first redemption. Raising this value gives later access tokens of an existing grant that stored maximum; lowering it applies at the next refresh.
    * @param value the setting in duration units, or null to restore the default
    * @return this builder
    * @since 1.0.0
    */
   @CheckReturnValue public @NonNull Builder accessTokenLifetime(@Nullable Duration value) {this.settings.accessTokenLifetime(value);return this;}
   /**
+   * Sets the lifetime of an access token that a client gets for itself; see {@link #clientCredentialsResources(Map)}.
+   * Default: 90 minutes; inclusive range: 5 minutes through 6 hours. Null restores the default.
+   * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
+   * It can be longer than {@link #accessTokenLifetime(Duration)}, because provisioning services expect tokens that last at
+   * least an hour and because every use is checked online. A client that you cut off loses its tokens at once only where
+   * they are checked with {@link OAuthAuthorizationServer#validateClientAccessTokenResult(BearerToken, String)} or
+   * introspection.
+   * Expiry is a whole second, so {@code expires_in} is usually one second less than this value. If a service requires a
+   * minimum, for example one hour, set more than that.
+   * A signing key must stay published until the last token it signed has expired, so a key needs a later retirement time when
+   * you raise this value.
+   * @param value the setting in duration units, or null to restore the default
+   * @return this builder
+   * @since 1.2.0
+   */
+  @CheckReturnValue public @NonNull Builder clientAccessTokenLifetime(@Nullable Duration value) {this.settings.clientAccessTokenLifetime(value);return this;}
+  /**
    * Sets the refresh-family idle lifetime used for initial issuance and rotation.
    * Default: 24 hours; inclusive range: 5 minutes through 7 days. Null restores the default.
    * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
-   * When refresh is enabled, access lifetime must not exceed this value, which must not exceed refresh absolute lifetime. Existing families retain their original idle-lifetime pin; increasing this setting does not extend it.
+   * When refresh is enabled, access lifetime must not exceed this value, which must not exceed refresh absolute lifetime. A change applies to existing grants at their next refresh: the replacement refresh token gets the current idle lifetime, but never outlives the grant's original absolute expiry. A refresh token that was already issued keeps its expiry.
    * @param value the setting in duration units, or null to restore the default
    * @return this builder
    * @since 1.0.0
@@ -870,7 +1088,7 @@ public final class OAuthAuthorizationServer {
    * Sets issuer JWT-validation skew and its contribution to physical retention.
    * Default: 30 seconds; inclusive range: zero through 60 seconds. Null restores the default.
    * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
-   * Must not exceed half the access-token lifetime. This does not reserve durable clock time or advance entity floors; authoritative temporal predicates use admitted store time. Together with total deadline and public metadata cache age it contributes to retained grant horizons. A combined policy beyond a stored family horizon causes its next refresh to revoke it; coordinate revocation and new authorization across nodes.
+   * Must not exceed half the access-token lifetime. This does not reserve durable clock time or advance entity floors; authoritative temporal predicates use admitted store time. Together with total deadline and public metadata cache age it is the retention margin, and each grant stores its horizon from that margin at first redemption. Raising any of the three keeps existing grants and their horizons. Shortly before the absolute expiry of such a grant, a refresh issues a shorter access token that still fits the stored horizon, and is refused with {@code invalid_grant} when fewer than 30 seconds would be left. An access token issued before this value was raised is never accepted beyond its own stored retention.
    * @param value the setting in duration units, or null to restore the default
    * @return this builder
    * @since 1.0.0
@@ -880,14 +1098,15 @@ public final class OAuthAuthorizationServer {
    * Sets the original monotonic budget for a public issuer operation.
    * Default: 10 seconds; inclusive range: 1 second through 60 seconds. Null restores the default.
    * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
-   * Preparation, callbacks, contention retries, store work and final admission share this budget; retries do not restart it. Request timeout must not exceed it. Synchronous application callbacks must cooperate because the library cannot forcibly preempt them. It also contributes to the retention margin described by {@link #clockSkew(Duration)}.
+   * Preparation, callbacks, contention retries, store work and final admission share this budget; retries do not restart it. Request timeout must not exceed it. Synchronous application callbacks must cooperate because the library cannot forcibly preempt them. It also contributes to the retention margin; {@link #clockSkew(Duration)} describes what a change means for existing grants.
    * @param value the setting in duration units, or null to restore the default
    * @return this builder
    * @since 1.0.0
    */
   @CheckReturnValue public @NonNull Builder totalDeadline(@Nullable Duration value) {this.settings.totalDeadline(value);return this;}
   /**
-   * Sets the per-request timeout for outbound CIMD HTTP work.
+   * Sets the timeout of each outbound request: for client metadata documents and the keys of their clients, and for the discovery
+   * documents and keys of identity providers. A key source that your application supplies has its own timeout.
    * Default: 5 seconds; inclusive range: 1 second through 30 seconds. Null restores the default.
    * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
    * Must not exceed {@link #totalDeadline(Duration)}; the original remaining operation budget can shorten a request further. This does not set the host application HTTP-server timeout or preempt arbitrary application callbacks.
@@ -900,14 +1119,17 @@ public final class OAuthAuthorizationServer {
    * Sets the HTTP Cache-Control max-age for public issuer metadata and JWKS responses.
    * Default: 60 seconds; inclusive range: zero through 5 minutes. Null restores the default.
    * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
-   * The header uses whole seconds from {@link Duration#toSeconds()}, while the full configured duration governs new-key publication wait and contributes to grant/verification-key retention. A combined policy beyond an existing family horizon causes its next refresh to revoke it; coordinate revocation and new authorization when changing this policy.
+   * The header uses whole seconds from {@link Duration#toSeconds()}, while the full configured duration governs new-key publication wait and contributes to grant/verification-key retention. {@link #clockSkew(Duration)} describes what a change of that margin means for existing grants.
    * @param value the setting in duration units, or null to restore the default
    * @return this builder
    * @since 1.0.0
    */
   @CheckReturnValue public @NonNull Builder publicMetadataHttpCacheMaxAge(@Nullable Duration value) {this.settings.publicMetadataHttpCacheMaxAge(value);return this;}
   /**
-   * Sets the maximum admitted materialized endpoint request-body size in bytes.
+   * Sets the maximum admitted materialized endpoint request-body size in bytes. The issuer also checks the signed token
+   * against this limit before issuing it. Leave room for the client credentials on revocation and the resource on
+   * introspection. An access token that cannot fit causes {@link OAuthServerException.Reason#CONFIGURATION_INVALID}
+   * before the grant or token is committed.
    * Default: 16384 bytes; inclusive range: 1024 bytes through 65536 bytes. Null restores the default.
    * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
    * This is a library admission bound, not permission for a transport adapter or host server to allocate an unbounded body before calling the issuer. Query, header, token and result bounds still apply separately.
@@ -951,6 +1173,7 @@ public final class OAuthAuthorizationServer {
    * Default: 3800 bytes; inclusive range: 1024 bytes through 16384 bytes. Null restores the default.
    * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
    * Must not exceed the configured {@link #stateSealer(StateSealer)} maximum sealed length. Envelope, authentication and encoding overhead reduce usable payload capacity. Raising another admission limit does not prove a resulting record fits; this setter neither enlarges the sealer nor migrates existing records.
+   * The longest record is usually the grant, which holds the user ID, client ID, redirect URI, resource and approved scopes. A sign-in that would exceed the limit is refused.
    * @param value the setting in the units described above, or null to restore the default
    * @return this builder
    * @since 1.0.0
@@ -970,7 +1193,7 @@ public final class OAuthAuthorizationServer {
    * Sets the maximum resource entries accepted by configured issuer resource maps and client admission.
    * Default: 64 resources; inclusive range: 1 resource through 1024 resources. Null restores the default.
    * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
-   * The configured server map is checked at build; client maps are checked when selected. It is a count bound, not a collection of wildcard audiences or permission to fetch resource identifiers.
+   * The two configured server maps are checked together at build; client maps are checked when selected. It is a count bound, not a collection of wildcard audiences or permission to fetch resource identifiers.
    * @param value the setting in the units described above, or null to restore the default
    * @return this builder
    * @since 1.0.0
@@ -1047,15 +1270,18 @@ public final class OAuthAuthorizationServer {
   }
   private @NonNull List<@NonNull ConfigurationDiagnostic> configurationDiagnostics(Runtime.@NonNull Version runtimeVersion) {
    List<ConfigurationDiagnostic> issues=new ArrayList<>();
-   if(this.authorizationEndpoint==null)issues.add(ConfigurationDiagnostic.OAUTH_AUTHORIZATION_ENDPOINT_REQUIRED);
+   // Machine clients alone need no browser setting. Any one of these means that users sign in, which needs all three.
+   boolean users=this.clientCredentialsResources.isEmpty()||this.authorizationEndpoint!=null||this.grantPolicy!=null||this.resources!=null
+    ||this.refreshTokensEnabled||this.clientMetadataPolicy.getEnabled()||this.identityAssertionPolicy.getEnabled()||this.allowNativeLoopbackRedirects||this.allowLocalhostRedirects||this.allowLocalhostAnyPortRedirects;
+   if(users&&this.authorizationEndpoint==null)issues.add(ConfigurationDiagnostic.OAUTH_AUTHORIZATION_ENDPOINT_REQUIRED);
    if(this.tokenEndpoint==null)issues.add(ConfigurationDiagnostic.OAUTH_TOKEN_ENDPOINT_REQUIRED);
    if(this.jwksEndpoint==null)issues.add(ConfigurationDiagnostic.OAUTH_JWKS_ENDPOINT_REQUIRED);
    if(this.clientRepository==null)issues.add(ConfigurationDiagnostic.OAUTH_CLIENT_REPOSITORY_REQUIRED);
    if(this.store==null)issues.add(ConfigurationDiagnostic.OAUTH_STORE_REQUIRED);
    if(this.signingKeys==null)issues.add(ConfigurationDiagnostic.OAUTH_SIGNING_KEYS_REQUIRED);
    if(this.stateSealer==null)issues.add(ConfigurationDiagnostic.OAUTH_STATE_SEALER_REQUIRED);
-   if(this.grantPolicy==null)issues.add(ConfigurationDiagnostic.OAUTH_GRANT_POLICY_REQUIRED);
-   if(this.resources==null)issues.add(ConfigurationDiagnostic.OAUTH_RESOURCES_REQUIRED);
+   if(users&&this.grantPolicy==null)issues.add(ConfigurationDiagnostic.OAUTH_GRANT_POLICY_REQUIRED);
+   if(users&&this.resources==null)issues.add(ConfigurationDiagnostic.OAUTH_RESOURCES_REQUIRED);
    if(this.refreshTokensEnabled&&this.revocationEndpoint==null)
     issues.add(ConfigurationDiagnostic.OAUTH_REFRESH_REQUIRES_REVOCATION_ENDPOINT);
 
@@ -1066,6 +1292,15 @@ public final class OAuthAuthorizationServer {
    if(ingress!=null&&this.resources!=null){
     try{OAuthServerAuthorizationAdmission.checkedServerResources(this.resources,ingress);}
     catch(IllegalArgumentException invalid){issues.add(ConfigurationDiagnostic.OAUTH_RESOURCES_INVALID);}
+   }
+   if(!this.clientCredentialsResources.isEmpty()){
+    Set<String> userResources=this.resources==null?Set.of():this.resources.keySet();
+    if(ingress!=null)try{
+     OAuthServerAuthorizationAdmission.checkedServerResources(this.clientCredentialsResources,ingress);
+     if(userResources.size()+this.clientCredentialsResources.size()>ingress.resources)throw OAuthServerConfiguration.invalid();
+    }catch(IllegalArgumentException invalid){issues.add(ConfigurationDiagnostic.OAUTH_CLIENT_CREDENTIALS_RESOURCES_INVALID);}
+    if(OAuthServerConfiguration.shareResource(userResources,this.clientCredentialsResources.keySet()))
+     issues.add(ConfigurationDiagnostic.OAUTH_CLIENT_CREDENTIALS_RESOURCES_INCOMPATIBLE);
    }
 
    URI issuerUri=endpoint(URI.create(this.issuer),true);
@@ -1079,6 +1314,11 @@ public final class OAuthAuthorizationServer {
    routeDiagnostic(issuerUri,this.introspectionEndpoint,routes,ConfigurationDiagnostic.OAUTH_INTROSPECTION_ENDPOINT_INVALID,issues);
    if(this.clientMetadataPolicy.getEnabled())try{RuntimeFloor.require(runtimeVersion,this.acknowledgeUnpatchedRuntime);}
     catch(IllegalStateException invalid){issues.add(ConfigurationDiagnostic.OAUTH_CLIENT_METADATA_RUNTIME_INCOMPATIBLE);}
+   if(this.identityAssertionPolicy.getAddressResolver().isPresent())try{RuntimeFloor.require(runtimeVersion,this.acknowledgeUnpatchedRuntime);}
+    catch(IllegalStateException invalid){issues.add(ConfigurationDiagnostic.OAUTH_IDENTITY_ASSERTION_RUNTIME_INCOMPATIBLE);}
+   // Otherwise every client with a metadata document would be refused for this grant, and nothing would say why.
+   if(this.identityAssertionPolicy.getEnabled()&&this.clientMetadataPolicy.getEnabled()&&this.clientAssertionAlgorithms.isEmpty())
+    issues.add(ConfigurationDiagnostic.OAUTH_IDENTITY_ASSERTION_REQUIRES_CLIENT_ASSERTIONS);
    return List.copyOf(issues);
   }
   private static void routeDiagnostic(@NonNull URI issuer,@Nullable URI route,@NonNull Set<@NonNull String> routes,
@@ -1089,8 +1329,11 @@ public final class OAuthAuthorizationServer {
   }
   /**
    * Validates the complete configuration and returns an issuer retaining the selected application collaborators.
-   * Missing required values, refresh without revocation, unsafe/duplicate/cross-authority routes, invalid
-   * numeric/combined limits and a CIMD runtime below the unacknowledged floor fail construction.
+   * Missing required values, refresh without revocation, unsafe/duplicate/cross-authority routes and invalid
+   * numeric/combined limits fail construction. So does a runtime below the {@linkplain #acknowledgeUnpatchedRuntime(Boolean)
+   * unacknowledged floor} if this issuer may fetch something, because client metadata documents are enabled or the identity
+   * assertion policy has an address resolver. Identity assertions together with client metadata documents also
+   * need {@link #clientAssertionAlgorithms(Set)}.
    * No client/store/key/policy/resolver callback, clock sampling, network I/O, signing or owned thread is
    * started. Enabling localhost any-port redirects does synchronously notify the configured observer as
    * described by {@link #observer(OAuthServerObserver)}; its documented failure rules apply.
@@ -1098,8 +1341,10 @@ public final class OAuthAuthorizationServer {
    * credential release. Later builder changes do not alter this server; retained application collaborators
    * continue to follow their own lifecycle contracts.
    * @return the configured server, without persistence initialization or serving admission
-   * @throws IllegalStateException if required configuration is missing, refresh lacks revocation, or CIMD requires an unacknowledged runtime floor
-   * @throws IllegalArgumentException if endpoint, resource, numeric or combined configuration is invalid
+   * @throws IllegalStateException if required configuration is missing, refresh lacks revocation, or client metadata documents or the
+   * address resolver of the identity assertion policy require a newer runtime that was not acknowledged
+   * @throws IllegalArgumentException if endpoint, resource, numeric or combined configuration is invalid, or if identity assertions and
+   * client metadata documents are enabled without client assertion algorithms
    * @since 1.0.0
    */
   @CheckReturnValue public @NonNull OAuthAuthorizationServer build() {return new OAuthAuthorizationServer(this);}

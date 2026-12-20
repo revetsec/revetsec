@@ -191,6 +191,7 @@ final class OAuthBuilderConventionTests {
 				.defaultTimeToLive(Duration.ofHours(1)).defaultTimeToLive(null)
 				.maximumTimeToLive(Duration.ofMinutes(1)).maximumTimeToLive(null)
 				.discoveryCooldown(Duration.ofMinutes(1)).discoveryCooldown(null)
+				.discoveryMaximumStaleness(Duration.ZERO).discoveryMaximumStaleness(null)
 				.clock(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)).clock(null).build();
 		Instant before = Instant.now();
 		PendingAuthorization pending = client.beginAuthorization().getPendingAuthorization();

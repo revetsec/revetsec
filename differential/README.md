@@ -17,8 +17,8 @@ another library does not prove that either is correct.
 
 | Lane | Compared with | Needs Docker | CI job |
 |---|---|---|---|
-| JOSE and JSON | Nimbus JOSE+JWT 10.10 (with Tink 1.24.0 as its Ed25519 implementation), jose4j 0.9.7, Jackson-core 2.22.4 | no | `rc1-differential`, JDK 17 and 21 |
-| SAML | Spring Security 7.1.1's SAML SP, a direct OpenSAML 5.2.3 SP harness, and libxmlsec1 in the scripted IdP container | yes | `differential`, JDK 17 |
+| JOSE and JSON | Nimbus JOSE+JWT 10.11 (with Tink 1.24.0 as its Ed25519 implementation), jose4j 0.9.7, Jackson-core 2.23.0 | no | `rc1-differential`, JDK 17 and 21 |
+| SAML | Spring Security 7.2.0's SAML SP, a direct OpenSAML 5.2.3 SP harness, and libxmlsec1 in the scripted IdP container | yes | `differential`, JDK 17 |
 | SCIM filter syntax | Ping Identity UnboundID SCIM SDK 6.1.0 | no | `differential`, JDK 17 |
 
 | Class | Lane | What it compares |
@@ -365,8 +365,8 @@ exception or grammar allow-list:
 ## JOSE and JSON
 
 The `rc1` profile runs only `JoseComparatorTests` and `JsonComparatorTests`; the default profile
-runs them alongside the SAML and SCIM comparators. The pins are Nimbus JOSE+JWT 10.10, jose4j
-0.9.7, Jackson-core 2.22.4 and Nimbus's optional Ed25519 implementation, Tink 1.24.0.
+runs them alongside the SAML and SCIM comparators. The pins are Nimbus JOSE+JWT 10.11, jose4j
+0.9.7, Jackson-core 2.23.0 and Nimbus's optional Ed25519 implementation, Tink 1.24.0.
 
 JOSE compares all eleven accepted asymmetric algorithm names through 32 token fixtures produced by
 JCA, Nimbus and jose4j. Every fixture receives the full signed identity, policy and serialization
@@ -386,10 +386,11 @@ consumed.
 [The difference ledger](RC1-DISPOSITIONS.md) explains every retained acceptance or capability
 difference. The JSON TSV must cover exactly the vendored fixture set. New unexplained divergences
 fail the comparator. `verify_rc1_reports.py` pins the executed case count of every method (930
-JOSE cases and 1,310 JSON cases in all), so missing, duplicate or skipped cases fail it. Jackson 2.22.4
-rejects two malformed Unicode corpus inputs that earlier Jackson versions accepted; [the
-dependency refresh notes](RC1-DISPOSITIONS.md#2026-10-28-dependency-refresh) record the changed
-rows and member-name controls.
+JOSE cases and 1,310 JSON cases in all), so missing, duplicate or skipped cases fail it. Newer Jackson
+versions reject malformed Unicode corpus inputs that earlier versions accepted; the dependency refresh
+notes of [2026-10-28](RC1-DISPOSITIONS.md#2026-10-28-dependency-refresh) and
+[2026-12-16](RC1-DISPOSITIONS.md#2026-12-16-dependency-refresh) record the changed rows and
+member-name controls.
 
 These are parser and signature comparisons only. They make no network, provider-account or
 whole-OIDC-flow claim.

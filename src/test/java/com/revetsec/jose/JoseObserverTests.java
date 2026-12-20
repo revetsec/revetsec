@@ -16,7 +16,6 @@
 
 package com.revetsec.jose;
 
-import com.revetsec.ErrorCategory;
 import com.revetsec.RevetsecException;
 import com.revetsec.testing.RecordingObserver;
 import com.revetsec.testing.Sentinels;
@@ -68,8 +67,8 @@ final class JoseObserverTests {
 			URI uri = URI.create("https://idp.example.com/jwks");
 			observer.willFetchJwks(uri);
 			observer.didFetchJwks(uri, 1, 0, Duration.ofMinutes(1), Duration.ZERO);
-			observer.didFailToFetchJwks(uri, JwksUnavailableException.fromCategory(
-					ErrorCategory.TRANSPORT, true), false, Duration.ZERO);
+			observer.didFailToFetchJwks(uri, JwksUnavailableException.fromReason(
+					JwksUnavailableException.Reason.NETWORK_FAILURE, true, null), false, Duration.ZERO);
 			observer.didSuppressJwksFetch(uri, Duration.ofSeconds(30));
 			observer.didSkipJwk(uri, 0, JwkSkipReason.MALFORMED_KEY);
 			observer.didValidateJwt(JwsAlgorithm.RS256, Duration.ZERO);

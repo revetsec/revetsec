@@ -119,6 +119,25 @@ public final class SamlPostBindingMessage {
      */
     public @NonNull Kind getKind() { return kind; }
 
+    /**
+     * Returns the issuer this message claims, so that an application with several identity providers (IdPs)
+     * behind one URL can look up the connection to validate it with. The value is unauthenticated: any sender can
+     * put any text there. Use it for that lookup only, never as an identity or a tenant. Every completion method
+     * still checks the signature, the issuer and the pending request against the connection it is given.
+     * Entity IDs are not unique across tenants, so one value can match several configured connections.
+     * <p>
+     * This is the exact text of the Issuer element directly under a Response, LogoutRequest or LogoutResponse. It
+     * is empty when the XML is refused, the root is another element, or that Issuer is missing, repeated, empty,
+     * longer than 2,048 characters or not plain text. An issuer inside an assertion, encrypted or not, is never
+     * used. Each call parses the message again, under the XML limits that apply to validation.
+     *
+     * @return the unauthenticated issuer, or empty
+     * @since 1.2.0
+     */
+    public @NonNull Optional<@NonNull String> getUntrustedIssuer() {
+        return SamlInboundResponse.untrustedIssuer(xml);
+    }
+
     byte @NonNull [] xml() { return xml.clone(); }
     @Nullable String relayState() { return relayState; }
 

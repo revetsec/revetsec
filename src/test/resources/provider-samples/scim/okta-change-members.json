@@ -1,0 +1,20 @@
+{
+  "preset": "okta",
+  "resourceType": "Group",
+  "request": "patch",
+  "stored": {
+    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+    "id": "g1",
+    "displayName": "Sample Group",
+    "members": [{"value": "u1"}]
+  },
+  "body": {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [
+      {"op": "remove", "path": "members[value eq \"u1\"]"},
+      {"op": "add", "path": "members", "value": [{"value": "u2", "display": "sample@example.com"}]}
+    ]
+  },
+  "resource": {"members": [{"value": "u2"}]},
+  "membershipReduction": "Reduced"
+}

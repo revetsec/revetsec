@@ -38,6 +38,7 @@ import javax.annotation.concurrent.NotThreadSafe;
 import javax.annotation.concurrent.ThreadSafe;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.Set;
 import java.util.function.LongSupplier;
 
@@ -52,9 +53,10 @@ import static java.util.Objects.requireNonNull;
  *   <li>the token's length, before it is examined any further;</li>
  *   <li>the compact serialization and the canonical base64url of every segment;</li>
  *   <li>the JOSE header: a strict JSON object whose {@code alg} is an allowed algorithm (compared exactly, so
- *   {@code none} in any case fails here); then no {@code crit}, {@code b64} or {@code zip}; then no key or key
- *   location in the header ({@code jwk}, {@code jku} and {@code x5u} are rejected and never fetched); then an allowed
- *   {@code typ}; then no {@code cty}; then a {@code kid}, when present, that is a string of 1 to 256 characters;</li>
+ *   {@code none} in any case fails here); then no {@code crit}, {@code b64} or {@code zip}; then no embedded key
+ *   ({@code jwk}); then an allowed {@code typ}; then no {@code cty}; then a {@code kid}, when present, that is a string
+ *   of 1 to 256 characters. Key locations and certificate headers ({@code jku}, {@code x5u}, {@code x5c},
+ *   {@code x5t} and {@code x5t#S256}) are ignored: they are never fetched and never choose a key;</li>
  *   <li>the signature's length and form for the algorithm, before any key is looked up, so a malformed signature never
  *   causes a key set fetch;</li>
  *   <li>the key, selected from the {@link JwksSource} by the header's {@code kid} and the algorithm; a remote
@@ -82,13 +84,20 @@ public final class JwtValidator {
 	@ThreadSafe
 	private static final class DeadlineOperations implements JwtValidationAccess.Operations {
 		@Override public @NonNull Jwt validatePrepared(@NonNull JwtValidator validator, @NonNull PreparedJws prepared, @NonNull LongSupplier remainingNanos) {
+			return complete(validator, prepared, remainingNanos, validator.claimsPolicy);
+		}
+		@Override public @NonNull Jwt validateDpopBound(@NonNull JwtValidator validator, @NonNull PreparedJws prepared, @NonNull LongSupplier remainingNanos) {
+			return complete(validator, prepared, remainingNanos, validator.claimsPolicy.forDpopBinding());
+		}
+		private static @NonNull Jwt complete(@NonNull JwtValidator validator, @NonNull PreparedJws prepared, @NonNull LongSupplier remainingNanos,
+				@NonNull JwtClaimsPolicy claimsPolicy) {
             long start = System.nanoTime();
             try {
                 if (prepared.getCompactLength() > validator.headerPolicy.getMaximumTokenLength()) throw JoseException.fromReason(JoseException.Reason.TOKEN_TOO_LARGE);
                 if (!validator.headerPolicy.getAllowedAlgorithms().contains(prepared.getAlgorithm())) throw JoseException.fromReason(JoseException.Reason.ALGORITHM_NOT_ALLOWED);
                 if (!validator.headerPolicy.allowsType(prepared.findType().orElse(null))) throw JoseException.fromReason(JoseException.Reason.INVALID_TYPE);
                 Jwt jwt = Jwt.fromVerifiedJwt(JwtProcessor.complete(prepared,
-                        validator.selectKey(prepared.getKeyQuery(), requireNonNull(remainingNanos)), validator.claimsPolicy, validator.clock.instant()));
+                        validator.selectKey(prepared.getKeyQuery(), requireNonNull(remainingNanos)), claimsPolicy, validator.clock.instant()));
                 ObserverDispatch.dispatch(validator.observer, o -> o.didValidateJwt(jwt.getAlgorithm(), Duration.ofNanos(System.nanoTime() - start)));
                 return jwt;
             } catch (JoseFailure failure) {
@@ -120,7 +129,9 @@ public final class JwtValidator {
 				@NonNull String verifiedTenantIssuer, @NonNull LongSupplier remainingNanos) {
 			return validator.validate(compact, requireNonNull(remainingNanos), validator.claimsPolicy.withOptionalExpiration().withMicrosoftEntraIssuer(requireNonNull(verifiedTenantIssuer)));
 		}
-		@Override public void warmUp(@NonNull RemoteJwksSource source, @NonNull LongSupplier remainingNanos) { source.warmUp(remainingNanos); }
+		@Override public void warmUp(@NonNull RemoteJwksSource source, @NonNull List<@NonNull Set<@NonNull JwsAlgorithm>> uses,
+				@NonNull LongSupplier remainingNanos) { source.warmUp(uses, remainingNanos); }
+		@Override public void requireKeySet(@NonNull RemoteJwksSource source, @NonNull LongSupplier remainingNanos) { source.requireKeySet(remainingNanos); }
 		@Override public @NonNull Jwt validate(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos) {
 			return validator.validate(compact, requireNonNull(remainingNanos));
 		}

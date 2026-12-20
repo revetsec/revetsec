@@ -1,6 +1,6 @@
 # OAuth client guide
 
-The OAuth client supports authorization code with PKCE S256, device authorization, client credentials, refresh and revocation. The client returns credentials. Use [`OidcClient`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcClient.html) for OpenID Connect identity validation.
+The OAuth client supports authorization code with PKCE S256, device authorization, client credentials, the JWT bearer grant, token exchange, refresh and revocation. The client returns credentials. Use [`OidcClient`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcClient.html) for OpenID Connect identity validation.
 
 ## Browser authorization
 
@@ -77,23 +77,42 @@ A client-credentials service can discover an issuer that publishes only a token 
 
 Direct client credentials and refresh use `requestClientCredentialsResult` and `refreshResult`; revocation uses `revokeResult`. Token, revocation and checked callback client rejections carry a fixed [`OAuthEndpointError`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthEndpointError.html) and, for endpoint rejections, the HTTP status. Every checked callback error remains a result, including a provider-reported temporary failure. Actual endpoint 429/5xx responses, malformed responses, metadata and transport failures remain exceptions.
 
+Some servers, such as GitHub and Slack, answer a dead code or refresh token with HTTP 200 and an `error` member. The token and device authorization endpoints report such an answer as a rejection too, and it keeps status 200; a `temporarily_unavailable` error stays an exception. An answer that carries an error beside an access, refresh or ID token, or beside a device code, is refused as malformed, and nothing in it is released.
+
 `TokenResponse.getGrantedScopes()` gives the scopes the server granted. When the response has no `scope` member, it gives the scopes this request named. For a refresh that did not set scopes, the `Optional` is then empty; any other request that named no scopes gives a present, empty set. Use `getScope()` to tell whether the server sent a `scope` at all. A server can also send an empty `scope`, as GitHub Apps do, whose permissions are not scopes. `getScope()` is then a present, empty string and the granted set is empty: the requested scopes are not used in its place. Some servers, such as Twitch, send an array with one scope per element. `getScope()` returns those elements joined with one space, and `getGrantedScopes()` the same set. A `scope` that is `null` or of another type, or a name that is empty, repeated or outside the OAuth scope characters, makes the response malformed.
 
 `TokenResponse.getRequestStartedAt()` gives the client clock instant at transport submission, after local request preparation and the pre-request observer. When the provider supplies `expires_in`, `getExpiresAt()` adds that lifetime to the request start, so time spent waiting for the response counts toward expiry.
 
-The client refuses token and metadata redirects, enforces HTTPS endpoints and bounded request and response sizes, and never retries an authorization-code exchange, refresh or revocation automatically. The [`ClientCredentialsTokenSource`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientCredentialsTokenSource.html)`.getAccessTokenResult()` operation returns a currently valid cached/renewed token or a fixed endpoint rejection. Renewal is coordinated through one caller, and rejections remain values through shared renewal and backoff. The source bounds an explicit token lifetime by both the provider expiry and the elapsed time since the token request began. Early renewal becomes eligible as soon as either wall time or monotonic elapsed time reaches the renewal window, even when the application clock advances slowly. The source starts with a 30-second retry delay and doubles it on consecutive failures. A longer token endpoint `Retry-After` extends the delay. Both are capped at five minutes. Discovery owns its separate HTTP failure cooldown. Cached metadata and client-credentials endpoint errors report the time remaining on the provider’s retry hint. That delay reaches zero if the local cooldown lasts longer. A still-valid prior token can remain available during failed early renewal, and exact-instance invalidation prevents using that rejected token again. If the clock fails while the source checks a fallback token, the source returns the provider’s rejection or throws the endpoint error and keeps its cooldown. Keep the client secret, authorization code, state, verifier and tokens out of application logs. `toString()` methods redact them; explicit token getters return the credential to the caller.
+The client refuses token and metadata redirects, enforces HTTPS endpoints and bounded request and response sizes, and never retries an authorization-code exchange, refresh or revocation automatically. The [`ClientCredentialsTokenSource`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientCredentialsTokenSource.html)`.getAccessTokenResult()` operation returns a currently valid cached/renewed token or a fixed endpoint rejection. Renewal is coordinated through one caller, and rejections remain values through shared renewal and backoff. If that caller is interrupted or runs out of its own time, a waiting caller starts a new renewal within its own deadline; an interruption is reported only to the interrupted caller. The source bounds an explicit token lifetime by both the provider expiry and the elapsed time since the token request began. Early renewal becomes eligible as soon as either wall time or monotonic elapsed time reaches the renewal window, even when the application clock advances slowly. The source starts with a 30-second retry delay and doubles it on consecutive failures. A longer token endpoint `Retry-After` extends the delay. Both are capped at five minutes. Discovery owns its separate HTTP failure cooldown. Cached metadata and client-credentials endpoint errors report the time remaining on the provider’s retry hint. That delay reaches zero if the local cooldown lasts longer. A still-valid prior token can remain available during failed early renewal, and exact-instance invalidation prevents using that rejected token again. If the clock fails while the source checks a fallback token, the source returns the provider’s rejection or throws the endpoint error and keeps its cooldown. Keep the client secret, authorization code, state, verifier and tokens out of application logs. `toString()` methods redact them; explicit token getters return the credential to the caller.
 
-OAuth authorization-server discovery, OIDC provider discovery and resource-server metadata discovery reuse a document only while both its wall-clock expiry and its elapsed-time TTL permit it. A paused wall clock cannot extend the TTL. An observed backward wall-clock step invalidates the cached document.
+OAuth authorization-server discovery, OIDC provider discovery and resource-server metadata discovery treat a document as current only while both its wall-clock expiry and its elapsed-time TTL permit it. A paused wall clock cannot extend the TTL. An observed backward wall-clock step invalidates the cached document, including one that is only being kept through an outage.
 
-Captured public metadata for Google, Apple and tenant-specific Microsoft Entra is under `src/test/resources/fixtures/`. Tenant-specific Entra issuers work with exact metadata comparison. The generic OAuth metadata parser remains exact. OIDC `common` and `organizations` discovery can use the explicit [fixed Entra issuer policy](oidc-issuer-policy.md); this does not loosen the generic OAuth parser. The offline Keycloak integration test covers confidential and public code flows, client credentials, refresh and revocation. A live GitHub token-endpoint probe has not been run because no OAuth app/client ID was provided; HTTP-200 error parsing uses a synthetic test response.
+Captured public metadata for Google, Apple and tenant-specific Microsoft Entra is under `src/test/resources/fixtures/`. Tenant-specific Entra issuers work with exact metadata comparison. The generic OAuth metadata parser remains exact. OIDC `common` and `organizations` discovery can use the explicit [fixed Entra issuer policy](oidc-issuer-policy.md); this does not loosen the generic OAuth parser. The offline Keycloak integration test covers confidential and public code flows, client credentials, refresh and revocation. A live GitHub token-endpoint probe has not been run because no OAuth app/client ID was provided; the tests use synthetic HTTP 200 error responses.
 
 A discovery document whose issuer does not match the configured issuer throws a fixed `OAuthConfigurationException` with reason `ISSUER_MISMATCH`, including discovery during OAuth/OIDC completion and cached failure delivery. It is a provider/configuration failure. A mismatching issuer in the browser callback or saved flow remains a checked callback rejection. Direct metadata parse results keep their document-level mismatch reason; they do not classify a browser callback. These failures do not trigger another discovery candidate or a token POST.
 
 `ClientCredentialsTokenSource.Builder.build()` requires a confidential client authentication strategy and rejects `none` with `IllegalArgumentException`. This local check makes no secret/key-provider call and performs no discovery or signing. Basic, POST and private-key strategies still depend on valid registration and compatible provider metadata at request time; construction does not prove remote capability.
 
-Discovery coordinates concurrent callers and bounds refresh attempts. A valid `Retry-After` on a discovery failure can extend the shared cooldown to a maximum of ten minutes. A caller interrupted or out of time before admission consumes no discovery attempt. Cancellation after a request starts retains that attempt charge but does not install shared failure backoff; cancelling a waiter leaves the leader running. Shared discovery failures preserve fixed reason/status data through fresh exceptions, without another caller's mutable diagnostics or transport cause. Their retry hints count down with monotonic elapsed time.
+Discovery coordinates concurrent callers and bounds refresh attempts. A valid `Retry-After` on a discovery failure can extend the shared cooldown to a maximum of ten minutes. A caller interrupted or out of time before admission consumes no discovery attempt. Cancellation after a request starts retains that attempt charge but does not install shared failure backoff, and a waiting caller then starts an attempt of its own; cancelling a waiter leaves the leader running. Shared discovery failures preserve fixed reason/status data through fresh exceptions, without another caller's mutable diagnostics or transport cause. Their retry hints count down with monotonic elapsed time.
 
-An expired discovery document is not used while its replacement is being fetched. If that fetch fails, sign-in starts and discovery-based access-token validation on that node fail until a later attempt succeeds. After one failure the next attempt waits 30 seconds by default, and repeated failures wait up to five minutes. Providers that forbid caching their discovery document are fetched about once a minute, so a short outage there is noticeable. You can lower `discoveryCooldown` (minimum one second), raise `minimumTimeToLive`, give `JwtAccessTokenValidator` an explicit `jwksSource` so it needs no discovery, or configure provider metadata yourself and own its updates.
+### When a provider's discovery document is unavailable
+
+An expired discovery document stays in use for a limited time when its replacement cannot be fetched. Sign-in starts, callbacks, device polling, introspection and discovery-based access-token validation then keep working through an outage of the discovery address. Set the limit with `discoveryMaximumStaleness` on [`OAuthClient.Builder`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthClient.Builder.html), `OidcClient.Builder` or [`JwtAccessTokenValidator.Builder`](https://javadoc.revetsec.com/com/revetsec/oauth/JwtAccessTokenValidator.Builder.html). It counts from the document's expiry, by both the wall clock and elapsed time. The default is 12 hours and the maximum 24; zero never uses an expired document. A `TokenIntrospectionClient` takes the setting from its `OAuthClient`.
+
+- **Only an outage counts.** The expired document is used after a network failure or timeout, HTTP 429 or HTTP 5xx, and until the wait after that failure ends. Any other answer drops it at once, and calls fail: another HTTP error, a redirect, the wrong content type, or a document that does not parse, names another issuer or has a refused endpoint.
+- **What you accept.** If the provider moves an endpoint, or announces a new requirement, while its discovery address is failing, the client learns of it late: at the first successful fetch, or when the limit ends. While that address answers, a change is picked up when the document's normal lifetime ends.
+- **Waiting.** After one failure the next attempt waits 30 seconds by default, and repeated failures wait up to five minutes. No request is sent during that wait. While one caller refetches, the others use the expired document at once. The caller that refetches gives it at most half of its remaining time, so a provider that accepts the connection and never answers leaves time for the call itself.
+- **Seeing it.** `OAuthObserver.didServeStaleMetadata` reports the discovery address, without its query, and how much longer the document can be used. `warmUp()` never succeeds with an expired document; it throws the fetch failure.
+
+Without a usable document, for example at first start, calls fail until an attempt succeeds. You can lower `discoveryCooldown` (minimum one second), raise `minimumTimeToLive`, give `JwtAccessTokenValidator` an explicit `jwksSource` so it needs no discovery, or configure provider metadata yourself and own its updates.
+
+### Where the discovery document is looked up
+
+An `OidcClient` reads only the issuer's OpenID Connect discovery address. `OAuthClient`, `TokenIntrospectionClient` and `JwtAccessTokenValidator` try up to three addresses in order: the RFC 8414 address, then the OpenID Connect discovery document with its well-known path placed before the issuer's path, and then after it. An HTTP 4xx other than 429 means that an address has no document, and the next one is tried. Anything else is final: 429, 5xx, a redirect, the wrong content type, a network failure, or a JSON document that fails a check. If no address has a document, the exception carries the first status other than 404, 405 or 410, or 404 when there was none.
+
+For a provider that answers a missing RFC 8414 address with a 5xx status, a redirect or a web page, configure its endpoints with `OAuthClient.withAuthorizationServerMetadata`, or give `JwtAccessTokenValidator` an explicit `jwksSource`.
+
+A later address cannot quietly weaken a running `OAuthClient`. If the last accepted document announced the RFC 9207 `iss` parameter or required pushed authorization requests, a document from a later address that omits either one is not accepted until 24 hours after the last one expired. The first fetch has no earlier document to compare with. If you know that your provider sends `iss` or requires pushed requests, set `issuerParameterPolicy(IssuerParameterPolicy.REQUIRED)` or `requirePushedAuthorizationRequests(true)`, which hold whatever the document says.
 
 ## Private-key client assertions
 
@@ -118,6 +137,174 @@ Token and revocation metadata with absent authentication methods defaults to Bas
 The form contains `client_id`, the fixed `client_assertion_type` and `client_assertion`; no Basic header or `client_secret` is sent. Private-key client authentication cannot be used with HMAC ID tokens. Key and signing failures are fixed-message [`OAuthConfigurationException`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthConfigurationException.html) instances without application/provider causes. Deadline failures remain transport exceptions. None becomes an invalid-user result. A preparation failure fires `didFailClientAssertionPreparation` before the credential endpoint's HTTP lifecycle; expiry or deadline exhaustion after `willRequestEndpoint` fires only `didFailEndpoint`. No automatic assertion regeneration or retry occurs. The original operation deadline covers discovery, key selection, signing and transport; provider/JCA execution is cooperative. Do not log assertion bodies or explicit identifier/digest getters.
 
 Local private-key checks cover Keycloak 26.7.4 and node-oidc-provider 9.12.2 with three algorithms, both audience modes and each POST role. Keycloak's endpoint audience mode rejects revocation because its accepted audience list omits that endpoint; use the default issuer mode for this provider version. Node's RS384 support is explicitly enabled in the test fixture. Its absent revocation/introspection authentication lists require trusted explicit settings matching registration. See [the local provider results](../COMPATIBILITY.md#local-private-key-client-authentication). Hosted qualification remains unproven. The selected comprehensive OIDF private-key profile and its exclusions are recorded in [COMPATIBILITY.md](../COMPATIBILITY.md#selected-comprehensive-oidf-private-key-profile). [Compiled application recipes and redacted local captures](../examples/rsa-oidc/README.md) demonstrate registration, role metadata, cache behavior and explicit endpoint compatibility.
+
+## Use a platform-issued identity
+
+A workload often already has an identity: Kubernetes gives a pod a service account token, and GitHub Actions gives a job an identity token. An authorization server that trusts the platform accepts that token as the client's authentication, so you have no client secret or private key to store and rotate. Register the platform's issuer, subject and audience with the authorization server first, for example as a federated credential in Microsoft Entra ID.
+
+```java
+var assertions = ClientAssertionProvider.fromFile(
+  Path.of(System.getenv("AZURE_FEDERATED_TOKEN_FILE")));
+var authentication = ClientAuthentication.fromClientAssertion(
+  assertions, "api://AzureADTokenExchange");
+// Share this thread-safe client across requests.
+var client = OAuthClient.withIssuer("https://login.microsoftonline.com/" + tenantId + "/v2.0")
+  .clientId(clientId)
+  .clientAuthentication(authentication)
+  .build();
+// Share this thread-safe source across requests.
+var tokens = ClientCredentialsTokenSource.withClient(client)
+  .scopes(Set.of("https://graph.microsoft.com/.default"))
+  .build();
+```
+
+[`fromClientAssertion`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientAuthentication.html) takes the exact audience that the authorization server expects. It works for every request that authenticates the client: codes, refreshes, client credentials, device authorization, pushed authorization requests, revocation, introspection and the two grants [below](#call-another-api-for-the-user).
+
+**What is checked before the token is sent.** The platform's token is a credential: whoever receives it can use it until it expires. Revetsec sends it only if
+
+- the endpoint has the same scheme, host and port as the configured issuer (this and the next point are checked before your provider is called);
+- the endpoint lists `private_key_jwt` as an authentication method. One exception: an introspection endpoint whose methods are not published at all is accepted, because many servers leave them out. A published list without `private_key_jwt` is refused there too;
+- it is a compact signed JWT of at most 64 KiB;
+- its `aud` is exactly the configured audience, and nothing else. Case matters;
+- its `exp` is in the future, both when it is read and again just before the request is sent.
+
+Revetsec has no key for the platform's signature and does not verify it, and it does not check `iss` or `sub`. The authorization server does both.
+
+**Where the token comes from.** [`ClientAssertionProvider.fromFile`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientAssertionProvider.html#fromFile(java.nio.file.Path)) reads the file again for each request, so a token that Kubernetes replaces is picked up without a restart. For a platform that hands out tokens another way, implement the interface. GitHub Actions answers an HTTP request; the [workload identity example](../examples/workload-identity/README.md) has that callback. Your callback runs on the thread that needs the token, once per request and never for a cached access token. Return within the given time.
+
+**Failures.** Each one is an [`OAuthConfigurationException`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthConfigurationException.html), and nothing was sent. Its message never contains the token, the file name or your exception's text.
+
+| Reason | Meaning |
+| --- | --- |
+| `CLIENT_ASSERTION_UNAVAILABLE` | The file is missing, unreadable or empty, or the provider failed or returned null |
+| `CLIENT_ASSERTION_MALFORMED` | The value is not a signed JWT with an expiry |
+| `CLIENT_ASSERTION_AUDIENCE_MISMATCH` | The token was issued for another audience |
+| `CLIENT_ASSERTION_EXPIRED` | The token has expired |
+| `CLIENT_ASSERTION_ENDPOINT_MISMATCH` | The endpoint is on another origin, or does not list `private_key_jwt`. For introspection, only a published list without it is refused |
+
+A `ClientCredentialsTokenSource` keeps serving a still valid access token during such a failure, and tries again after its usual wait, which starts at 30 seconds. A device poll reports an unavailable or expired token as retryable. The other reasons end the poll, because waiting cannot repair them.
+
+**Common mistakes.**
+
+- *Using the pod's default service account token.* It is addressed to the cluster's own API server. Project a separate token with the audience of your authorization server and a short lifetime.
+- *Writing the file from another process.* Whoever can write it chooses your workload's identity. Protect it like a private key. If your own process writes it, write a new file and rename it over the old one. A token that is only partly written is malformed, which ends a device poll.
+- *Reusing a single-use token.* Some servers accept an assertion once. Keycloak does so for an OpenID Connect identity provider unless the provider allows reuse. Revetsec never repeats a request by itself, but a file that has not changed gives the same token to the next request.
+- *Sending it to Revetsec's own issuer.* `OAuthAuthorizationServer` does not accept a platform-issued JWT as client authentication. Its clients can sign with [their own key](oauth-server-application-contracts.md#authenticate-clients-with-their-own-key).
+
+Google Cloud, AWS STS and AKS identity bindings use other protocols. Use their own libraries.
+
+## Call another API for the user
+
+Your API received a user's access token and must call a second API for the same user. Do not forward the token: it was issued for your API. Ask the authorization server for a new one. Which request to use depends on the server.
+
+| Server | Request |
+| --- | --- |
+| Microsoft Entra ID | On-behalf-of, with `requestJwtBearerResult` |
+| A server with RFC 8693 token exchange, such as Keycloak, Okta or Auth0 | `requestTokenExchangeResult` |
+
+**Validate first, and use one variable.** Exchange only a token that your validator has just accepted. Neither method validates it, and Revetsec cannot tell whether the token you validated is the token you pass. A rejected or missing token must end the request.
+
+### On-behalf-of with Microsoft Entra ID
+
+Build `validator` with the [settings for Microsoft Entra ID](compatibility-modes.md#accesstokencompatibilitymodeuntyped_access_tokens). Without them it refuses every Entra access token, because Entra does not mark access tokens with their own type.
+
+```java
+if (!(validator.validateResult(bearerToken)
+    instanceof AccessTokenValidationResult.Succeeded)) {
+  // With introspection, RejectedEndpoint means that your own client was refused: answer 503, not 401.
+  return unauthorized();
+}
+// Check here that this user may use the feature.
+var issued = client.requestJwtBearerResult(
+  SecurityToken.fromBearerToken(bearerToken),
+  TokenRequestOptions.builder()
+    .scopes(Set.of("https://graph.microsoft.com/User.Read"))
+    .additionalParameters(Map.of("requested_token_use", "on_behalf_of"))
+    .build());
+if (issued instanceof OAuthTokenRequestResult.Succeeded success) {
+  return callGraph(success.getTokens().getAccessToken());
+}
+if (issued instanceof OAuthTokenRequestResult.Rejected rejected) {
+  return refused(rejected.getError(), rejected.getClaimsChallenge());
+}
+```
+
+**When the user must sign in again.** Entra can refuse with `interaction_required` and name the claims it needs, for example because the second API requires multifactor authentication. [`getClaimsChallenge()`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthTokenRequestResult.Rejected.html#getClaimsChallenge()) returns them as JSON text. Answer your own caller with status 401 and this header, so that its sign-in library can repeat the sign-in with those claims:
+
+```text
+WWW-Authenticate: Bearer error="insufficient_claims", claims="<the JSON text, base64 encoded>"
+```
+
+The text comes from the provider. Encode it as shown, and never put it into a page. It is empty when the provider sent none, when it is longer than 8,192 characters, or when it is not one JSON object in printable ASCII.
+
+### Token exchange
+
+```java
+// The server that issued bearerToken. Share this thread-safe client across requests.
+var exchangeClient = OAuthClient.withIssuer(callerTokenIssuer)
+  .clientId(exchangeClientId)
+  .clientAuthentication(ClientAuthentication.fromClientSecretBasic(exchangeClientSecret))
+  .build();
+
+var exchange = TokenExchangeRequest.withSubjectToken(SecurityToken.fromBearerToken(bearerToken))
+  .requestedTokenType(SecurityTokenType.accessTokenInstance())
+  .audiences(List.of("orders-api"))
+  .build();
+var result = exchangeClient.requestTokenExchangeResult(exchange, TokenRequestOptions.builder().build());
+if (result instanceof OAuthTokenExchangeResult.AccessTokenIssued issued) {
+  return callOrders(issued.getTokens().getAccessToken());
+}
+```
+
+Auth0's documentation requires a requested type; Okta's leaves it out. Without one, only an access token is accepted. `audiences` are names that the server defines; RFC 8707 resource URIs go into `TokenRequestOptions.resources`.
+
+An exchange can also issue something that is not an access token. The server says which kind in `issued_token_type`, and Revetsec decides by that member alone:
+
+| Outcome | Meaning |
+| --- | --- |
+| `AccessTokenIssued` | An access token, for the second API |
+| `SecurityTokenIssued` | Another kind of token that you asked for. It is not an access token, even if the server labels it `Bearer` |
+| `Rejected` | The server refused the request |
+
+An answer with another type than the one requested throws `OAuthValidationException` with `ISSUED_TOKEN_TYPE_MISMATCH`, and the token is not released.
+
+### Rules for both requests
+
+- **Authorization server.** The incoming token is sent to the server that the `OAuthClient` is configured for. Use a client that is registered with the server that issued the token, or with a server that is meant to accept it, as in the [MCP flow](#mcp-enterprise-managed-authorization) below. Any other server receives a credential that still works. Revetsec does not compare the two.
+- **Scopes.** The client's own scopes and resources are not applied. Only what `TokenRequestOptions` names is requested.
+- **Client.** A public client cannot make these requests.
+- **Bearer tokens only.** `SecurityToken.fromBearerToken` takes a token that the caller presented in an `Authorization: Bearer` header. A token that is bound to the caller's key cannot be passed on this way.
+- **No retry.** A failed request is never repeated by itself. After `invalid_grant`, get a new token from your caller.
+- **Caching.** Revetsec does not cache these tokens. If you do, build the key from a digest of the complete incoming token together with the audiences, resources and scopes, and let the entry expire no later than the incoming token. A key with only the user's `sub` gives one session's access to another.
+
+To test these calls without a provider, use the fake provider of the [test kit](../testkit/README.md). It answers both requests for its own access tokens, can refuse one with a claims challenge, and can issue the platform token of a [platform-issued identity](#use-a-platform-issued-identity).
+
+## MCP enterprise-managed authorization
+
+With enterprise-managed authorization, the company's identity provider decides which MCP servers an employee's client may use. Revetsec's own issuer can be the server on the receiving side; see [Enterprise-managed authorization](enterprise-managed-authorization.md). The client makes both requests from the previous section in turn: it exchanges the user's ID token for an identity assertion (an ID-JAG) at the identity provider, then presents that assertion to the MCP server's authorization server.
+
+```java
+var exchange = TokenExchangeRequest.withSubjectToken(SecurityToken.fromValue(
+    SecurityTokenType.idTokenInstance(),
+    authentication.getIdToken().toCompactSerialization()))
+  .requestedTokenType(SecurityTokenType.fromUri("urn:ietf:params:oauth:token-type:id-jag"))
+  .audiences(List.of(mcpAuthorizationServerIssuer))
+  .build();
+var resource = TokenRequestOptions.builder()
+  .resources(List.of(mcpServerUri))
+  .scopes(scopes)
+  .build();
+if (identityProviderClient.requestTokenExchangeResult(exchange, resource)
+    instanceof OAuthTokenExchangeResult.SecurityTokenIssued grant) {
+  var tokens = mcpAuthorizationServerClient.requestJwtBearerResult(
+    grant.getSecurityToken(),
+    TokenRequestOptions.builder().scopes(scopes).build());
+}
+```
+
+`identityProviderClient` and `mcpAuthorizationServerClient` are two `OAuthClient` instances with separate registrations. Take the authorization server's issuer from configuration or from the MCP server's validated resource metadata. The ID-JAG is still an Internet draft, so its type has no constant here. When the access token expires, start again with the exchange; an ID-JAG is short-lived and may be accepted only once.
+
+The tests for this section and the two before it use a local server. They have not been run against Microsoft Entra ID, Okta, Auth0 or Keycloak. See [the provider table](../COMPATIBILITY.md#workload-identity-and-token-exchange).
 
 ## RP-Initiated Logout
 
@@ -164,13 +351,14 @@ The application supplies `useTokens` and handles interruption in its caller. Sch
 | --- | --- |
 | `INTERVAL_NOT_ELAPSED`, `POLL_IN_PROGRESS` | An early or concurrent call returns a delay without sending another POST. The initial interval defaults to five seconds. |
 | `AUTHORIZATION_PENDING`, `SLOW_DOWN` | The provider is waiting for authorization or has requested slower polling. Each `slow_down` adds five seconds to the provider’s minimum interval. A longer `Retry-After` delays the next attempt. HTTP dates are measured from receipt of the response. |
-| `DISCOVERY_UNAVAILABLE`, `DISCOVERY_ATTEMPT_LIMIT`, `CLIENT_ASSERTION_KEY_UNAVAILABLE` | A temporary discovery or signing-key failure before token submission keeps the grant available after the current interval. Discovery also enforces its shared cooldown. |
+| `DISCOVERY_UNAVAILABLE`, `DISCOVERY_ATTEMPT_LIMIT`, `CLIENT_ASSERTION_UNAVAILABLE` | A temporary discovery failure, or a signing key or platform-issued assertion that is missing or expired, before token submission keeps the grant available after the current interval. Discovery fails only when no expired document can be used either, and it enforces its shared cooldown. |
+| `SIGNING_KEYS_UNAVAILABLE` | OpenID Connect only: the provider's key set could not be loaded for now. The device code was not sent, and the grant remains available after the current interval. |
 | `CLOCK_UNAVAILABLE` | A pre-submission clock failure preserves the grant and its current interval. If the clock is unavailable when interpreting an optional retry date, the provider outcome still applies and the client uses the polling interval. |
 | `NETWORK_FAILURE` | A failure before the token request is submitted preserves the current interval. A network failure after submission doubles it. The next pending or slowdown response resumes the provider’s minimum interval, including any five-second increases. |
 
 Each request uses the client’s normal deadline and each poll also respects the grant’s remaining monotonic lifetime.
 
-If polling is interrupted before the token POST is submitted, another caller can resume the grant. Interruption after submission closes the grant because the provider may already have issued credentials. A successful poll releases credentials once. Device polling returns `ACCESS_DENIED` for both the standard `access_denied` and Microsoft Entra’s `authorization_declined`. The `authorization_pending`, `slow_down`, denial and `expired_token` answers are recognized on HTTP 200 and on every 4xx status: the standard status is 400, GitHub answers 200, Auth0 uses 403 and 429, and Google uses 403, 428 and 429. A response that carries an `error` never releases credentials, even with an access token beside it. Any other error code on HTTP 200, and every 5xx response, throws an exception and finishes the grant. If the grant has expired or the first permitted poll would reach or exceed its expiry, `beginDeviceAuthorizationResult` returns `DeviceAuthorizationResult.Expired`. Start a fresh request to obtain usable instructions. After instructions are issued, expiration and local cancellation are `Closed` outcomes. To stop a background UI interaction, call `grant.cancel()`. It discards the device code locally. Cancellation before transport submission prevents the token POST. A request already submitted can finish at the provider, and its response releases no credentials to the caller. The application must start another authorization to continue after cancellation.
+If polling is interrupted before the token POST is submitted, another caller can resume the grant. Interruption after submission closes the grant because the provider may already have issued credentials. A successful poll releases credentials once. Device polling returns `ACCESS_DENIED` for both the standard `access_denied` and Microsoft Entra’s `authorization_declined`. The `authorization_pending`, `slow_down`, denial and `expired_token` answers are recognized on HTTP 200 and on every 4xx status: the standard status is 400, GitHub answers 200, Auth0 uses 403 and 429, and Google uses 403, 428 and 429. Any other error code on HTTP 200 or a 4xx status is a `Rejected` result that finishes the grant. A `temporarily_unavailable` error, a 429 with another code, a 5xx response, or an `error` beside a token on HTTP 200 throws an exception, releases no credentials and finishes the grant. If the grant has expired or the first permitted poll would reach or exceed its expiry, `beginDeviceAuthorizationResult` returns `DeviceAuthorizationResult.Expired`. Start a fresh request to obtain usable instructions. After instructions are issued, expiration and local cancellation are `Closed` outcomes. To stop a background UI interaction, call `grant.cancel()`. It discards the device code locally. Cancellation before transport submission prevents the token POST. A request already submitted can finish at the provider, and its response releases no credentials to the caller. The application must start another authorization to continue after cancellation.
 
 Display the verification URI and user code only for the local user who requested the login. A QR code may use `getVerificationUriComplete()` when the provider supplies it. Also display the user code so the user can compare it with the provider's confirmation page. Verification URIs follow the client's URI policy. Device handles expire after at most 24 hours. The parser accepts printable ASCII user codes up to 256 characters, device codes up to 16,384 characters, and verification URIs up to 8,192 characters. Keep URLs containing user codes and token responses out of logs. The device code stays inside the handle. Each poll consults the client’s current metadata and checks that the device and token endpoints still match those selected for this grant. An endpoint change requires a fresh authorization.
 
@@ -208,7 +396,7 @@ if (start instanceof OidcDeviceAuthenticationStartResult.Started started) {
 }
 ```
 
-The application supplies the trusted issuer, registered client ID and `signIn`. Discovery supplies the device and token endpoints. A trusted explicit configuration may supply `OidcProviderMetadata.Builder.deviceAuthorizationEndpoint`. A device-only client can omit its redirect URI. The OIDC provider metadata must still advertise the authorization endpoint, the code response type, a JWKS URI and a supported signing algorithm. Device authentication adds `openid` to the configured scopes and uses the configured resources. The provider-hosted interaction has no browser callback, application-generated nonce, PKCE verifier or authorization code. The client pins both endpoints to the original grant and checks issuer, signature, audience, subject, token times, any access-token hash and the configured ACR requirement before releasing the identity or credentials. A provider may include its own signed nonce. The client retains its digest for later session-continuity checks. An ID-token rejection consumes the grant. If the clock fails during ID-token validation after a successful token exchange, polling throws `OAuthConfigurationException` with reason `CLOCK_UNAVAILABLE`. The grant is finished and the application must start a new sign-in. A locally cancelled or expired grant releases no identity.
+The application supplies the trusted issuer, registered client ID and `signIn`. Discovery supplies the device and token endpoints. A trusted explicit configuration may supply `OidcProviderMetadata.Builder.deviceAuthorizationEndpoint`. A device-only client can omit its redirect URI. The OIDC provider metadata must still advertise the authorization endpoint, the code response type, a JWKS URI and a supported signing algorithm. Device authentication adds `openid` to the configured scopes and uses the configured resources. The provider-hosted interaction has no browser callback, application-generated nonce, PKCE verifier or authorization code. The client pins both endpoints to the original grant and checks issuer, signature, audience, subject, token times, any access-token hash and the configured ACR requirement before releasing the identity or credentials. A provider may include its own signed nonce. The client retains its digest for later session-continuity checks. An ID-token rejection consumes the grant. The client loads the provider's signing keys before it sends the device code, unless a usable key set is cached. If they cannot be loaded for now, the poll returns `SIGNING_KEYS_UNAVAILABLE`; after a lasting failure, such as a response that is not a key set, it throws `JwksUnavailableException` and the grant is finished. If the clock fails during ID-token validation after a successful token exchange, polling throws `OAuthConfigurationException` with reason `CLOCK_UNAVAILABLE`. The grant is finished and the application must start a new sign-in. A locally cancelled or expired grant releases no identity.
 
 ### Google TVs and Limited Input devices
 

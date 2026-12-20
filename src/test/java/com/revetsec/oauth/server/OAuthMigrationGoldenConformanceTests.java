@@ -55,7 +55,7 @@ final class OAuthMigrationGoldenConformanceTests {
 
     @Test void fixedCorpusHasExactBytesAndEveryStatusSpecificForm() throws Exception {
         try(var input=Objects.requireNonNull(OAuthMigrationGoldenConformanceTests.class.getResourceAsStream(RESOURCE))){
-            assertEquals("1bd9a34a5238b1797db3a4e733159ab602be1ab1179428d15050aac2c113024e",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input.readAllBytes())));
+            assertEquals("d8a0e486702cb9d24045822e23f6ab4b70e2833ff27e32fe6673f8826a0d3d17",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input.readAllBytes())));
         }
         assertEquals(153,vectors().size());assertEquals(135,authorizationVectors().size());
         assertEquals(14,vectors().stream().filter(v->v.kind()==OAuthStoreKey.Kind.ISSUER_STATE).count());

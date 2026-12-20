@@ -59,15 +59,16 @@ final class UserInfoEndpoint {
 		try { return tokens.getAccessToken().getAuthorizationHeaderValue(); }
 		catch (IllegalStateException invalid) { throw OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_ACCESS_TOKEN_INVALID); }
 	}
-	@NonNull OidcUserInfo fetch(@NonNull OidcProviderMetadata metadata, @NonNull JwksSource keys, @NonNull OidcAuthentication authentication,
+	@NonNull OidcUserInfo fetch(@NonNull OidcProviderMetadata metadata, @NonNull JwksSource keys, @NonNull TokenResponse tokens,
+			@NonNull String issuer, @NonNull String subject,
 			@NonNull String clientId, @Nullable JwsAlgorithm signedAlgorithm, @NonNull Duration skew, @NonNull Set<@NonNull String> trustedAudiences, @NonNull Deadline deadline) {
-		return fetch(metadata, keys, authentication, clientId, signedAlgorithm, skew, trustedAudiences, deadline, OidcIssuerPolicy.exactInstance());
+		return fetch(metadata, keys, tokens, issuer, subject, clientId, signedAlgorithm, skew, trustedAudiences, deadline, OidcIssuerPolicy.exactInstance());
 	}
-	@NonNull OidcUserInfo fetch(@NonNull OidcProviderMetadata metadata, @NonNull JwksSource keys, @NonNull OidcAuthentication authentication,
+	@NonNull OidcUserInfo fetch(@NonNull OidcProviderMetadata metadata, @NonNull JwksSource keys, @NonNull TokenResponse tokens,
+			@NonNull String issuer, @NonNull String subject,
 			@NonNull String clientId, @Nullable JwsAlgorithm signedAlgorithm, @NonNull Duration skew, @NonNull Set<@NonNull String> trustedAudiences, @NonNull Deadline deadline, @NonNull OidcIssuerPolicy issuerPolicy) {
 		URI uri = metadata.getUserInfoEndpoint().orElseThrow(() -> OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_ENDPOINT_UNAVAILABLE));
 		UserInfoAttemptGate.requireActive(deadline);
-		TokenResponse tokens = authentication.getTokens();
 		String header = authorization(tokens);
 		UserInfoAttemptGate.Attempt attempt = this.attempts.acquire(deadline, this.requestTimeout);
 		try {
@@ -98,11 +99,11 @@ final class UserInfoEndpoint {
 				String essence = java.util.Objects.requireNonNull(response.mediaType()).getEssence();
 				if (!essence.equals(signedAlgorithm == null ? "application/json" : "application/jwt"))
 					throw OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_FORMAT_MISMATCH);
-				JsonObject claims = signedAlgorithm == null ? UserInfoValidator.json(body, authentication.getSubject())
-						: UserInfoValidator.signed(StrictUtf8.decode(body), authentication.getIssuer(), clientId, authentication.getSubject(),
+				JsonObject claims = signedAlgorithm == null ? UserInfoValidator.json(body, subject)
+						: UserInfoValidator.signed(StrictUtf8.decode(body), issuer, clientId, subject,
 							signedAlgorithm, keys, skew, this.clock, this.observer, trustedAudiences, deadline, issuerPolicy.isMicrosoftEntra());
 				UserInfoAttemptGate.requireActive(deadline);
-				return new OidcUserInfo(authentication.getIssuer(), claims, signedAlgorithm != null);
+				return new OidcUserInfo(issuer, claims, signedAlgorithm != null);
 			} catch (EncodingException invalid) { throw OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_MALFORMED); }
 			finally { Arrays.fill(body, (byte) 0); }
 		} finally {

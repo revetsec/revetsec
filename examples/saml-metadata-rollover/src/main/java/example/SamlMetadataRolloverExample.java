@@ -94,14 +94,18 @@ public final class SamlMetadataRolloverExample {
                 try (var stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                     xml = stream.readNBytes(262_145);
                 }
-                if (xml.length > 262_144) { System.out.println("METADATA REJECTED"); continue; }
+                if (xml.length > 262_144) { System.out.println("METADATA REJECTED LIMIT_EXCEEDED"); continue; }
                 var parsed = SamlIdentityProviderMetadata.fromXmlResult(xml, args[1], clock);
                 if (parsed instanceof SamlIdentityProviderMetadataResult.Parsed approved) {
-                    System.out.println(rollover.replaceApprovedMetadata(approved.getMetadata(), acquiredAt));
-                } else if (parsed instanceof SamlIdentityProviderMetadataResult.Unavailable) {
-                    System.out.println("METADATA UNAVAILABLE");
+                    var metadata = approved.getMetadata();
+                    // An application that needs logout can keep the current snapshot when one of these is a logout endpoint.
+                    if (!metadata.getDroppedEndpoints().isEmpty())
+                        System.out.println("ENDPOINTS NOT USED " + metadata.getDroppedEndpoints());
+                    System.out.println(rollover.replaceApprovedMetadata(metadata, acquiredAt));
+                } else if (parsed instanceof SamlIdentityProviderMetadataResult.Rejected rejected) {
+                    System.out.println("METADATA REJECTED " + rejected.getReason());
                 } else {
-                    System.out.println("METADATA REJECTED");
+                    System.out.println("METADATA UNAVAILABLE");
                 }
             } catch (DateTimeParseException | IllegalArgumentException invalid) {
                 System.out.println("INVALID INPUT");

@@ -11,3 +11,5 @@ M12 interoperability qualification adds seven authored extension-root object/emp
 The 2026-10-14 User/Enterprise consistency audit adds four authored manager scalar/reserved-ID/folded-object and duplicate-primary cases. The PATCH target includes an equivalent rebuilt User and Enterprise extension with uppercase identifiers and attribute names. Its explicit-feature provider selects scalar manager handling alongside extension-root handling; strict/Entra/Okta presets remain unchanged.
 
 Two additional authored custom-primary promotion/duplicate cases exercise equal generic schemas with lowercase and uppercase declared BOOLEAN primary names. Their configured spelling is retained; a successful candidate must have at most one true primary.
+
+Six authored cases cover the replacement of a value that a filter selects, for a User email and a Group member, the manager shapes of `ENTERPRISE_MANAGER_SHAPES` (one-element array, ID string, empty value and unqualified path) and a role `displayName`. The Entra provider accepts the manager and role shapes; the strict and Okta providers reject them.

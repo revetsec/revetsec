@@ -63,7 +63,8 @@ public abstract sealed class WebAuthnAuthenticationResult permits WebAuthnAuthen
     @Immutable public static final class Rejected extends WebAuthnAuthenticationResult {
         private final @NonNull WebAuthnRejectionReason reason;
         private Rejected(@NonNull WebAuthnRejectionReason reason) { this.reason = requireNonNull(reason); }
-        /** Returns a fixed reason.
+        /** Returns the first check that failed, for server logs and metrics only. Do not send it to the browser:
+         * it can reveal whether a credential or an account exists.
          * @return rejection reason
          * @since 1.0.0 */
         public @NonNull WebAuthnRejectionReason getReason() { return this.reason; }

@@ -27,8 +27,10 @@ import static java.util.Objects.requireNonNull;
  * return promptly on the calling thread, cooperate with interruption and the remaining original operation budget,
  * and preserve published-key retention through all issued token expiries and configured margins across nodes and
  * restarts. Returning a snapshot declares that its generation was actually published at its publication instant.
- * Construction does not call the provider. Ordinary key rotation does not invalidate grants; compromise or store
- * restoration requires an explicit issuer revocation fence before reopening traffic.
+ * Construction does not call the provider. Neither key rotation nor
+ * {@linkplain OAuthIssuerKeySnapshot.Builder#compromisedKeyIds(java.util.Set) withdrawal of a stolen signing key}
+ * invalidates grants. A restored store, or a compromised store, sealing key or host, requires an explicit issuer
+ * revocation fence before reopening traffic.
  * The callback receives no candidate expiry or durable issuance acknowledgement. Persist conservative
  * retention promises before enabling dependent issuance; process-local observations cannot recover missing
  * publication history. A well-formed initial snapshot cannot prove that an omitted prior key is safe to remove.

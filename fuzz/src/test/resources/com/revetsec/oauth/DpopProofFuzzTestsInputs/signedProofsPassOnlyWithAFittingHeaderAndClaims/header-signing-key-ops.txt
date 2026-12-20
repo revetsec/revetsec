@@ -1,0 +1,2 @@
+{"typ":"dpop+jwt","alg":"ES256","jwk":{"kty":"EC","crv":"P-256","x":"@X@","y":"@Y@","key_ops":["sign"]}}
+{"jti":"p","htm":"GET","htu":"https://api.example.com/reports/7","iat":1797422400,"ath":"@ATH@"}

@@ -148,7 +148,17 @@ final class OidcEndpointResultTests {
       assertEquals(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED,
           assertInstanceOf(OidcRefreshResult.Rejected.class,
               client.refreshResult(refresh, authentication.getSessionReference())).getReason());
-      assertEquals(4, server.getHitCount("/token"));
+      server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
+          "{\"error\":\"invalid_grant\"}")));
+      OidcRefreshResult.RejectedEndpoint sentWithSuccess = assertInstanceOf(OidcRefreshResult.RejectedEndpoint.class,
+          client.refreshResult(refresh, authentication.getSessionReference()));
+      assertEquals(OAuthEndpointError.INVALID_GRANT, sentWithSuccess.getError());
+      assertEquals(200, sentWithSuccess.getStatus());
+      server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
+          "{\"error\":\"invalid_grant\",\"access_token\":" + JsonText.string(ACCESS) + ",\"token_type\":\"Bearer\"}")));
+      assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED, assertThrows(OAuthResponseException.class,
+          () -> client.refreshResult(refresh, authentication.getSessionReference())).getReason());
+      assertEquals(6, server.getHitCount("/token"));
     }
   }
 

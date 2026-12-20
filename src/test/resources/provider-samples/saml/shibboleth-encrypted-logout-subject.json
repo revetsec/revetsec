@@ -1,0 +1,1 @@
+{"message": "LogoutRequest", "binding": "HTTP-Redirect", "encryptedSubject": true, "decryptionKey": true}

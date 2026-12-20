@@ -73,6 +73,36 @@ public final class TotpPrimitives {
     /** Canonical unpadded RFC 4648 Base32 for a provisioning secret. */
     public static @NonNull String base32(byte @NonNull [] bytes) { return encode(bytes, BASE32); }
 
+    /** Decodes RFC 4648 Base32 of an imported secret: either case, spaces anywhere, complete padding or none.
+     * Leftover bits are dropped. Returns null for any other character, a length that no byte count has, or no text. */
+    public static byte @Nullable [] decodeBase32(@NonNull String text) {
+        byte[] result = new byte[text.length() * 5 / 8];
+        int characters = 0;
+        int padding = 0;
+        int bits = 0;
+        int buffer = 0;
+        int position = 0;
+        boolean valid = true;
+        for (int i = 0; i < text.length(); i++) {
+            char character = text.charAt(i);
+            if (character == ' ') continue;
+            if (character == '=') { padding++; continue; }
+            if (character >= 'a' && character <= 'z') character = (char) (character - 32);
+            int value = BASE32.indexOf(character);
+            if (value < 0 || padding > 0) { valid = false; break; }
+            characters++;
+            buffer = (buffer << 5) | value;
+            bits += 5;
+            if (bits >= 8) { bits -= 8; result[position++] = (byte) (buffer >> bits); }
+        }
+        int partial = characters % 8;
+        if (characters == 0 || partial == 1 || partial == 3 || partial == 6
+                || (padding > 0 && (partial == 0 || padding != 8 - partial))) valid = false;
+        byte[] decoded = valid ? Arrays.copyOf(result, position) : null;
+        Arrays.fill(result, (byte) 0);
+        return decoded;
+    }
+
     /** Canonical 26-character Crockford encoding of a random 128-bit code. */
     public static @NonNull String recoveryCode(byte @NonNull [] bytes) {
         if (bytes.length != 16) throw new IllegalArgumentException("Invalid recovery entropy length");

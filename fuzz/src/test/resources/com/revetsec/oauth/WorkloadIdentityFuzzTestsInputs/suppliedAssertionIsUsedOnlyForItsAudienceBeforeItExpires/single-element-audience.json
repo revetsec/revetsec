@@ -1,0 +1,1 @@
+0{"iss":"https://platform.example","sub":"repo:owner/name","aud":["api://workload"],"iat":1797422400,"nbf":1797422400,"exp":1797423000}

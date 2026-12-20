@@ -131,6 +131,9 @@ final class OAuthCodeRedemptionTests {
  private static void invalid(@NonNull Executable call) {
   var e=assertThrows(OAuthServerAdmissionFailure.class,call);assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_GRANT,e.reason());assertNull(e.getCause());assertEquals("OAuth server admission failed.",e.getMessage());
  }
+ private static void pkceMismatch(@NonNull Executable call) {
+  var e=assertThrows(OAuthServerAdmissionFailure.class,call);assertEquals(OAuthServerAdmissionFailure.Reason.PKCE_MISMATCH,e.reason());assertNull(e.getCause());assertEquals("OAuth server admission failed.",e.getMessage());
+ }
  private static void unavailable(@NonNull Executable call) { var e=assertThrows(OAuthServerAdmissionFailure.class,call);assertEquals(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,e.reason());assertNull(e.getCause()); }
  private static void failed(OAuthStoreFailure.@NonNull Reason reason,@NonNull Executable call) { var e=assertThrows(OAuthStoreFailure.class,call);assertEquals(reason,e.reason());assertNull(e.getCause()); }
  @Test void rfc7636S256VectorAndUnreservedVerifierBounds() {
@@ -190,18 +193,25 @@ final class OAuthCodeRedemptionTests {
   String code=code(true);this.clock.time=record(OAuthStoreKey.Kind.CODE).expires(); this.store.authorityNow=this.clock.time;int count=this.store.commits;invalid(()->this.first.redeem(request(code,Map.of()),(id,b)->Optional.of(client()),resources(),(c,b)->{fail("No expired policy call");return OAuthAuthorizationDecision.deniedInstance();},deadline()));assertEquals(count,this.store.commits);
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> wrongBindingsCannotConsumeOrRevoke() {
-  return Stream.of(Map.of("code_verifier","x".repeat(43)),Map.of("resource","https://other.example/mcp"),Map.of("redirect_uri","https://client.example/cb?x=%2F"),Map.of("code",OTHER),Map.of("client_id","other")).flatMap(overrides->Stream.of(false,true).map(used->DynamicTest.dynamicTest(overrides.keySet()+" used="+used,()->{
+  return Stream.of(Map.of("code_verifier","x".repeat(43)),Map.of("resource","https://other.example/mcp"),Map.of("redirect_uri","https://client.example/cb?x=%2F"),Map.of("code",OTHER),Map.of("client_id","other"),Map.of("code_verifier","x".repeat(43),"redirect_uri","https://client.example/cb?x=%2F")).flatMap(overrides->Stream.of(false,true).map(used->DynamicTest.dynamicTest(overrides.keySet()+" used="+used,()->{
    OAuthCodeRedemptionTests t=new OAuthCodeRedemptionTests();String code=t.code(true);if(used)t.redeem(code);int commits=t.store.commits;
-   invalid(()->t.first.redeem(request(code,overrides),(id,b)->Optional.of(client(id,"v1",false)),resources(),allow(),deadline()));assertEquals(commits,t.store.commits);assertEquals(used?"ACTIVE":"PENDING",t.record(OAuthStoreKey.Kind.GRANT).text("status"));if(!used)assertNotNull(t.redeem(code));
+   Executable wrong=()->t.first.redeem(request(code,overrides),(id,b)->Optional.of(client(id,"v1",false)),resources(),allow(),deadline());if(overrides.keySet().equals(Set.of("code_verifier")))pkceMismatch(wrong);else invalid(wrong);assertEquals(commits,t.store.commits);assertEquals(used?"ACTIVE":"PENDING",t.record(OAuthStoreKey.Kind.GRANT).text("status"));if(!used)assertNotNull(t.redeem(code));
   })));
  }
- @TestFactory @NonNull Stream<@NonNull DynamicTest> changedCurrentClientSecurityFingerprintDoesNotPoison() {
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> changedConfigurationVersionDoesNotPoison() {
   return Stream.of(false,true).map(used->DynamicTest.dynamicTest("changed metadata used="+used,()->{OAuthCodeRedemptionTests t=new OAuthCodeRedemptionTests();String code=t.code(true);if(used)t.redeem(code);int commits=t.store.commits;invalid(()->t.first.redeem(request(code,Map.of()),(id,b)->Optional.of(client("client","v2",false)),resources(),allow(),deadline()));assertEquals(commits,t.store.commits);}));
  }
  @Test void optionalTokenRedirectMayBeAbsentOrExact() { String code=code(false);assertNotNull(this.first.redeem(request(code,Map.of("redirect_uri",REDIRECT)),(id,b)->Optional.of(client()),resources(),allow(),deadline())); }
- @Test void codeExchangeCannotSilentlyIgnoreScopeOrRefreshGrant() {
-  String code=code(false);var e=assertThrows(OAuthServerAdmissionFailure.class,()->this.first.redeem(request(code,Map.of("scope","read")),(id,b)->Optional.of(client()),resources(),allow(),deadline()));assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_REQUEST,e.reason());
-  e=assertThrows(OAuthServerAdmissionFailure.class,()->this.first.redeem(request(code,Map.of("grant_type","refresh_token","refresh_token",OTHER)),(id,b)->Optional.of(client()),resources(),allow(),deadline()));assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_REQUEST,e.reason());
+ @Test void codeExchangeCannotSilentlyIgnoreARefreshGrant() {
+  String code=code(false);var e=assertThrows(OAuthServerAdmissionFailure.class,()->this.first.redeem(request(code,Map.of("grant_type","refresh_token","refresh_token",OTHER)),(id,b)->Optional.of(client()),resources(),allow(),deadline()));assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_REQUEST,e.reason());
+ }
+ /** The exchange has no scope parameter. The approved scopes decide, whatever the client sends. */
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> codeExchangeIgnoresScope() {
+  return Stream.of("read","","admin","read  write"," ","x".repeat(200)).map(scope->DynamicTest.dynamicTest("scope="+scope,()->{
+   var plain=new OAuthCodeRedemptionTests();var t=new OAuthCodeRedemptionTests();
+   var expected=body(plain.first.redeem(request(plain.code(false),Map.of()),(id,b)->Optional.of(client()),resources(),allow(),deadline())).find("scope");
+   assertEquals(expected,body(t.first.redeem(request(t.code(false),Map.of("scope",scope)),(id,b)->Optional.of(client()),resources(),allow(),deadline())).find("scope"));
+  }));
  }
  @Test void missingCodeExchangeResourceIsRejectedBeforeClientLookupOrStoreRead() {
   String code=code(false);int reads=this.store.reads;int[] lookups={0};
@@ -331,7 +341,7 @@ final class OAuthCodeRedemptionTests {
   return Stream.of(OAuthStoreKey.Kind.ISSUER_STATE,OAuthStoreKey.Kind.SUBJECT_STATE,OAuthStoreKey.Kind.GRANT).map(kind->DynamicTest.dynamicTest(kind.name(),()->{OAuthCodeRedemptionTests t=new OAuthCodeRedemptionTests();String code=t.code(false);t.store.rows.remove(t.entry(kind).getKey());failed(kind==OAuthStoreKey.Kind.ISSUER_STATE?OAuthStoreFailure.Reason.UNAVAILABLE:OAuthStoreFailure.Reason.CORRUPT_STATE,()->t.redeem(code));}));
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> crossLinkLineageAndAuthenticatedRetentionSubstitutionFailClosed() {
-  return Stream.of("codeId","issuerIncarnation","subjectEpoch","retention","status").map(mode->DynamicTest.dynamicTest(mode,()->{OAuthCodeRedemptionTests t=new OAuthCodeRedemptionTests();String code=t.code(true);JsonObject payload=t.payload(OAuthStoreKey.Kind.GRANT);
+  return Stream.of("origin","originId","issuerIncarnation","subjectEpoch","retention","status").map(mode->DynamicTest.dynamicTest(mode,()->{OAuthCodeRedemptionTests t=new OAuthCodeRedemptionTests();String code=t.code(true);JsonObject payload=t.payload(OAuthStoreKey.Kind.GRANT);
    if(mode.equals("retention")){var e=t.entry(OAuthStoreKey.Kind.GRANT);t.store.rows.put(e.getKey(),IssuerTestRecords.seal(t.codec,e.getKey(),e.getRetainUntil().plusSeconds(1),payload.toJson()));}
    else t.replace(OAuthStoreKey.Kind.GRANT,changed(payload,mode,mode.equals("subjectEpoch")?JsonNumber.fromValue(1L):JsonString.fromValue(mode.equals("status")?"ACTIVE":OTHER)));
    int commits=t.store.commits;failed(OAuthStoreFailure.Reason.CORRUPT_STATE,()->t.redeem(code));assertEquals(commits,t.store.commits);

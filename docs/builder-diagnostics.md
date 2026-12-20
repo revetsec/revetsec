@@ -12,9 +12,8 @@ message and documentation reference are static. Every reference names a public
 setter on one of the inspected builders. None includes a configured value, URI,
 key, tenant or application exception. Configuration inspection does not call a
 store, gate, provider, observer or network client.
-The fixed catalog contains 57 codes: five TOTP and six WebAuthn required-setting
-codes, plus nine required, 28 invalid and nine incompatible OAuth codes.
-Validation timing remains
+TOTP and WebAuthn have codes for missing required settings only. The OAuth issuer
+also has codes for invalid and incompatible settings. Validation timing remains
 builder-specific: TOTP and WebAuthn setters reject malformed supplied values
 immediately and preserve the last accepted value, while OAuth routes and
 numeric, resource and combined settings retain their documented inspection and
@@ -30,17 +29,22 @@ For TOTP, the required settings are `credentialNamespace`, `recoveryEpoch`,
 `stateSealer` and `recoveryGate`. The trusted issuer or RP ID is checked when the
 builder is created. Invalid setting values are checked by their setters.
 
-The OAuth issuer reports its nine missing required fields, refresh without a
-revocation route, invalid or duplicate routes, invalid configured resources,
-individual bounds for all 22 numeric settings, compatible-time and sealer-fit
-rules, the numeric HTTP loopback opt-in and the CIMD runtime floor. Checks that
+The OAuth issuer reports its missing required fields, refresh without a
+revocation route, invalid or duplicate routes, invalid configured resources, a
+resource that serves both users and machine clients,
+individual bounds for every numeric setting, compatible-time and sealer-fit
+rules, the numeric HTTP loopback opt-in, the runtime floor of CIMD and of identity
+assertions, and identity assertions together with CIMD but without client
+assertions. The authorization endpoint, the resource map and
+the grant policy are not required if the builder has `clientCredentialsResources` and no
+setting that only clients of users need. Checks that
 depend on an invalid parent setting are deferred until that setting is repaired;
 independent issues are still reported together. Duplicate routes are attributed
 to the later route in the fixed authorization, token, JWKS, revocation and
 introspection order, regardless of setter call order. Across families, the issuer
 reports required settings, the refresh/revocation dependency, individual numeric
-bounds, combined timing and sealer-fit rules, resources, issuer scheme, routes and
-the CIMD runtime floor in that order. Each returned list is a point-in-time
+bounds, combined timing and sealer-fit rules, resources, issuer scheme, routes,
+the runtime floors and the identity assertion rule in that order. Each returned list is a point-in-time
 snapshot; later builder changes do not alter it. The issuer factory validates its
 primary URI shape before returning a builder. Collection setters preserve their
 existing immediate input validation.

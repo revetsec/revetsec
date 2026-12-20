@@ -21,12 +21,13 @@ import javax.annotation.concurrent.Immutable;
  * @since 1.0.0 */
 @Immutable
 public enum PasswordUnavailableReason {
-    /** The local shared work gate could not admit preparation, pepper lookup and KDF work. */
+    /** The local shared work gate could not admit preparation, pepper lookup and KDF work: it was full, and, if it
+     * lets calls wait, the maximum wait passed or too many calls were already waiting. */
     WORK_CAPACITY,
     /** Required pepper key material was unavailable. */
     PEPPER_UNAVAILABLE,
     /** The selected cryptographic primitive was unavailable. */
     CRYPTO_UNAVAILABLE,
-    /** The caller was interrupted before expensive work started. */
+    /** The caller was interrupted before expensive work started, possibly while waiting for the work gate. */
     INTERRUPTED
 }

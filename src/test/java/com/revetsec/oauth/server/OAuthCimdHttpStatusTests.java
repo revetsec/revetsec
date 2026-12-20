@@ -75,8 +75,7 @@ final class OAuthCimdHttpStatusTests {
    .put("grant_types",JsonArray.fromElements(List.of(JsonString.fromValue("authorization_code"),JsonString.fromValue("refresh_token")))).build().toJson());}
  private static @NonNull OAuthServerResponse rejection(@NonNull Object result,OAuthServerException.@NonNull Reason reason){
   if(result instanceof OAuthAuthorizationResult.Rejected rejected){assertEquals(reason,rejected.getReason());return rejected.getResponse();}
-  if(result instanceof OAuthTokenResult.Rejected rejected){assertEquals(reason,rejected.getReason());return rejected.getResponse();}
-  OAuthRevocationResult.Rejected rejected=assertInstanceOf(OAuthRevocationResult.Rejected.class,result);assertEquals(reason,rejected.getReason());return rejected.getResponse();
+  OAuthTokenResult.Rejected rejected=assertInstanceOf(OAuthTokenResult.Rejected.class,result);assertEquals(reason,rejected.getReason());return rejected.getResponse();
  }
  private static void localError(@NonNull OAuthServerResponse response,int status,@NonNull String error){
   assertEquals(status,response.getStatusCode());assertEquals("{\"error\":\""+error+"\"}",new String(response.toHttpBodyWithCredentials(),StandardCharsets.US_ASCII));
@@ -137,12 +136,11 @@ final class OAuthCimdHttpStatusTests {
    if(kind.equals("begin"))return this::begin;
    if(kind.equals("resume")||kind.equals("complete")){String handle=interaction().getInteractionValue();return ()->kind.equals("resume")?server.resumeAuthorizationResult(handle,BROWSER):server.completeAuthorizationResult(handle,BROWSER,decision());}
    if(kind.equals("code")){String credential=code();return ()->redeem(credential);}
-   OAuthServerResponse tokens=issued();String credential=value(tokens,kind.equals("refresh")?"refresh_token":"access_token");
-   return ()->kind.equals("refresh")?rotate(credential):revoke(credential);
+   String credential=value(issued(),"refresh_token");return ()->rotate(credential);
   }
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> publicEndpointsDistinguishRejectedMetadataFromUnavailableFetches(){
-  return Stream.of(401,403,404,410,204,302,304,408,429,503).flatMap(status->Stream.of("begin","resume","complete","code","refresh","revoke").map(endpoint->DynamicTest.dynamicTest(status+" "+endpoint,()->{
+  return Stream.of(401,403,404,410,204,302,304,408,429,503).flatMap(status->Stream.of("begin","resume","complete","code","refresh").map(endpoint->DynamicTest.dynamicTest(status+" "+endpoint,()->{
    Fixture f=new Fixture();Supplier<Object> call=f.operation(endpoint);var rows=Map.copyOf(f.store.rows);int fetches=f.fetches.get(),writes=f.writes.get(),policies=f.policies.get(),rejected=f.rejected.get(),failed=f.failed.get();f.status=status;
    if(REJECTED.contains(status)){
     localError(rejection(assertDoesNotThrow(call::get),OAuthServerException.Reason.INVALID_CLIENT),400,"invalid_client");
@@ -158,16 +156,22 @@ final class OAuthCimdHttpStatusTests {
   return REJECTED.stream().flatMap(status->Stream.of(false,true).flatMap(fresh->Stream.of(false,true).map(dropped->DynamicTest.dynamicTest(status+" fresh="+fresh+" dropped="+dropped,()->{
    Fixture f=new Fixture();f.status=status;f.dropped=dropped;
    for(int i=0;i<2;i++)admission(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->{if(fresh)f.fetcher.fresh(ID,deadline());else f.fetcher.reusable(ID,deadline());});
-   assertEquals(2,f.fetches.get());assertEquals(fresh?0:2,f.reads.get());assertEquals(0,f.writes.get());
+   assertEquals(2,f.fetches.get());assertEquals(2,f.reads.get());assertEquals(0,f.writes.get());
    f.status=200;assertEquals("Client",(fresh?f.fetcher.fresh(ID,deadline()):f.fetcher.reusable(ID,deadline())).clientName());assertEquals(3,f.fetches.get());assertEquals(0,f.writes.get());
   }))));
  }
- @TestFactory @NonNull Stream<@NonNull DynamicTest> freshFailureNeitherUsesNorReplacesAnOtherwiseFreshCachedDocument(){
-  return REJECTED.stream().map(status->DynamicTest.dynamicTest(status.toString(),()->{
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> freshFetchDropsTheCachedDocumentOnlyWhenTheHostRefusesTheClient(){
+  return Stream.concat(REJECTED.stream(),Stream.of(204,302,304,408,429,503)).map(status->DynamicTest.dynamicTest(status.toString(),()->{
    Fixture f=new Fixture();f.control="max-age=120";assertEquals("Client",f.fetcher.reusable(ID,deadline()).clientName());
    var codec=new OAuthClientMetadataCacheCodec(ISSUER,f.sealer,f.policy,LIMITS,false,false);var key=codec.key(ID);var old=f.memory.read(key,Duration.ofSeconds(1)).orElseThrow();int reads=f.reads.get(),writes=f.writes.get();f.status=status;
-   admission(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->f.fetcher.fresh(ID,deadline()));assertEquals(reads,f.reads.get());assertEquals(writes,f.writes.get());assertEquals(old,f.memory.read(key,Duration.ofSeconds(1)).orElseThrow());
-   assertEquals("Client",f.fetcher.reusable(ID,deadline()).clientName());assertEquals(2,f.fetches.get());
+   if(REJECTED.contains(status)){
+    admission(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->f.fetcher.fresh(ID,deadline()));assertEquals(reads+1,f.reads.get());assertEquals(writes+1,f.writes.get());assertTrue(f.memory.read(key,Duration.ofSeconds(1)).isEmpty());
+    admission(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->f.fetcher.reusable(ID,deadline()));
+   }else{
+    // An unavailable host says nothing about the client.
+    admission(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->f.fetcher.fresh(ID,deadline()));assertEquals(reads,f.reads.get());assertEquals(writes,f.writes.get());assertEquals(old,f.memory.read(key,Duration.ofSeconds(1)).orElseThrow());
+    assertEquals("Client",f.fetcher.reusable(ID,deadline()).clientName());assertEquals(2,f.fetches.get());
+   }
   }));
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> statusFailureCannotTriggerBoundReplayInvalidation(){
@@ -175,7 +179,7 @@ final class OAuthCimdHttpStatusTests {
    Fixture f=new Fixture();String code=f.code();var issued=assertInstanceOf(OAuthTokenResult.Succeeded.class,f.redeem(code)).getResponse();String credential=refresh?value(issued,"refresh_token"):code;
    if(refresh)assertInstanceOf(OAuthTokenResult.Succeeded.class,f.rotate(credential));var rows=Map.copyOf(f.store.rows);f.status=status;
    Supplier<Object> call=()->refresh?f.rotate(credential):f.redeem(credential);localError(rejection(assertDoesNotThrow(call::get),OAuthServerException.Reason.INVALID_CLIENT),400,"invalid_client");assertEquals(rows,f.store.rows);
-   f.status=200;localError(rejection(assertDoesNotThrow(call::get),OAuthServerException.Reason.INVALID_GRANT),400,"invalid_grant");assertNotEquals(rows,f.store.rows);
+   f.status=200;localError(rejection(assertDoesNotThrow(call::get),refresh?OAuthServerException.Reason.REFRESH_REUSE:OAuthServerException.Reason.INVALID_GRANT),400,"invalid_grant");assertNotEquals(rows,f.store.rows);
   })));
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> registryBasicAndOpaqueRevocationAdmissionStillPrecedeMetadata(){
@@ -186,7 +190,7 @@ final class OAuthCimdHttpStatusTests {
    }else if(mode.equals("basic")){
     String basic=Base64.getEncoder().encodeToString(bytes(encode(ID)+":secret"));var h=Map.of("Content-Type",List.of("application/x-www-form-urlencoded"),"Authorization",List.of("Basic "+basic));
     var result=f.server.tokenResult("POST",null,bytes(form(Map.of("grant_type","authorization_code","code",basicCode,"resource",RESOURCE,"code_verifier",VERIFIER,"redirect_uri",REDIRECT))),h);
-    var response=rejection(result,OAuthServerException.Reason.INVALID_CLIENT);assertEquals(401,response.getStatusCode());assertEquals(List.of("Basic realm=\"oauth\""),response.getHeaders().get("WWW-Authenticate"));assertFalse(response.getHeaders().toString().contains(REMOTE));
+    var response=rejection(result,OAuthServerException.Reason.UNKNOWN_CLIENT);assertEquals("{\"error\":\"invalid_client\"}",new String(response.toHttpBodyWithCredentials(),StandardCharsets.US_ASCII));assertEquals(401,response.getStatusCode());assertEquals(List.of("Basic realm=\"oauth\""),response.getHeaders().get("WWW-Authenticate"));assertFalse(response.getHeaders().toString().contains(REMOTE));
    }else assertEquals(200,assertInstanceOf(OAuthRevocationResult.Succeeded.class,f.revoke("unknown")).getResponse().getStatusCode());
    assertEquals(before,f.fetches.get());
   })));

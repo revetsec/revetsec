@@ -1,0 +1,24 @@
+{
+  "polls": [
+    {
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "body": {"error": "authorization_pending", "error_description": "The authorization request is pending."}
+    },
+    {"status": 200, "contentType": "application/json; charset=utf-8", "body": {"error": "slow_down", "interval": 10}},
+    {
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "body": {
+        "access_token": "sample-access-token",
+        "expires_in": 28800,
+        "refresh_token": "sample-refresh-token",
+        "refresh_token_expires_in": 15897600,
+        "scope": "",
+        "token_type": "bearer"
+      }
+    }
+  ],
+  "answers": ["AUTHORIZATION_PENDING", "SLOW_DOWN"],
+  "grantedScopes": []
+}

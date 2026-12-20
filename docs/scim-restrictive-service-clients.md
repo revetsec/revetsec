@@ -13,7 +13,8 @@ configuration on its own. Build with the [example Maven setup](../examples/READM
       example.playground.ScimDirectoryPlayground
 
 Supply credentials through the host's secret configuration. The values above are
-placeholders, not credentials to deploy. Duplicate credentials or inconsistent trusted
+placeholders, not credentials to deploy. To give services short-lived tokens instead of these fixed ones,
+see [OAuth tokens for SCIM provisioning clients](scim-client-credentials.md). Duplicate credentials or inconsistent trusted
 registrations refuse startup. An absent setting registers no client.
 
 | Setting | Tenant | Role | Credential changes |

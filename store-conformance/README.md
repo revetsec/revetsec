@@ -15,7 +15,7 @@ Add the kit and its matching JUnit Jupiter 6.1.3 engine to your test dependencie
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec-store-conformance</artifactId>
-  <version>1.1.1</version>
+  <version>1.2.0</version>
   <scope>test</scope>
 </dependency>
 <dependency>

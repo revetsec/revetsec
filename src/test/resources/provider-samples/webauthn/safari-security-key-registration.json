@@ -1,0 +1,6 @@
+{
+  "ceremony": "registration",
+  "authenticatorAttachment": "cross-platform",
+  "transports": ["nfc", "usb"],
+  "clientExtensionResults": {}
+}

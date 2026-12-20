@@ -47,6 +47,7 @@ import com.sun.source.util.TreePathScanner;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
@@ -83,6 +84,7 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Source-level policy guards for properties functional tests cannot see (plan 12.3 M0, R4, R10, R18, 14.6, M1's
@@ -122,7 +124,10 @@ import java.util.stream.Collectors;
  *   {@link #ML_DSA_NAME_FILES}, the two files that define the parameter sets' JCA names and the JOSE wire
  *   values;</li>
  *   <li>{@code verification-key-construction} applies everywhere except {@link #JWK_PARSER}, and
- *   {@code ml-dsa-verification-caller} everywhere except {@link #ML_DSA_VERIFICATION_CALLERS}.</li>
+ *   {@code ml-dsa-verification-caller} everywhere except {@link #ML_DSA_VERIFICATION_CALLERS};</li>
+ *   <li>{@code dpop-bound-token-caller} applies everywhere except {@link #DPOP_VALIDATOR},
+ *   {@code dpop-confirmation-release} everywhere except {@link #DPOP_CONFIRMATION_FILES}, and
+ *   {@code embedded-key-verification} everywhere except {@link #DPOP_PROOF}.</li>
  * </ul>
  * <p>
  * The M2 attributed checks:
@@ -193,6 +198,18 @@ import java.util.stream.Collectors;
  *   other caller could pass a key that never met the degenerate-key rule.</li>
  * </ul>
  * <p>
+ * The DPoP rules (INV-O13) keep a key-bound access token from passing as a bearer token, and keep every token from
+ * vouching for itself:
+ * <ul>
+ *   <li>{@code dpop-bound-token-caller} reports a call or method reference to {@code validateDpopBound} of either
+ *   access-token validator, or to {@code DpopBoundAccessToken.requireBoundTo}, outside
+ *   {@code DpopAccessTokenValidator}, the one class that knows the proof's key.</li>
+ *   <li>{@code dpop-confirmation-release} reports a use of the internal operations that skip the refusal of
+ *   {@code cnf}, outside the two access-token validators and {@code JwtValidator}, which implements one of them.</li>
+ *   <li>{@code embedded-key-verification} reports a use of {@code JwtProcessor.verifyWithEmbeddedKey} outside
+ *   {@code DpopProof}: anyone can sign a token with a key they put in its header.</li>
+ * </ul>
+ * <p>
  * {@code mutable-static} (R4, G6-10) reports every static field that is not final, and every static final field
  * whose declared type, or the type of a value its initializer can take, is
  * <ul>
@@ -252,6 +269,8 @@ final class SourcePolicyTests {
 	static final List<List<String>> MUTABLE_STATIC_ALLOWLIST = rows(new String[][]{
 			{"com.revetsec.internal.issuer.IssuerStoreTransactionAccess", "REGISTERED",
 					"Only the issuer transaction nestmate can install its immutable factory, once via compare-and-set"},
+			{"com.revetsec.internal.jwks.RemoteKeySourceAccess", "REGISTERED",
+					"Only RemoteJwksSource's nestmate can install its factory, once via compare-and-set"},
 			{"com.revetsec.internal.StoreTimeAccess", "operations", "SCP-02 set-once time-condition accessor: "
 					+ "volatile, locked writes, only StoreTemporalCondition nestmates install; duplicate registration rejected"},
 			{"com.revetsec.internal.jose.JwtValidationAccess", "operations", "M4 shared HTTP deadline: set-once "
@@ -313,6 +332,25 @@ final class SourcePolicyTests {
 			JOSE + "JwsSigner.java");
 
 	/**
+	 * The one file that may handle an access token whose {@code cnf} nobody has compared
+	 * ({@code dpop-bound-token-caller}, INV-O13).
+	 */
+	static final String DPOP_VALIDATOR = OAUTH + "DpopAccessTokenValidator.java";
+
+	/**
+	 * The files that may use an operation that leaves {@code cnf} to its caller ({@code dpop-confirmation-release},
+	 * INV-O13): the two access-token validators, which hand it on only as a {@code DpopBoundAccessToken}, and
+	 * {@code JwtValidator}, which implements the JWT one.
+	 */
+	static final Set<String> DPOP_CONFIRMATION_FILES = Set.of(OAUTH + "JwtAccessTokenValidator.java",
+			OAUTH + "TokenIntrospectionClient.java", JOSE + "JwtValidator.java");
+
+	/**
+	 * The one file that may verify a JWS with the key in its own header ({@code embedded-key-verification}, INV-O13).
+	 */
+	static final String DPOP_PROOF = OAUTH + "DpopProof.java";
+
+	/**
 	 * What {@code ml-dsa-engine-name} looks for in a string constant's upper-case form without {@code -} and
 	 * {@code _}: the family name and each parameter set's name.
 	 */
@@ -363,6 +401,11 @@ final class SourcePolicyTests {
 			"-----BEGIN [A-Z0-9 ]+-----([A-Za-z0-9+/=\\s]+)-----END "
 					+ "|<(?:[\\w.-]+:)?X509Certificate>([A-Za-z0-9+/=\\s]+)<");
 
+	/**
+	 * The published test kit's package, directory or artifact name, in code, text, a path or a POM.
+	 */
+	private static final Pattern TEST_KIT_REFERENCE = Pattern.compile("revetsec[./-]testkit");
+
 	private static final String JAR_NOTICE_HEADER = "Revetsec\nCopyright 2026 Revetware LLC\n";
 
 	static final String SYNCHRONIZED = "synchronized";
@@ -390,6 +433,9 @@ final class SourcePolicyTests {
 	static final String ML_DSA_ENGINE_NAME = "ml-dsa-engine-name";
 	static final String VERIFICATION_KEY_CONSTRUCTION = "verification-key-construction";
 	static final String ML_DSA_VERIFICATION_CALLER = "ml-dsa-verification-caller";
+	static final String DPOP_BOUND_TOKEN_CALLER = "dpop-bound-token-caller";
+	static final String DPOP_CONFIRMATION_RELEASE = "dpop-confirmation-release";
+	static final String EMBEDDED_KEY_VERIFICATION = "embedded-key-verification";
 
 	/**
 	 * Alternative IDs of the checks that are neither a regular expression nor a table entry.
@@ -674,6 +720,15 @@ final class SourcePolicyTests {
 			new Rule(ML_DSA_VERIFICATION_CALLER, List.of(), path -> !ML_DSA_VERIFICATION_CALLERS.contains(path),
 					"verify ML-DSA through JwsVerifier, with a key JwkParser built, or in JwsSigner, against the public "
 							+ "key it checked; any other key may never have met the degenerate-key rule (R-KEY-3)"),
+			new Rule(DPOP_BOUND_TOKEN_CALLER, List.of(), path -> !path.equals(DPOP_VALIDATOR),
+					"only DpopAccessTokenValidator may ask for a token whose cnf nobody has compared, because only it "
+							+ "knows the proof's key (INV-O13)"),
+			new Rule(DPOP_CONFIRMATION_RELEASE, List.of(), path -> !DPOP_CONFIRMATION_FILES.contains(path),
+					"refuse cnf: leaving it to a caller is for the DPoP path alone, or a key-bound token would pass as a "
+							+ "bearer token (INV-O13)"),
+			new Rule(EMBEDDED_KEY_VERIFICATION, List.of(), path -> !path.equals(DPOP_PROOF),
+					"only a DPoP proof is verified with the key in its own header; for anything else that key proves "
+							+ "nothing (INV-O13)"),
 			new Rule(PACKAGE_PATH_MISMATCH, List.of(), SourcePolicyTests::everywhere,
 					"a file must sit in the directory of its declared package, or path-based exemptions do not hold"),
 			new Rule(MARKDOWN_DOC_COMMENT, List.of(), SourcePolicyTests::everywhere,
@@ -761,7 +816,15 @@ final class SourcePolicyTests {
 			new MemberBan(LOGGING, "java.lang.System.LoggerFinder", ".*"),
 			new MemberBan(LOGGING, "java.util.logging.Logger", ".*"),
 			new MemberBan(VERIFICATION_KEY_CONSTRUCTION, "com.revetsec.internal.jose.VerificationKey", "<init>"),
-			new MemberBan(ML_DSA_VERIFICATION_CALLER, "com.revetsec.internal.crypto.SignatureVerifier", "verifyMlDsa"));
+			new MemberBan(ML_DSA_VERIFICATION_CALLER, "com.revetsec.internal.crypto.SignatureVerifier", "verifyMlDsa"),
+			new MemberBan(DPOP_BOUND_TOKEN_CALLER, "com.revetsec.oauth.JwtAccessTokenValidator", "validateDpopBound"),
+			new MemberBan(DPOP_BOUND_TOKEN_CALLER, "com.revetsec.oauth.TokenIntrospectionClient", "validateDpopBound"),
+			new MemberBan(DPOP_BOUND_TOKEN_CALLER, "com.revetsec.oauth.DpopBoundAccessToken", "requireBoundTo"),
+			new MemberBan(DPOP_CONFIRMATION_RELEASE, "com.revetsec.internal.jose.JwtValidationAccess.Operations",
+					"validateDpopBound"),
+			new MemberBan(DPOP_CONFIRMATION_RELEASE, "com.revetsec.internal.jose.JwtClaimsPolicy", "forDpopBinding"),
+			new MemberBan(DPOP_CONFIRMATION_RELEASE, "com.revetsec.oauth.IntrospectionResponse", "validateDpopBound"),
+			new MemberBan(EMBEDDED_KEY_VERIFICATION, "com.revetsec.internal.jose.JwtProcessor", "verifyWithEmbeddedKey"));
 
 	/**
 	 * Banned supertypes for named classes (see {@link SupertypeBan}); instances of anonymous subclasses are caught by
@@ -797,6 +860,49 @@ final class SourcePolicyTests {
 				findViolations(ContractSupport.repositoryRoot().resolve("src/main/java")));
 	}
 
+	// The test kit signs whatever a test asks for, so the published library must neither load it nor lead to it.
+	@Test
+	void corePublishesNoReferenceToTheTestKit() throws IOException {
+		Path root = ContractSupport.repositoryRoot();
+		ContractSupport.assertNoViolations("Core main files that name the test kit",
+				findTestKitReferences(root.resolve("src/main")));
+		Assertions.assertFalse(namesTestKit(Files.readString(root.resolve("pom.xml"), StandardCharsets.UTF_8)),
+				"The core POM must not name the test kit");
+	}
+
+	@Test
+	void testKitReferencesAreFoundInCodeTextAndServiceFiles(@TempDir @NonNull Path root) throws IOException {
+		Map<String, String> files = Map.of(
+				"java/Code.java", "import com.revetsec.testkit.FakeOidcProvider;",
+				"java/Text.java", "class Text { String name = \"com.revetsec.test\\u006bit.FakeOidcProvider\"; }",
+				"resources/META-INF/services/x", "com/revetsec/testkit/FakeOidcProvider",
+				"resources/pom.xml", "<artifactId>revetsec-testkit</artifactId>",
+				"java/Clean.java", "import com.revetsec.testing.CannedHttpClient;");
+		for (Map.Entry<String, String> file : files.entrySet()) {
+			Path path = root.resolve(file.getKey());
+			Files.createDirectories(path.getParent());
+			Files.writeString(path, file.getValue(), StandardCharsets.UTF_8);
+		}
+
+		Assertions.assertEquals(List.of("java/Code.java", "java/Text.java", "resources/META-INF/services/x",
+				"resources/pom.xml"), findTestKitReferences(root));
+	}
+
+	private static @NonNull List<@NonNull String> findTestKitReferences(@NonNull Path mainRoot) throws IOException {
+		try (Stream<Path> paths = Files.walk(mainRoot)) {
+			List<String> found = new ArrayList<>();
+			for (Path file : paths.filter(Files::isRegularFile).toList())
+				if (namesTestKit(Files.readString(file, StandardCharsets.ISO_8859_1)))
+					found.add(ContractSupport.relativePath(mainRoot, file));
+			found.sort(null);
+			return List.copyOf(found);
+		}
+	}
+
+	private static boolean namesTestKit(@NonNull String content) {
+		return TEST_KIT_REFERENCE.matcher(ContractSupport.translateUnicodeEscapes(content).getText()).find();
+	}
+
 	@Test
 	void everyDetectionBelongsToADeclaredRule() {
 		for (MemberBan ban : MEMBER_BANS)
@@ -817,6 +923,8 @@ final class SourcePolicyTests {
 		List<String> violations = new ArrayList<>();
 		violations.addAll(findMissingLicenseHeaders(root.resolve("src/main/java")));
 		violations.addAll(findMissingLicenseHeaders(root.resolve("src/test/java")));
+		violations.addAll(findMissingLicenseHeaders(root.resolve("testkit/src")));
+		violations.addAll(findMissingLicenseHeaders(root.resolve("testkit/consumer/src")));
 		ContractSupport.assertNoViolations("Java sources without the Revetware Apache-2.0 header", violations);
 	}
 

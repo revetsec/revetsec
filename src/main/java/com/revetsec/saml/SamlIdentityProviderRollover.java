@@ -107,6 +107,9 @@ public final class SamlIdentityProviderRollover {
      * The manager supplies its fixed connection ID. Equal or older acquisitions, future
      * acquisitions and snapshots already at their effective expiry are rejected.
      * A failed refresh preserves the previous snapshot until its own deadline.
+     * A snapshot is installed without any endpoint that its metadata reports in
+     * {@link SamlIdentityProviderMetadata#getDroppedEndpoints()}, so check that map before
+     * replacing a connection whose logout must keep working.
      * @param metadata parsed metadata whose source and changes the application approved
      * @param acquiredAt original trusted retrieval time
      * @return the installation outcome

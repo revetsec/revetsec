@@ -99,8 +99,8 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertIn("sign", [text(goal, ".") for goal in execution.findall("m:goals/m:goal", NS)])
 
     def test_release_deploy_uploads_for_manual_publication(self):
-        kit = ET.parse(POM.parent / "store-conformance" / "pom.xml").getroot()
-        for project in (self.project, kit):
+        kits = [ET.parse(POM.parent / name / "pom.xml").getroot() for name in ("store-conformance", "testkit")]
+        for project in (self.project, *kits):
             with self.subTest(artifact=text(project, "m:artifactId")):
                 release = project.find("m:profiles/m:profile[m:id='release']", NS)
                 self.assertIsNotNone(release)
@@ -148,6 +148,16 @@ class ReleaseConfigurationTests(unittest.TestCase):
             self.assertNotIn("${", core_version)
             if not project_version.endswith("-SNAPSHOT"):
                 self.assertFalse(core_version.endswith("-SNAPSHOT"))
+
+    def test_kits_and_their_consumers_share_the_core_version_and_tag(self):
+        version = text(self.project, "m:version")
+        for name in ("store-conformance", "testkit"):
+            with self.subTest(kit=name):
+                kit = ET.parse(POM.parent / name / "pom.xml").getroot()
+                self.assertEqual(text(kit, "m:version"), version)
+                self.assertEqual(text(kit, "m:scm/m:tag"), text(self.project, "m:scm/m:tag"))
+                consumer = ET.parse(POM.parent / name / "consumer" / "pom.xml").getroot()
+                self.assertEqual(text(consumer, "m:version"), version)
 
 
 if __name__ == "__main__":

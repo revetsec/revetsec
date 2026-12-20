@@ -160,9 +160,11 @@ final class OidcDiscoveryTests {
 		changes.add(map -> map.put("subject_types_supported", "[\"private\"]"));
 		changes.add(map -> map.put("subject_types_supported", "[\"public\",\"public\"]"));
 		changes.add(map -> map.put("id_token_signing_alg_values_supported", "[123]"));
-		changes.add(map -> map.put("id_token_signing_alg_values_supported", "[\"ES256\"]"));
+		changes.add(map -> map.put("id_token_signing_alg_values_supported", "[]"));
+		changes.add(map -> map.put("id_token_signing_alg_values_supported", "\"RS256\""));
 		changes.add(map -> map.put("id_token_signing_alg_values_supported", "[\"\"]"));
 		changes.add(map -> map.put("response_types_supported", "[\"id_token\"]"));
+		changes.add(map -> map.put("response_types_supported", "[\"code\",\"code\"]"));
 		changes.add(map -> map.put("userinfo_endpoint", "123"));
 		changes.add(map -> map.put("jwks_uri", "\"https://bad host\""));
 		return java.util.stream.IntStream.range(0, changes.size()).mapToObj(index -> DynamicTest.dynamicTest("malformed " + index, () -> {
@@ -248,14 +250,71 @@ final class OidcDiscoveryTests {
 					}
 				}));
 	}
+	// Discovery section 3 requires RS256 in the list, but some providers advertise only the algorithm they use. The
+	// client's allowlist decides: a configured algorithm that the provider advertises works, and neither the default nor
+	// the provider's other algorithms are added to it.
+	@TestFactory
+	@NonNull Stream<@NonNull DynamicTest> aProviderThatDoesNotAdvertiseRs256WorksWithAnotherConfiguredAlgorithm() {
+		Map<String, TestJwk.Fixture> keys = Map.of("RS512", TestJwk.Fixture.IDP_SIGNING_RSA_2048, "ES256", TestJwk.Fixture.IDP_SIGNING_EC_P256,
+				"ES384", TestJwk.Fixture.IDP_SIGNING_EC_P384);
+		return Stream.of("RS512", "ES256", "ES384").map(name -> DynamicTest.dynamicTest(name, () -> {
+			try (TestHttpsServer server = TestHttpsServer.start()) {
+				TestJwk.Fixture key = Objects.requireNonNull(keys.get(name));
+				Map<String, String> map = fields(server); map.put("id_token_signing_alg_values_supported", JsonText.stringArray(List.of(name, name)));
+				script(server, map, "max-age=60");
+				JwksSource source = StaticJwksSource.fromJwks(assertInstanceOf(JwksParseResult.Succeeded.class,
+						Jwks.fromJsonResult(TestJwk.withFixture(key).kid("key").alg(name).toKeySetJson())).getJwks());
+				OidcClient client = builder(server, Clock.fixed(NOW, ZoneOffset.UTC)).jwksSource(source)
+						.idTokenSigningAlgorithms(Set.of(JwsAlgorithm.valueOf(name), JwsAlgorithm.PS256)).build();
+				AuthorizationRedirect redirect = client.beginAuthentication();
+				for (boolean advertised : List.of(false, true)) {
+					String idToken = advertised ? token(TestJws.Algorithm.valueOf(name), key, issuer(server), nonce(redirect), NOW)
+							: token(issuer(server), nonce(redirect), NOW);
+					server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
+							"{\"access_token\":\"TEST-ONLY-access\",\"token_type\":\"Bearer\",\"id_token\":" + JsonText.string(idToken) + "}")));
+					OidcAuthenticationResult result = client.completeAuthenticationResult(callback(redirect), source(redirect, Clock.fixed(NOW, ZoneOffset.UTC)), CALLBACK);
+					if (advertised) assertEquals("subject", assertInstanceOf(OidcAuthenticationResult.Succeeded.class, result).getAuthentication().getSubject());
+					else assertEquals(OidcValidationException.Reason.ALGORITHM_NOT_ALLOWED,
+							assertInstanceOf(OidcAuthenticationResult.RejectedIdToken.class, result).getReason());
+				}
+			}
+		}));
+	}
 	@Test
-	void incompatibleRemoteAlgorithmsUseOAuthMetadataFailure() throws Exception {
-		try (TestHttpsServer server = TestHttpsServer.start()) {
-			script(server, fields(server), "max-age=60");
-			assertEquals(OAuthException.Reason.METADATA_INVALID, assertThrows(OAuthValidationException.class,
-					() -> builder(server, Clock.systemUTC()).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.ES256)).build().beginAuthentication()).getReason());
-			assertEquals(1, server.getRequests().size());
+	void noConfiguredAlgorithmAdvertisedIsReportedAsThatMismatch() throws Exception {
+		String message = "The provider does not advertise any of the client's configured ID-token signing algorithms.";
+		for (Map.Entry<String, Set<JwsAlgorithm>> test : List.of(Map.entry("[\"RS256\"]", Set.of(JwsAlgorithm.ES256)),
+				Map.entry("[\"ES256\",\"none\",\"HS256\",\"FUTURE-ALG\"]", Set.of(JwsAlgorithm.RS256)))) {
+			try (TestHttpsServer server = TestHttpsServer.start()) {
+				Map<String, String> map = fields(server); map.put("id_token_signing_alg_values_supported", test.getKey());
+				script(server, map, "max-age=60");
+				OidcClient client = builder(server, Clock.systemUTC()).idTokenSigningAlgorithms(test.getValue()).build();
+				OAuthValidationException failure = assertThrows(OAuthValidationException.class, client::beginAuthentication);
+				assertEquals(OAuthException.Reason.ID_TOKEN_ALGORITHM_UNSUPPORTED, failure.getReason());
+				assertEquals(message, failure.getMessage()); assertNull(failure.getCause());
+				assertEquals(OAuthException.Reason.ID_TOKEN_ALGORITHM_UNSUPPORTED, assertThrows(OAuthValidationException.class, client::warmUp).getReason());
+				OidcProviderMetadata explicit = assertInstanceOf(OidcProviderMetadataParseResult.Succeeded.class,
+						OidcProviderMetadata.fromJsonResult(issuer(server), json(map))).getMetadata();
+				assertEquals(message, assertThrows(IllegalArgumentException.class, () -> OidcClient.withProviderMetadata(explicit).clientId(CLIENT)
+						.redirectUri(CALLBACK).idTokenSigningAlgorithms(test.getValue()).build()).getMessage());
+				assertEquals(List.of(PATH), server.getRequests().stream().map(request -> request.getUri().getPath()).distinct().toList());
+			}
 		}
+	}
+	@Test
+	void repeatedAlgorithmNamesAndAnEmptyUserInfoListAreTolerated() {
+		Map<String, String> fields = publicFields();
+		fields.put("id_token_signing_alg_values_supported", "[\"RS256\",\"ES512\",\"ES512\"]");
+		fields.put("userinfo_signing_alg_values_supported", "[\"ES512\",\"ES512\"]");
+		fields.put("token_endpoint_auth_signing_alg_values_supported", "[\"ES512\",\"ES512\"]");
+		OidcProviderMetadata metadata = assertInstanceOf(OidcProviderMetadataParseResult.Succeeded.class,
+				OidcProviderMetadata.fromJsonResult("https://issuer.example", json(fields))).getMetadata();
+		assertEquals(Set.of("RS256", "ES512"), metadata.getIdTokenSigningAlgValuesSupported());
+		assertEquals(Optional.of(Set.of("ES512")), metadata.getUserInfoSigningAlgValuesSupported());
+		assertEquals(Optional.of(Set.of("ES512")), metadata.getTokenEndpointAuthSigningAlgValuesSupported());
+		fields.put("userinfo_signing_alg_values_supported", "[]");
+		assertEquals(Optional.empty(), assertInstanceOf(OidcProviderMetadataParseResult.Succeeded.class,
+				OidcProviderMetadata.fromJsonResult("https://issuer.example", json(fields))).getMetadata().getUserInfoSigningAlgValuesSupported());
 	}
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> noFallbackAndNoRedirectFollowing() {
@@ -357,7 +416,7 @@ final class OidcDiscoveryTests {
 	}
 
 	@Test
-	void cacheHonorsFreshnessBoundsRollbackAndNeverServesStaleAfterFailure() throws Exception {
+	void cacheHonorsFreshnessBoundsRollbackAndNeverServesStaleAtZeroStaleness() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			RewindableClock clock = RewindableClock.fromInstant(NOW); AtomicLong nanos = new AtomicLong();
 			script(server,fields(server),"max-age=1"); OidcProviderCache<OidcProviderMetadata> cache = cache(server,clock,nanos);
@@ -529,7 +588,8 @@ final class OidcDiscoveryTests {
 			try {
 				Future<OidcAuthentication> result=pool.submit(()->assertInstanceOf(OidcAuthenticationResult.Succeeded.class, client.completeAuthenticationResult(callback(redirect),pending,CALLBACK)).getAuthentication());assertTrue(held.awaitHeldCount(1,Duration.ofSeconds(5)));
 				clock.advance(Duration.ofSeconds(31));Map<String,String> changed=fields(server);changed.put("jwks_uri",JsonText.string(server.uri("/new-jwks").toString()));script(server,changed,"max-age=30");
-				server.script("/new-jwks",TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJwks("{\"keys\":[]}")));client.warmUp();held.release();
+				server.script("/new-jwks",TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJwks("{\"keys\":[]}")));
+				assertEquals(JwksUnavailableException.Reason.NO_USABLE_KEY,assertThrows(JwksUnavailableException.class,client::warmUp).getReason());held.release();
 				assertEquals("subject",result.get(5,TimeUnit.SECONDS).getSubject());assertEquals(1,server.getHitCount("/jwks"));assertEquals(1,server.getHitCount("/new-jwks"));
 			} finally { held.release();pool.shutdownNow();assertTrue(pool.awaitTermination(5,TimeUnit.SECONDS)); }
 		}
@@ -564,7 +624,7 @@ final class OidcDiscoveryTests {
 	}
 	private static @NonNull OidcProviderCache<@NonNull OidcProviderMetadata> cache(@NonNull TestHttpsServer server,@NonNull Clock clock,@NonNull AtomicLong nanos) {
 		return new OidcProviderCache<>(URI.create(issuer(server)),HttpExchange.fromHttpClient(TestTls.httpClient(),OutboundUriPolicy.defaultInstance(),false),
-				OutboundUriPolicy.defaultInstance(),false,Duration.ofSeconds(10),clock,OidcObserver.disabledInstance(),Duration.ofSeconds(30),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(30),metadata -> metadata,nanos::get);
+				OutboundUriPolicy.defaultInstance(),false,Duration.ofSeconds(10),clock,OidcObserver.disabledInstance(),Duration.ofSeconds(30),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(30),Duration.ZERO,metadata -> metadata,nanos::get);
 	}
 	private static @NonNull Deadline deadline() { return Deadline.fromNow(Duration.ofSeconds(15)); }
 	private static @NonNull String issuer(@NonNull TestHttpsServer server) { return server.uri("/tenant/").toString(); }
@@ -587,5 +647,6 @@ final class OidcDiscoveryTests {
 	private static @NonNull String query(@NonNull AuthorizationRedirect redirect) throws Exception { return "code=TEST-ONLY-CODE&state="+URLEncoder.encode(QueryParameters.parse(redirect.getAuthorizationUri().getRawQuery()).getValues("state").get(0),StandardCharsets.UTF_8); }
 	private static @NonNull AuthorizationResponse callback(@NonNull AuthorizationRedirect redirect) throws Exception { return assertInstanceOf(AuthorizationResponseParseResult.Succeeded.class, AuthorizationResponse.fromQueryStringResult(query(redirect))).getResponse(); }
 	private static @NonNull PendingAuthorizationSource source(@NonNull AuthorizationRedirect redirect,@NonNull Clock clock) { StateSealer sealer=StateSealer.withActiveKey(TestSealers.fixedKey("oidc-discovery")).clock(clock).build();String sealed=redirect.getPendingAuthorization().toSealedForm(sealer,"oidc-discovery");return PendingAuthorizationSource.fromSealedForm(sealed,sealer,"oidc-discovery"); }
-	private static @NonNull String token(@NonNull String issuer,@NonNull String nonce,@NonNull Instant now) { return TestJws.withAlgorithm(TestJws.Algorithm.RS256).kid("key").payload(JsonText.object(List.of(Map.entry("iss",JsonText.string(issuer)),Map.entry("sub","\"subject\""),Map.entry("aud",JsonText.string(CLIENT)),Map.entry("iat",Long.toString(now.getEpochSecond())),Map.entry("exp",Long.toString(now.plusSeconds(300).getEpochSecond())),Map.entry("nonce",JsonText.string(nonce))))).sign(TestJwk.Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()); }
+	private static @NonNull String token(@NonNull String issuer,@NonNull String nonce,@NonNull Instant now) { return token(TestJws.Algorithm.RS256,TestJwk.Fixture.IDP_SIGNING_RSA_2048,issuer,nonce,now); }
+	private static @NonNull String token(TestJws.@NonNull Algorithm algorithm,TestJwk.@NonNull Fixture key,@NonNull String issuer,@NonNull String nonce,@NonNull Instant now) { return TestJws.withAlgorithm(algorithm).kid("key").payload(JsonText.object(List.of(Map.entry("iss",JsonText.string(issuer)),Map.entry("sub","\"subject\""),Map.entry("aud",JsonText.string(CLIENT)),Map.entry("iat",Long.toString(now.getEpochSecond())),Map.entry("exp",Long.toString(now.plusSeconds(300).getEpochSecond())),Map.entry("nonce",JsonText.string(nonce))))).sign(key.getPrivateKey()); }
 }

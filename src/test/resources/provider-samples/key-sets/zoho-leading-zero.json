@@ -1,0 +1,28 @@
+{
+  "response": {
+    "status": 200,
+    "contentType": "application/json;charset=utf-8",
+    "body": {
+      "keys": [
+        {
+          "kty": "RSA",
+          "e": "AQAB",
+          "use": "sig",
+          "kid": "sample-signature",
+          "alg": "RS256",
+          "n": "AONTWRVxcJvuRLFJlltHebP3_znofZ2yZlOqzzZaPMJNtoRKkP9tbwgkfHDgP23DQh0DsGPAqK81Yq5qyaeccpYBqQOUence5dHhDxUjg8NxLeG0PlfNKPlLyp1ov_Ze7PGfPO_1Nl_1fJNq2xYUEJxUgWI-zB2KslN3piDMiyeA3eVQuCcmUtyBJaIF3RgMqnsNJgTIhSVTPje_wgsVOS3c946FSXi26Q7gEuf6PaYWFcEQK1HBfzgEGx9VAIlnKP0oHcaN9aeLSMO6RVKollHf-jzpZ0XDBM07loyS_FjXQ0-F4ctCJFAUHKxhjjUwfissZkk2BKxlYWXS_hoPBvE"
+        },
+        {
+          "kty": "RSA",
+          "e": "AQAB",
+          "use": "enc",
+          "kid": "sample-encryption",
+          "alg": "RS256",
+          "n": "AM0XNALqWrQGZPlf0BwTM5m862ToMOJEm6ycJvNv0UYPoJOmnDaQQ5CTNdGSJbVfBup2_KzskjXmQa9tZVrfnPhYk99MnBIBjmGECGn2rwtb-9pl3qzWjjCd4vS66Abrg8GGKeNhxcv3W2itzYmtAqgryIgGkNIEs5zZJTz7Pjo-9zxH108HKQWndr1Cw_Zckz8nA5agFulvyGSlY8QtQxWFro_SIdI0-dqTHqIGcIUIZjoRS-MeEGkiqSKSm7unzoPVAMRsTrlKhaUCTuYTkwXfyIS3rYiX-wTyZyBsSgHBWos7UB_-9OwIY83EDTQwL9ZHerVeTsrnJFUx63CqOQc"
+        }
+      ]
+    }
+  },
+  "tokens": [{"kid": "sample-signature", "alg": "RS256", "key": "IDP_SIGNING_RSA_2048"}],
+  "skipped": ["NOT_A_VERIFICATION_KEY"]
+}

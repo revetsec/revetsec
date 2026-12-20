@@ -1,0 +1,26 @@
+{
+  "client": "OAuthClient",
+  "issuer": "https://idp.example/login/oauth",
+  "clientAuthentication": "client_secret_basic",
+  "responses": [
+    {
+      "url": "https://idp.example/.well-known/oauth-authorization-server/login/oauth",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "body": {
+        "issuer": "https://idp.example/login/oauth",
+        "authorization_endpoint": "https://idp.example/login/oauth/authorize",
+        "token_endpoint": "https://idp.example/login/oauth/access_token",
+        "response_types_supported": ["code"],
+        "grant_types_supported": [
+          "authorization_code",
+          "refresh_token",
+          "urn:ietf:params:oauth:grant-type:device_code"
+        ],
+        "code_challenge_methods_supported": ["S256"],
+        "device_authorization_endpoint": "https://idp.example/login/device/code",
+        "authorization_response_iss_parameter_supported": true
+      }
+    }
+  ]
+}

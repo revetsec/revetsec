@@ -353,6 +353,12 @@ final class OAuthIssuerTokenStatusTests {
   Map<String,JsonValue> edits=new LinkedHashMap<>();edits.put("scope",JsonString.fromValue("write read"));edits.put("jti",JsonString.fromValue("x"));edits.put("extra",JsonString.fromValue("extra"));edits.put("aud",JsonArray.fromElements(List.of(JsonString.fromValue(RESOURCE))));
   return edits.entrySet().stream().map(e->test(e.getKey(),()->{var f=new OAuthIssuerTokenStatusTests();String jwt=f.issued();invalid(()->f.validate(f.signed(changed(claims(jwt),e.getKey(),e.getValue()))));}));
  }
+ /** The issuer writes one exact scope string, so the array that {@code JwtAccessTokenValidator} reads is not its token. */
+ @Test void anArrayOfTheIssuedScopesIsNotTheIssuedToken() {
+  String jwt=issued();var scopes=((JsonString)requireNonNull(claims(jwt).getMembers().get("scope"))).getValue().split(" ");
+  var array=JsonArray.fromElements(java.util.Arrays.stream(scopes).map(scope->(JsonValue)JsonString.fromValue(scope)).toList());
+  invalid(()->validate(signed(changed(claims(jwt),"scope",array))));
+ }
  @Test void canonicalUnknownJtiIsInactiveWithAbsenceBarrier() {String jwt=issued();String unknown=this.codec.freshVersion();invalid(()->validate(signed(changed(claims(jwt),"jti",JsonString.fromValue(unknown)))));assertTrue(requireNonNull(this.store.lastTransaction).getConditions().stream().anyMatch(c->c.getKey().getKind()==OAuthStoreKey.Kind.ACCESS_TOKEN&&c.getExpectedVersion().isEmpty()));}
  @TestFactory @NonNull Stream<@NonNull DynamicTest> cryptographicRejectionPrecedesBackendReads() {
   return Stream.of("signature","type","kid","no-kid","algorithm","issuer","audience","expired","future","size","syntax").map(name->test(name,()->{
@@ -412,6 +418,13 @@ final class OAuthIssuerTokenStatusTests {
   String jwt=issued();var e=entry(OAuthStoreKey.Kind.ACCESS_TOKEN);Instant shortened=record(OAuthStoreKey.Kind.ACCESS_TOKEN).expires();
   JsonObject p=changed(payload(OAuthStoreKey.Kind.ACCESS_TOKEN),"retain",JsonNumber.fromValue(shortened.getEpochSecond()));
   this.store.rows.put(e.getKey(),IssuerTestRecords.seal(this.codec,e.getKey(),shortened,p.toJson()));failed(OAuthStoreFailure.Reason.CORRUPT_STATE,()->validate(jwt));
+ }
+ @Test void statusAdmissionEndsWithTheStoredRetentionWhenTheCurrentSkewIsLarger() {
+  String jwt=issued();var e=entry(OAuthStoreKey.Kind.ACCESS_TOKEN);Instant expires=record(OAuthStoreKey.Kind.ACCESS_TOKEN).expires(),retained=expires.plusSeconds(1);
+  JsonObject p=changed(payload(OAuthStoreKey.Kind.ACCESS_TOKEN),"retain",JsonNumber.fromValue(retained.getEpochSecond()));
+  this.store.rows.put(e.getKey(),IssuerTestRecords.seal(this.codec,e.getKey(),retained,p.toJson()));assertNotNull(validate(jwt));
+  assertEquals(Optional.of(retained),requireNonNull(this.store.lastTransaction).getTemporalCondition().orElseThrow().getValidBeforeExclusive());
+  this.store.beforeCommit=()->{this.clock.time=retained;this.store.authorityNow=retained;};invalid(()->validate(jwt));invalid(()->validate(jwt));
  }
  @Test void accessBeyondFamilyPinnedLifetimeIsCorruption() {
   String jwt=issued();var g=record(OAuthStoreKey.Kind.GRANT);JsonObject p=changed(payload(OAuthStoreKey.Kind.GRANT),"expires",JsonNumber.fromValue(NOW.getEpochSecond()-1));

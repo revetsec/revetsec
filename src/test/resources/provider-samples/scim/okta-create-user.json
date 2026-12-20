@@ -1,0 +1,18 @@
+{
+  "preset": "okta",
+  "resourceType": "User",
+  "request": "create",
+  "body": {
+    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+    "userName": "sample@example.com",
+    "name": {"givenName": "Sample", "familyName": "User"},
+    "emails": [{"primary": true, "value": "sample@example.com", "type": "work"}],
+    "displayName": "Sample User",
+    "locale": "en-US",
+    "externalId": "sample-user",
+    "groups": [],
+    "password": "sample-password",
+    "active": true
+  },
+  "resource": {"externalId": "sample-user", "locale": "en-US", "active": true}
+}

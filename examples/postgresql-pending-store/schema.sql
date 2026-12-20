@@ -66,7 +66,7 @@ CREATE TABLE issuer_store_root (
 CREATE TABLE issuer_store_entry (
  namespace text COLLATE "C" NOT NULL REFERENCES issuer_store_namespace(namespace),
  storage_key text COLLATE "C" NOT NULL CHECK(char_length(storage_key) BETWEEN 1 AND 256),
- kind text COLLATE "C" NOT NULL CHECK(kind IN ('ISSUER_STATE','SUBJECT_STATE','INTERACTION','CODE','GRANT','ACCESS_TOKEN','REFRESH_TOKEN')),
+ kind text COLLATE "C" NOT NULL CHECK(kind IN ('ISSUER_STATE','SUBJECT_STATE','INTERACTION','CODE','GRANT','ACCESS_TOKEN','REFRESH_TOKEN','CONSUMED_ASSERTION','CLIENT_ACCESS_TOKEN')),
  version text COLLATE "C" NOT NULL CHECK(char_length(version)=43),
  retain_seconds bigint NOT NULL,
  retain_nanos integer NOT NULL CHECK(retain_nanos BETWEEN 0 AND 999999999),

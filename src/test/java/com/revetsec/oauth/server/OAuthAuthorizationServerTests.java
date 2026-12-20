@@ -130,7 +130,7 @@ final class OAuthAuthorizationServerTests {
   assertThrows(failureType,builder::build);
   assertEquals(snapshot,builder.configurationDiagnostics());
  }
- private static @NonNull List<@NonNull ConfigurationDiagnostic> diagnosticsForRuntime(
+ static @NonNull List<@NonNull ConfigurationDiagnostic> diagnosticsForRuntime(
    OAuthAuthorizationServer.@NonNull Builder builder, Runtime.@NonNull Version version) {
   try {
    var method=OAuthAuthorizationServer.Builder.class.getDeclaredMethod("configurationDiagnostics",Runtime.Version.class);
@@ -511,7 +511,7 @@ final class OAuthAuthorizationServerTests {
   initialized();this.server.warmUp();JsonObject metadata=json(this.server.metadataResponse("GET"));assertEquals(ISSUER,metadata.find("issuer").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());assertTrue(metadata.getMembers().containsKey("revocation_endpoint"));
   assertEquals(0,this.server.metadataResponse("HEAD").toHttpBodyWithCredentials().length);assertEquals(405,this.server.metadataResponse("POST").getStatusCode());
   assertTrue(json(this.server.jwksResponse("GET")).getMembers().containsKey("keys"));assertEquals(0,this.server.jwksResponse("HEAD").toHttpBodyWithCredentials().length);assertEquals(405,this.server.jwksResponse("DELETE").getStatusCode());
-  assertEquals(ISSUER,this.server.getIssuer());assertEquals(URI.create(ISSUER+"/authorize"),this.server.getAuthorizationEndpoint());assertEquals(URI.create(ISSUER+"/token"),this.server.getTokenEndpoint());assertEquals(URI.create(ISSUER+"/jwks"),this.server.getJwksEndpoint());assertEquals(URI.create(ISSUER+"/revoke"),this.server.getRevocationEndpoint().orElseThrow());assertEquals(URI.create(ISSUER+"/introspect"),this.server.getIntrospectionEndpoint().orElseThrow());
+  assertEquals(ISSUER,this.server.getIssuer());assertEquals(URI.create(ISSUER+"/authorize"),this.server.getAuthorizationEndpoint().orElseThrow());assertEquals(URI.create(ISSUER+"/token"),this.server.getTokenEndpoint());assertEquals(URI.create(ISSUER+"/jwks"),this.server.getJwksEndpoint());assertEquals(URI.create(ISSUER+"/revoke"),this.server.getRevocationEndpoint().orElseThrow());assertEquals(URI.create(ISSUER+"/introspect"),this.server.getIntrospectionEndpoint().orElseThrow());
   assertEquals("OAuthAuthorizationServer{<redacted>}",this.server.toString());assertEquals("OAuthAuthorizationServer.Builder{<redacted>}",builder().toString());
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> publicIngressRejectsBeforeAnyApplicationLookup() {
@@ -896,6 +896,63 @@ final class OAuthAuthorizationServerTests {
    "TOKEN:METHOD_NOT_ALLOWED","REVOCATION:METHOD_NOT_ALLOWED","INTROSPECTION:METHOD_NOT_ALLOWED",
    "ACCESS_TOKEN_VALIDATION:TOKEN_REVOKED","METADATA:METHOD_NOT_ALLOWED"),rejections);
  }
+ /** Everything a client can see of a refused token request. */
+ private static @NonNull List<@NonNull Object> seen(@NonNull OAuthTokenResult result) {
+  OAuthServerResponse response=assertInstanceOf(OAuthTokenResult.Rejected.class,result).getResponse();
+  return List.of(response.getStatusCode(),response.getHeaders(),new String(response.toHttpBodyWithCredentials(),StandardCharsets.UTF_8),response.getLocationWithCredentials());
+ }
+ private @NonNull OAuthTokenResult redeem(@NonNull String code,@NonNull String verifier,@NonNull String redirect) {
+  return this.server.tokenResult("POST",null,bytes(form(Map.of("grant_type","authorization_code","client_id","client","resource",RESOURCE,"code",code,"code_verifier",verifier,"redirect_uri",redirect))),headers());
+ }
+ private @NonNull List<@NonNull String> observeTokenEndpoint() {
+  List<String> events=new ArrayList<>();this.server=builder().observer(new OAuthServerObserver(){
+   @Override public void didHandleEndpoint(@NonNull Endpoint kind,@Nullable Integer status,@NonNull Duration elapsed){if(kind==Endpoint.TOKEN)events.add("handled");}
+   @Override public void didRejectEndpoint(@NonNull Endpoint kind,OAuthServerException.@NonNull Reason reason,@Nullable Integer status,@NonNull Duration elapsed){if(kind==Endpoint.TOKEN)events.add(reason+":"+status);}
+   @Override public void didFailToHandleEndpoint(@NonNull Endpoint kind,@NonNull OAuthServerException failure,@NonNull Duration elapsed){if(kind==Endpoint.TOKEN)events.add("failed:"+failure.getReason());}
+  }).build();return events;
+ }
+ @Test void refreshReuseIsReportedOnceWithTheOrdinaryInvalidGrantAnswer() {
+  List<String> events=observeTokenEndpoint();String first=text(issued(),"refresh_token");
+  String second=text(json(assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(first)).getResponse()),"refresh_token");
+  OAuthTokenResult unknown=rotate("rsr1_"+BROWSER);events.clear();this.store.conflicts=1;
+  OAuthTokenResult reuse=rotate(first);assertEquals(REFRESH_REUSE,assertInstanceOf(OAuthTokenResult.Rejected.class,reuse).getReason());
+  assertEquals(INVALID_GRANT,assertInstanceOf(OAuthTokenResult.Rejected.class,unknown).getReason());assertEquals(seen(unknown),seen(reuse));
+  assertEquals("{\"error\":\"invalid_grant\"}",seen(reuse).get(2));assertEquals(List.of("REFRESH_REUSE:400"),events);
+  // The reuse ended the grant. The token that was never used is refused without being called a reuse.
+  events.clear();assertEquals(seen(unknown),seen(rotate(second)));assertEquals(seen(unknown),seen(rotate(first)));
+  assertEquals(List.of("INVALID_GRANT:400","REFRESH_REUSE:400"),events);
+ }
+ @Test void refreshReuseNeedsTheBoundClientAndResourceAndAKnownCommit() {
+  List<String> events=observeTokenEndpoint();String first=text(issued(),"refresh_token");assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(first));
+  events.clear();var before=Map.copyOf(this.store.rows);
+  for(Map<String,String> changed:List.of(Map.of("client_id","other"),Map.of("resource","https://resource.example/other"))) {
+   Map<String,String> fields=new LinkedHashMap<>(Map.of("grant_type","refresh_token","client_id","client","resource",RESOURCE,"refresh_token",first));fields.putAll(changed);
+   OAuthServerClientRegistration original=this.client;this.client=client(requireNonNull(fields.get("client_id")));
+   assertInstanceOf(OAuthTokenResult.Rejected.class,this.server.tokenResult("POST",null,bytes(form(fields)),headers()));this.client=original;
+  }
+  assertEquals(List.of("INVALID_GRANT:400","INVALID_GRANT:400"),events);assertEquals(before,this.store.rows);
+  events.clear();this.store.unknownBefore=true;assertEquals(COMMIT_OUTCOME_UNKNOWN,assertThrows(OAuthServerStoreException.class,()->rotate(first)).getReason());
+  this.store.unknownBefore=false;assertEquals(List.of("failed:COMMIT_OUTCOME_UNKNOWN"),events);
+ }
+ @Test void pkceMismatchIsReportedOnceWithTheOrdinaryAnswerAndNoExtraStoreWork() {
+  List<String> events=observeTokenEndpoint();initialized();String code=code(),wrong="Z".repeat(43),other="https://client.example/other";var before=Map.copyOf(this.store.rows);
+  int reads=this.store.reads,commits=this.store.commits;OAuthTokenResult binding=redeem(code,VERIFIER,other);int bindingReads=this.store.reads-reads;
+  reads=this.store.reads;OAuthTokenResult mismatch=redeem(code,wrong,REDIRECT);assertEquals(bindingReads,this.store.reads-reads);assertEquals(commits,this.store.commits);
+  assertEquals(PKCE_MISMATCH,assertInstanceOf(OAuthTokenResult.Rejected.class,mismatch).getReason());assertEquals(seen(binding),seen(mismatch));
+  assertInstanceOf(OAuthTokenResult.Rejected.class,redeem(code,wrong,other));
+  assertEquals(List.of("INVALID_GRANT:400","PKCE_MISMATCH:400","INVALID_GRANT:400"),events);assertEquals(before,this.store.rows);
+  assertInstanceOf(OAuthTokenResult.Succeeded.class,redeem(code));
+  // A second, correct presentation of the code ends the grant but keeps the general reason.
+  events.clear();assertEquals(seen(binding),seen(redeem(code)));assertEquals(List.of("INVALID_GRANT:400"),events);
+ }
+ @Test void raisedClockSkewKeepsAnIssuedTokenActiveForIntrospection() {
+  this.server=builder().clockSkew(Duration.ZERO).totalDeadline(Duration.ofSeconds(5)).publicMetadataHttpCacheMaxAge(Duration.ZERO).build();String token=text(issued(),"access_token");
+  this.server=builder().clockSkew(Duration.ofSeconds(60)).totalDeadline(Duration.ofSeconds(5)).publicMetadataHttpCacheMaxAge(Duration.ZERO).build();
+  JsonObject active=json(assertInstanceOf(OAuthIntrospectionResult.Succeeded.class,introspect(token)).getResponse());
+  assertEquals(com.revetsec.json.JsonBoolean.fromValue(true),active.find("active").orElseThrow());
+  assertInstanceOf(OAuthRevocationResult.Succeeded.class,revoke(token));
+  assertEquals("{\"active\":false}",json(assertInstanceOf(OAuthIntrospectionResult.Succeeded.class,introspect(token)).getResponse()).toJson());
+ }
  @Test void transportFaultFromCallerHeadersStillCompletesTheObserverEvent() {
   List<String> events=new ArrayList<>();
   OAuthServerObserver observer=new OAuthServerObserver(){
@@ -922,7 +979,7 @@ final class OAuthAuthorizationServerTests {
    "code","rsc1_"+BROWSER,"code_verifier",VERIFIER)));
   OAuthTokenResult.Rejected rejected=assertInstanceOf(OAuthTokenResult.Rejected.class,
    this.server.tokenResult("POST",null,body,headers));
-  assertEquals(INVALID_CLIENT,rejected.getReason());
+  assertEquals(UNKNOWN_CLIENT,rejected.getReason());
   assertEquals(401,rejected.getResponse().getStatusCode());
   assertEquals(List.of("Basic realm=\"oauth\""),
    rejected.getResponse().getHeaders().get("WWW-Authenticate"));
@@ -1107,7 +1164,12 @@ final class OAuthAuthorizationServerTests {
    var f=new OAuthAuthorizationServerTests();Map<String,List<String>> h=new LinkedHashMap<>(headers());if(which.endsWith("basic"))h.put("Authorization",List.of("Basic invalid"));
    String method=which.endsWith("method")?"GET":"POST";Map<String,String> parameters=new LinkedHashMap<>(Map.of("token","unknown","client_id","client"));
    if(which.equals("introspection-resource"))parameters.put("resource","urn:unknown");
-   if(which.equals("introspection-ambiguous"))f.server=f.builder().resources(Map.of(RESOURCE,Set.of("read"),"urn:second",Set.of("read"))).build();
+   if(which.equals("introspection-ambiguous")){
+    // Only an authenticated caller learns that it has to name one of its resources.
+    f.server=f.builder().resources(Map.of(RESOURCE,Set.of("read"),"urn:second",Set.of("read"))).clientRepository((id,budget)->Optional.of(OAuthServerClientRegistration.withClientId(id).configurationVersion("r1")
+     .authorizationCodePermitted(false).introspectionResources(Set.of(RESOURCE,"urn:second")).authentication(resourceClient().getAuthentication()).build())).build();
+    h.put("Authorization",List.of("Basic "+Base64.getEncoder().encodeToString(bytes("client:secret"))));
+   }
    if(which.startsWith("revocation")){var rejected=assertInstanceOf(OAuthRevocationResult.Rejected.class,f.server.revokeResult(method,null,bytes(form(parameters)),h));assertEquals(which.endsWith("method")?405:401,rejected.getResponse().getStatusCode());}
    else{var rejected=assertInstanceOf(OAuthIntrospectionResult.Rejected.class,f.server.introspectionResult(method,null,bytes(form(parameters)),h));assertEquals(which.endsWith("method")?405:which.endsWith("resource")||which.endsWith("ambiguous")?400:401,rejected.getResponse().getStatusCode());}
   }));
@@ -1117,7 +1179,7 @@ final class OAuthAuthorizationServerTests {
   this.server=builder().signingKeys(budget->{throw new IllegalStateException("key provider sensitive");}).build();assertEquals(SERVICE_UNAVAILABLE,assertThrows(OAuthServerTransportException.class,this.server::warmUp).getReason());
   assertEquals(MALFORMED_REQUEST,assertInstanceOf(OAuthAuthorizationResult.Rejected.class,this.server.completeAuthorizationResult("bad",BROWSER,OAuthAuthorizationDecision.deniedInstance())).getReason());
  }
- @TestFactory @NonNull Stream<@NonNull DynamicTest> dynamicOwnerRevocationRequiresFreshCimdSourceBinding() {
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> dynamicOwnerRevocationNeedsNoMetadataFetch() {
   return Stream.of(false,true).map(refresh->test("dynamic-owner"+refresh,()->{
    var f=new OAuthAuthorizationServerTests();f.initialized();f.client=client("https://client.example.com/metadata");
    OAuthServerIngressLimits limits=OAuthServerIngressLimits.fromDefaults();OAuthStoreRecordCodec codec=new OAuthStoreRecordCodec(ISSUER,sealer(),3800);
@@ -1129,7 +1191,7 @@ final class OAuthAuthorizationServerTests {
    OAuthClientMetadataFetcher fetcher=new OAuthClientMetadataFetcher(ISSUER,sealer(),policy,limits,false,false,OutboundUriPolicy.defaultInstance(),f.clock,(uri,deadline)->{
     fetches.incrementAndGet();return new com.revetsec.internal.http.RawResponse(200,java.net.http.HttpHeaders.of(Map.of("Cache-Control",List.of("max-age=300")),(a,b)->true),JsonCodec.toUtf8Bytes(document),null,false,Duration.ZERO);
    });
-   OAuthServerClientSelection selection=new OAuthServerClientSelection((id,budget)->Optional.empty(),limits,fetcher,true);
+   OAuthServerClientSelection selection=new OAuthServerClientSelection((id,budget)->Optional.empty(),limits,fetcher,null,true);
    Deadline deadline=Deadline.fromNow(Duration.ofSeconds(10));OAuthAuthorizationLedger ledger=new OAuthAuthorizationLedger(coordinator,codec,limits,Duration.ofMinutes(15),Duration.ofMinutes(2),3,255,true);
    var request=OAuthServerRequest.parse(OAuthServerRequest.Endpoint.AUTHORIZATION,"GET",f.query(),new byte[0],Map.of(),limits);
    var admission=OAuthServerAuthorizationAdmission.admit(request,selection,deadline,resources(),limits,false,false);String handle=ledger.begin(admission,BROWSER,deadline);
@@ -1144,10 +1206,8 @@ final class OAuthAuthorizationServerTests {
    var status=new OAuthIssuerTokenStatus(coordinator,codec,limits,f.clock,Duration.ofSeconds(30),3,255,65536);
    var revoker=new OAuthGrantRevocation(coordinator,codec,status,limits,3,255,32768,16384);
    var snapshot=StaticJwksSource.fromJwks(assertInstanceOf(JwksParseResult.Succeeded.class, Jwks.fromJsonResult(OAuthIssuerPublicKeys.jwks(keys().getVerificationKeys()).toJson())).getJwks());
-   // A URL registration is another source and cannot borrow the earlier CIMD owner fingerprint.
-   assertEquals(200,revoker.revoke(revocationRequest,new OAuthServerClientSelection((id,budget)->Optional.of(f.client),limits,null),resources(),snapshot,deadline).response().getStatusCode());
    assertInstanceOf(OAuthIssuerAccessTokenResult.Succeeded.class,f.server.validateAccessTokenResult(bearer(token),RESOURCE));int before=fetches.get();
-   assertEquals(200,revoker.revoke(revocationRequest,selection,resources(),snapshot,deadline).response().getStatusCode());assertEquals(before+1,fetches.get());
+   assertEquals(200,revoker.revoke(revocationRequest,selection,snapshot,null,deadline).response().getStatusCode());assertEquals(before,fetches.get());
    assertInstanceOf(OAuthIssuerAccessTokenResult.Rejected.class,f.server.validateAccessTokenResult(bearer(token),RESOURCE));
   }));
  }

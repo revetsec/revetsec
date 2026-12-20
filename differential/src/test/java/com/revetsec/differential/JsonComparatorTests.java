@@ -136,7 +136,7 @@ final class JsonComparatorTests {
             assertNull(core(input));
             assertNotNull(jackson(input));
         }
-        // Jackson 2.22.4 rejects unpaired surrogates in member names while still exposing them in values.
+        // Jackson 2.23.0 rejects unpaired surrogates in member names while still exposing them in values.
         for (String text : List.of("{\"\\uD800\":1}", "{\"\\uDC00\":1}"))
             assertRejected(text.getBytes(StandardCharsets.UTF_8));
         // Revetsec's public JSON model deliberately requires scalar Unicode in both positions.

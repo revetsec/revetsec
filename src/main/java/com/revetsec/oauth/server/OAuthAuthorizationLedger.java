@@ -70,14 +70,18 @@ final class OAuthAuthorizationLedger {
    @NonNull String browserBinding,@NonNull Deadline deadline){
   String browserHash=OAuthAuthorizationRecord.credentialDigest(browserBinding);
   for(int attempt=0;attempt<this.maximumAttempts;attempt++){
-   OAuthServerAuthorizationAdmission admission=requireNonNull(prepare.get());String clientHash=admission.fingerprint();
+   OAuthServerAuthorizationAdmission admission=requireNonNull(prepare.get());String clientHash=admission.clientHash();
    OAuthStoreCoordinator.Session session=this.coordinator.begin(deadline);session.expiresAs(OAuthServerException.Reason.INTERACTION_EXPIRED);
    String credential=prepared(this.codec::freshVersion),id=OAuthAuthorizationRecord.credentialDigest(credential);
    OAuthStoreKey key=this.codec.key(OAuthStoreKey.Kind.INTERACTION,id);if(session.read(key).isPresent())continue;
    Instant expires=prepared(()->OAuthGrantRetention.expiry(session.effectiveNow(),this.interactionLifetime));
    OAuthAuthorizationRecord record=prepared(()->OAuthAuthorizationRecord.interaction(id,browserHash,clientHash,admission,session.issuer(),expires,this.limits));
    // New request capacity is not authenticated-store corruption. No mutation has been submitted yet.
-   try { this.codec.requireInteractionCapacity(key,expires,record); }
+   // The user ID is not known yet, so this only refuses what cannot fit for any user. Completion checks the real grant.
+   try {
+    this.codec.requireInteractionCapacity(key,expires,record);
+    this.codec.requireGrantCapacity(record.approvedGrant(session.issuer(),admission.client().isRefreshTokenPermitted(),this.limits));
+   }
    catch (IllegalArgumentException oversized) { throw OAuthServerRequest.invalid(); }
    session.requireBefore(expires);
    if(session.commit(List.of(put(session,key,expires,record)))==OAuthStoreCommitStatus.COMMITTED)return new Begun(credential,record,admission);
@@ -98,11 +102,10 @@ final class OAuthAuthorizationLedger {
  @NonNull OAuthAuthorizationRecord resume(@NonNull String interaction, @NonNull String browserBinding,
    OAuthServerClientSelection.@NonNull Selected selectedClient, @NonNull Deadline deadline) {
   OAuthStoreKey key = interactionKey(interaction); String browserHash = OAuthAuthorizationRecord.credentialDigest(browserBinding);
-  String fingerprint = selectedClient.fingerprint();
   for (int attempt = 0; attempt < this.maximumAttempts; attempt++) {
    OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline);
    session.expiresAs(OAuthServerException.Reason.INTERACTION_EXPIRED);
-   OAuthAuthorizationRecord record = checkedInteraction(session, key, browserHash, fingerprint);
+   OAuthAuthorizationRecord record = checkedInteraction(session, key, browserHash, selectedClient);
    session.requireBefore(record.expires());
    if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) return record;
   }
@@ -127,7 +130,7 @@ final class OAuthAuthorizationLedger {
    @NonNull OAuthAuthorizationDecision decision, @NonNull OAuthAuthorizationResponseEncoder encoder, @NonNull Deadline deadline) {
   return requireNonNull(completePrepared(interaction, browserBinding, () -> selectedClient, currentServerResources, decision, null, requireNonNull(encoder), deadline).response);
  }
- /** Resolve only the browser-bound client identity; a later resume/completion rechecks its current fingerprint. */
+ /** Resolve only the browser-bound client identity; a later resume/completion checks the current client. */
  @NonNull String clientId(@NonNull String interaction, @NonNull String browserBinding, @NonNull Deadline deadline) {
   OAuthStoreKey key = interactionKey(interaction); String browserHash = OAuthAuthorizationRecord.credentialDigest(browserBinding);
   for (int attempt = 0; attempt < this.maximumAttempts; attempt++) {
@@ -157,10 +160,10 @@ final class OAuthAuthorizationLedger {
   Map<String, Set<String>> resources = OAuthServerConfiguration.resources(currentServerResources, this.limits.resources);
   for (int attempt = 0; attempt < this.maximumAttempts; attempt++) {
    OAuthServerClientSelection.Selected selectedClient = selectClient.get();
-   OAuthServerClientRegistration currentClient = selectedClient.client(); String fingerprint = selectedClient.fingerprint();
+   OAuthServerClientRegistration currentClient = selectedClient.client();
    OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline);
    session.expiresAs(OAuthServerException.Reason.INTERACTION_EXPIRED);
-   OAuthAuthorizationRecord record = checkedInteraction(session, key, browserHash, fingerprint);
+   OAuthAuthorizationRecord record = checkedInteraction(session, key, browserHash, selectedClient);
    List<OAuthStoreTransaction.Mutation> changes = new ArrayList<>();
    changes.add(put(session, key, record.expires(), record.completed()));
    session.requireBefore(record.expires());
@@ -210,6 +213,9 @@ final class OAuthAuthorizationLedger {
        session.issuer(), subjectFence, expires, this.limits, this.subjectLimit));
      OAuthAuthorizationRecord grant = prepared(() -> OAuthAuthorizationRecord.grant(grantId, codeId, record, subject,
        finalApproved, finalRefresh, session.issuer(), subjectFence, expires, this.limits, this.subjectLimit));
+     // The client must never get a code whose grant is too long to be exchanged or revoked. Nothing has been written yet.
+     try { this.codec.requireGrantCapacity(grant); }
+     catch (IllegalArgumentException oversized) { throw invalid(); }
      changes.add(put(session, codeKey, expires, codeRecord)); changes.add(put(session, grantKey, expires, grant)); code = Optional.of(credential);
     }
    }
@@ -224,16 +230,22 @@ final class OAuthAuthorizationLedger {
   private Completion(@NonNull Optional<@NonNull String> code, @Nullable OAuthServerResponse response) { this.code = code; this.response = response; }
  }
  private @NonNull OAuthAuthorizationRecord checkedInteraction(OAuthStoreCoordinator.@NonNull Session session,
-   @NonNull OAuthStoreKey key, @NonNull String browserHash, @Nullable String fingerprint) {
+   @NonNull OAuthStoreKey key, @NonNull String browserHash, OAuthServerClientSelection.@Nullable Selected selectedClient) {
   OAuthStoreEntry entry = session.read(key).orElseThrow(OAuthAuthorizationLedger::invalid);
   if (!session.effectiveNow().isBefore(entry.getRetainUntil())) throw invalid();
   OAuthAuthorizationRecord record = prepared(() -> OAuthAuthorizationRecord.decode(key.getKind(), identifier(key),
    session.open(entry), this.limits, this.subjectLimit));
   if (!record.expires().equals(entry.getRetainUntil())) throw new OAuthStoreFailure(CORRUPT_STATE);
-  if (!record.text("status").equals("PENDING") || !record.matchesIssuer(session.issuer())
-    || !session.effectiveNow().isBefore(record.expires())
-    || !OAuthAuthorizationRecord.equalDigest(record.text("browserHash"), browserHash)
-    || (fingerprint != null && !OAuthAuthorizationRecord.equalDigest(record.text("clientHash"), fingerprint))) throw invalid();
+  if (!record.matchesIssuer(session.issuer()) || !session.effectiveNow().isBefore(record.expires())
+    || !OAuthAuthorizationRecord.equalDigest(record.text("browserHash"), browserHash)) throw invalid();
+  if (!record.text("status").equals("PENDING")) throw OAuthServerClientAdmission.failure(OAuthServerAdmissionFailure.Reason.INTERACTION_REUSED);
+  if (selectedClient != null) {
+   // The registration or document can change while the user decides. It must still permit what the interaction asks for.
+   if (!selectedClient.owns(record)) throw invalid();
+   if (!selectedClient.permitsRedirect(record.text("redirect"))) throw OAuthServerClientAdmission.failure(OAuthServerAdmissionFailure.Reason.REDIRECT_NOT_TRUSTED);
+   if (!selectedClient.client().isAuthorizationCodePermitted()
+     || !selectedClient.permitsScopes(record.text("resource"), record.scopes(this.limits))) throw invalid();
+  }
   return record;
  }
  private @NonNull OAuthStoreKey interactionKey(@NonNull String credential) {

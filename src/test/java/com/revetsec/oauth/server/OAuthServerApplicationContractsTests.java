@@ -83,33 +83,34 @@ final class OAuthServerApplicationContractsTests {
 		assertSame(builder, builder.authorizationCodePermitted(false).redirectUris(List.of()).allowedScopesByResource(Map.of()));
 		assertSame(builder, builder.authorizationCodePermitted(null)); assertThrows(IllegalStateException.class, builder::build);
 		assertTrue(builder.redirectUris(List.of(REDIRECT)).allowedScopesByResource(Map.of(RESOURCE, Set.of("read")))
-				.build().isAuthorizationCodePermitted());
+				.introspectionResources(null).build().isAuthorizationCodePermitted());
 	}
 	@Test void introspectionAuthorityRequiresBasicAndIsNeverInherited() {
 		assertThrows(IllegalArgumentException.class, () -> registration().introspectionResources(Set.of(RESOURCE)).build());
 		var auth = OAuthServerClientAuthentication.fromClientSecretVerifier((id, secret, budget) -> true);
 		var value = registration().authentication(auth).build();
 		assertEquals(Set.of(), value.getIntrospectionResources());
-		assertThrows(IllegalArgumentException.class, () -> registration().authentication(auth)
+		assertThrows(IllegalArgumentException.class, () -> registration().authorizationCodePermitted(false).authentication(auth)
 				.introspectionResources(Set.of(RESOURCE)).authentication(null).build());
 	}
 	@Test void collectionsAreDeepSnapshotsAtSetterTimeAndBuildersRemainIndependent() {
 		List<URI> redirects = new ArrayList<>(List.of(REDIRECT)); Set<String> scopes = new LinkedHashSet<>(Set.of("read"));
 		Map<String, Set<String>> resources = new HashMap<>(); resources.put(RESOURCE, scopes);
-		Set<String> introspection = new LinkedHashSet<>(Set.of(RESOURCE));
 		var auth = OAuthServerClientAuthentication.fromClientSecretVerifier((id, secret, budget) -> true);
 		var builder = registration().redirectUris(redirects).allowedScopesByResource(resources)
-				.authentication(auth).introspectionResources(introspection);
-		redirects.clear(); scopes.clear(); resources.clear(); introspection.clear();
+				.authentication(auth);
+		redirects.clear(); scopes.clear(); resources.clear();
 		var first = builder.build(); assertSame(builder, builder.redirectUris(List.of(URI.create("https://other.example/callback")))
-				.allowedScopesByResource(Map.of("urn:other", Set.of("write"))).introspectionResources(null));
+				.allowedScopesByResource(Map.of("urn:other", Set.of("write"))));
 		assertEquals(List.of(REDIRECT), first.getRedirectUris());
 		assertEquals(Map.of(RESOURCE, Set.of("read")), first.getAllowedScopesByResource());
-		assertEquals(Set.of(RESOURCE), first.getIntrospectionResources());
 		assertThrows(UnsupportedOperationException.class, () -> first.getRedirectUris().clear());
 		assertThrows(UnsupportedOperationException.class, () -> first.getAllowedScopesByResource().clear());
 		assertThrows(UnsupportedOperationException.class, () -> first.getAllowedScopesByResource().getOrDefault(RESOURCE, Set.of()).clear());
-		assertThrows(UnsupportedOperationException.class, () -> first.getIntrospectionResources().clear());
+		Set<String> introspection = new LinkedHashSet<>(Set.of(RESOURCE));
+		var checker = registration().authorizationCodePermitted(false).authentication(auth).introspectionResources(introspection).build();
+		introspection.clear(); assertEquals(Set.of(RESOURCE), checker.getIntrospectionResources());
+		assertThrows(UnsupportedOperationException.class, () -> checker.getIntrospectionResources().clear());
 	}
 	@Test void identitiesNeverNormalizeCaseEscapesOrWhitespace() {
 		URI first = URI.create("https://CLIENT.example/%7Ecallback?x=%2f");
@@ -178,7 +179,7 @@ final class OAuthServerApplicationContractsTests {
 		Map<String, Set<String>> resources = new LinkedHashMap<>();
 		for (int i = 0; i < 1_024; i++) resources.put("urn:r:" + i, Set.of("read"));
 		assertEquals(1_024, registration().allowedScopesByResource(resources).build().getAllowedScopesByResource().size());
-		assertEquals(1_024, registration().introspectionResources(resources.keySet())
+		assertEquals(1_024, registration().authorizationCodePermitted(false).introspectionResources(resources.keySet())
 				.authentication(OAuthServerClientAuthentication.fromClientSecretVerifier((id, secret, budget) -> true))
 				.build().getIntrospectionResources().size());
 		resources.put("urn:r:1024", Set.of("read"));
@@ -266,7 +267,7 @@ final class OAuthServerApplicationContractsTests {
 		AtomicInteger calls = new AtomicInteger();
 		OAuthClientSecretVerifier verifier = (id, bytes, budget) -> { calls.incrementAndGet(); throw new AssertionError(); };
 		var auth = OAuthServerClientAuthentication.fromClientSecretVerifier(verifier);
-		var value = registration().authentication(auth).introspectionResources(Set.of(RESOURCE)).build();
+		var value = registration().authorizationCodePermitted(false).authentication(auth).introspectionResources(Set.of(RESOURCE)).build();
 		Sentinels.assertAbsent(value); Sentinels.assertAbsent(auth); assertEquals(0, calls.get());
 		assertTrue(auth.isConfidential()); assertSame(verifier, auth.verifier());
 		assertEquals("OAuthServerClientAuthentication{configuration=<redacted>}", auth.toString());
@@ -302,7 +303,7 @@ final class OAuthServerApplicationContractsTests {
 		OAuthClientSecretVerifier verifier = (id, bytes, budget) -> true;
 		var auth = OAuthServerClientAuthentication.fromClientSecretVerifier(verifier);
 		var builder = OAuthServerClientRegistration.withClientId(secret).redirectUris(List.of(URI.create("https://client.example/" + secret)))
-				.authentication(auth).allowedScopesByResource(Map.of(resource, Set.of(secret))).introspectionResources(Set.of(resource))
+				.authentication(auth).allowedScopesByResource(Map.of(resource, Set.of(secret)))
 				.clientName(secret).configurationVersion(secret);
 		var decisionBuilder = OAuthAuthorizationDecision.withSubject(secret).authorizedScopesByResource(Map.of(resource, Set.of(secret)));
 		var context = OAuthGrantContext.fromCheckedGrant(secret, secret, "authorization_code", secret, Map.of(resource, Set.of(secret)), true);

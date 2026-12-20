@@ -22,6 +22,7 @@ import org.jspecify.annotations.NonNull;
 import javax.annotation.concurrent.ThreadSafe;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static java.util.Objects.requireNonNull;
 
@@ -96,6 +97,29 @@ public final class KeySelector {
 			return KeySelection.fromKey(candidate);
 
 		return KeySelection.fromKind(keyIdMatched ? KeySelection.Kind.ALGORITHM_MISMATCH : KeySelection.Kind.UNKNOWN);
+	}
+
+	/**
+	 * Returns whether some key may verify a token signed with one of {@code allowedAlgorithms}.
+	 *
+	 * @param keys              the usable keys
+	 * @param allowedAlgorithms the effective algorithm set of the tokens
+	 * @return {@code true} if a key fits an allowed algorithm
+	 * @throws NullPointerException if an argument is {@code null}
+	 */
+	public static boolean anyFits(@NonNull List<@NonNull VerificationKey> keys,
+																@NonNull Set<@NonNull JwsAlgorithm> allowedAlgorithms) {
+		requireNonNull(keys);
+
+		for (JwsAlgorithm algorithm : requireNonNull(allowedAlgorithms)) {
+			KeyQuery query = new KeyQuery(algorithm, null, allowedAlgorithms);
+
+			for (VerificationKey key : keys)
+				if (fits(key, query))
+					return true;
+		}
+
+		return false;
 	}
 
 	/**

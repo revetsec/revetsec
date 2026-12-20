@@ -34,14 +34,17 @@ import javax.annotation.concurrent.ThreadSafe;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
-/** Caller-thread preparation under the original operation deadline; no assertion is cached or retried. */
+/**
+ * Caller-thread preparation of signed assertions under the original operation deadline; no assertion is cached or
+ * retried. {@link SuppliedClientAssertion} prepares the ones a platform issues, after the same endpoint checks.
+ */
 @ThreadSafe
 final class ClientAssertionPreparation {
 	private ClientAssertionPreparation() { }
 
 	@Immutable
-	record Prepared(@NonNull String value, @NonNull Instant issued, @NonNull Instant expires) {
-		void requireFresh(@NonNull Instant now) {
+	record Prepared(@NonNull String value, @NonNull Instant issued, @NonNull Instant expires) implements ClientAssertion {
+		@Override public void requireFresh(@NonNull Instant now) {
 			if (now.isBefore(this.issued) || !now.isBefore(this.expires)) throw signingFailed();
 		}
 		@Override public @NonNull String toString() { return "Prepared{assertion=<redacted>}"; }
@@ -51,14 +54,7 @@ final class ClientAssertionPreparation {
 			@NonNull ResourceServerMetadata target, @NonNull OAuthEndpoint role, OAuthClient.@NonNull ResourceSettings settings,
 			@NonNull SecureRandom random, @NonNull Deadline deadline) {
 		checkActive(deadline);
-		try {
-			URI issuer = URI.create(settings.issuer());
-			if (!UriChecks.isPermitted(target.endpoint(), settings.policy(), settings.allowLoopback())
-					|| !sameOrigin(issuer, target.endpoint())
-					|| (target.tokenEndpoint() != null && !sameOrigin(issuer, target.tokenEndpoint()))) throw endpointMismatch();
-		} catch (IllegalArgumentException invalid) { throw endpointMismatch(); }
-		Set<String> methods = target.authenticationMethods();
-		if (methods == null ? role != OAuthEndpoint.INTROSPECTION : !methods.contains("private_key_jwt")) throw endpointMismatch();
+		requireEndpoint(target, role, settings);
 		// A present empty algorithm list cannot permit any selected signer. Reject before consulting the provider.
 		Set<String> algorithms = target.signingAlgorithms();
 		if (algorithms != null && algorithms.isEmpty()) throw endpointMismatch();
@@ -110,7 +106,25 @@ final class ClientAssertionPreparation {
 		finally { if (claims != null) Arrays.fill(claims, (byte) 0); Arrays.fill(nonce, (byte) 0); }
 	}
 
-	static void checkReady(@Nullable Prepared prepared, @NonNull Clock clock, @NonNull Deadline deadline) {
+	/**
+	 * Refuses, before any key or assertion is requested, an endpoint that must not receive one: it has to satisfy the URI
+	 * policy, share the issuer's origin and accept {@code private_key_jwt}, the method name of both kinds of assertion.
+	 * An absent method list means Basic for every role except introspection, whose endpoint is then accepted: many servers
+	 * publish no list for it, and its method is part of the registration.
+	 */
+	static void requireEndpoint(@NonNull ResourceServerMetadata target, @NonNull OAuthEndpoint role,
+			OAuthClient.@NonNull ResourceSettings settings) {
+		try {
+			URI issuer = URI.create(settings.issuer());
+			if (!UriChecks.isPermitted(target.endpoint(), settings.policy(), settings.allowLoopback())
+					|| !sameOrigin(issuer, target.endpoint())
+					|| (target.tokenEndpoint() != null && !sameOrigin(issuer, target.tokenEndpoint()))) throw endpointMismatch();
+		} catch (IllegalArgumentException invalid) { throw endpointMismatch(); }
+		Set<String> methods = target.authenticationMethods();
+		if (methods == null ? role != OAuthEndpoint.INTROSPECTION : !methods.contains("private_key_jwt")) throw endpointMismatch();
+	}
+
+	static void checkReady(@Nullable ClientAssertion prepared, @NonNull Clock clock, @NonNull Deadline deadline) {
 		if (prepared == null) return;
 		checkActive(deadline);
 		prepared.requireFresh(OAuthClock.read(clock));

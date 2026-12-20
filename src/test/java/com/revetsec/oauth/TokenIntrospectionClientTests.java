@@ -96,6 +96,22 @@ final class TokenIntrospectionClientTests {
             }
         }));
     }
+    @Test void timeoutsJustBeforeTheCallersDeadlineDoNotCountAgainstTheEndpoint() {
+        URI endpoint = URI.create("https://issuer.example.test/inspect");
+        for (boolean callerLimited : new boolean[] {true, false}) {
+            CannedHttpClient http = new CannedHttpClient();
+            http.timeOut(endpoint);
+            TokenIntrospectionClient client = TokenIntrospectionClient.withOAuthClient(OAuthClient.withAuthorizationServerMetadata(
+                    AuthorizationServerMetadata.withIssuer("https://issuer.example.test").tokenEndpoint(URI.create("https://issuer.example.test/token"))
+                    .introspectionEndpoint(endpoint).build())
+                    .clientId("client").clientAuthentication(ClientAuthentication.fromClientSecretBasic(SECRET)).httpClient(http)
+                    .requestTimeout(Duration.ofSeconds(callerLimited ? 30 : 10)).totalDeadline(Duration.ofSeconds(30)).build())
+                    .expectedAudiences(Set.of(AUD)).build();
+            for (int attempt = 0; attempt < 5; attempt++)
+                assertThrows(OAuthTransportException.class, () -> client.validateResult(bearer("opaque")));
+            assertEquals(callerLimited ? 5 : 3, http.getRequests().size());
+        }
+    }
     @TestFactory @NonNull Stream<@NonNull DynamicTest> tokenSpecificClientErrorsDoNotThrottleOtherCredentials() {
         return Stream.of(400,413,422).map(status->DynamicTest.dynamicTest("status"+status,()->{
             try(TestHttpsServer server=TestHttpsServer.start()) {

@@ -21,19 +21,25 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import org.jspecify.annotations.NonNull;
 
 import com.revetsec.internal.encoding.QueryParameters;
+import com.revetsec.internal.http.Deadline;
+import com.revetsec.testing.CannedHttpClient;
 import com.revetsec.testing.TestHttpsServer;
 import com.revetsec.testing.TestClock;
 import com.revetsec.testing.TestTls;
 import com.revetsec.testing.RewindableClock;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,12 +49,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 final class ClientCredentialsTokenSourceTests {
 	@Test
@@ -294,6 +302,120 @@ final class ClientCredentialsTokenSourceTests {
 					source.getAccessTokenResult()).getAccessToken().getValue());
 			assertEquals(1, server.getHitCount("/token"));
 		}
+	}
+
+	@Test
+	void anInterruptedLeaderNeitherFailsItsWaitersNorStartsABackoff() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			var held = TestHttpsServer.HeldScript.fromResponse(json("abandoned"));
+			server.script("/token", held);
+			var source = ClientCredentialsTokenSource.withClient(client(server, Duration.ofSeconds(20))).build();
+			var leader = renewal(source);
+			var first = renewal(source);
+			var second = renewal(source);
+			try {
+				start(leader);
+				assertTrue(held.awaitHeldCount(1, Duration.ofSeconds(5)));
+				start(first); awaitShared(first);
+				start(second); awaitShared(second);
+				server.script("/token", TestHttpsServer.Script.fromResponse(json("renewed")));
+				leader.worker.interrupt();
+				assertEquals(OAuthException.Reason.INTERRUPTED,
+						assertInstanceOf(OAuthTransportException.class, leader.outcome.get(5, TimeUnit.SECONDS)).getReason());
+				var token = assertInstanceOf(AccessToken.class, first.outcome.get(5, TimeUnit.SECONDS));
+				assertEquals("renewed", token.getValue());
+				assertSame(token, second.outcome.get(5, TimeUnit.SECONDS));
+				assertSame(token, assertInstanceOf(AccessTokenAcquisitionResult.Succeeded.class, source.getAccessTokenResult()).getAccessToken());
+				assertEquals(2, server.getHitCount("/token"));
+			} finally {
+				held.release();
+				for (var caller : List.of(leader, first, second)) caller.worker.interrupt();
+			}
+		}
+	}
+
+	@Test
+	void aLeaderOutOfTimeLeavesItsWaiterARenewalUnderItsOwnDeadline() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			var held = TestHttpsServer.HeldScript.fromResponse(json("late"));
+			server.script("/token", held);
+			var source = ClientCredentialsTokenSource.withClient(client(server, Duration.ofSeconds(2))).build();
+			var leader = renewal(source);
+			var waiter = renewal(source);
+			try {
+				Deadline leaderTime = Deadline.fromNow(Duration.ofSeconds(2));
+				start(leader);
+				assertTrue(held.awaitHeldCount(1, Duration.ofSeconds(1)));
+				// The waiter joins halfway, so it still has time when the leader's deadline ends.
+				while (leaderTime.remaining().compareTo(Duration.ofSeconds(1)) > 0) LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+				start(waiter); awaitShared(waiter);
+				server.script("/token", TestHttpsServer.Script.fromResponse(json("renewed")));
+				assertEquals(OAuthException.Reason.NETWORK_FAILURE,
+						assertInstanceOf(OAuthTransportException.class, leader.outcome.get(5, TimeUnit.SECONDS)).getReason());
+				assertEquals("renewed", assertInstanceOf(AccessToken.class, waiter.outcome.get(5, TimeUnit.SECONDS)).getValue());
+				assertEquals(2, server.getHitCount("/token"));
+			} finally {
+				held.release();
+				for (var caller : List.of(leader, waiter)) caller.worker.interrupt();
+			}
+		}
+	}
+
+	@Test
+	void aTimeoutJustBeforeTheCallersDeadlineStartsNoCooldown() {
+		URI endpoint = URI.create("https://issuer.example.test/token");
+		for (boolean callerLimited : new boolean[] {true, false}) {
+			var http = new CannedHttpClient();
+			http.timeOut(endpoint);
+			http.respond(endpoint, 200, Map.of("Content-Type", "application/json"),
+					"{\"access_token\":\"renewed\",\"token_type\":\"Bearer\",\"expires_in\":3600}");
+			var source = ClientCredentialsTokenSource.withClient(OAuthClient.withAuthorizationServerMetadata(
+					AuthorizationServerMetadata.withIssuer("https://issuer.example.test").tokenEndpoint(endpoint).build())
+					.clientId("client").clientAuthentication(ClientAuthentication.fromClientSecretBasic("secret"))
+					.httpClient(http).requestTimeout(Duration.ofSeconds(callerLimited ? 30 : 10))
+					.totalDeadline(Duration.ofSeconds(30)).build()).build();
+			assertEquals(OAuthException.Reason.NETWORK_FAILURE,
+					assertThrows(OAuthTransportException.class, source::getAccessTokenResult).getReason());
+			if (callerLimited) assertEquals("renewed", assertInstanceOf(AccessTokenAcquisitionResult.Succeeded.class,
+					source.getAccessTokenResult()).getAccessToken().getValue());
+			else assertThrows(OAuthTransportException.class, source::getAccessTokenResult);
+			assertEquals(callerLimited ? 2 : 1, http.getRequests().size());
+		}
+	}
+
+	private record Renewal(@NonNull FutureTask<@NonNull Object> outcome, @NonNull Thread worker) { }
+
+	/** One caller in its own thread, whose outcome is a token or the exception it got. */
+	private static @NonNull Renewal renewal(@NonNull ClientCredentialsTokenSource source) {
+		var outcome = new FutureTask<Object>(() -> {
+			try {
+				return assertInstanceOf(AccessTokenAcquisitionResult.Succeeded.class, source.getAccessTokenResult()).getAccessToken();
+			} catch (OAuthException failure) {
+				return failure;
+			}
+		});
+		var worker = new Thread(outcome, "token-renewal");
+		worker.setDaemon(true);
+		return new Renewal(outcome, worker);
+	}
+
+	private static void start(@NonNull Renewal caller) { caller.worker.start(); }
+
+	private static void awaitShared(@NonNull Renewal caller) {
+		long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+		while (caller.worker.isAlive() && System.nanoTime() < end) {
+			for (StackTraceElement frame : caller.worker.getStackTrace())
+				if (frame.getClassName().equals(ClientCredentialsTokenSource.class.getName()) && frame.getMethodName().equals("await")) return;
+			LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+		}
+		fail("The caller must wait for the renewal in progress");
+	}
+
+	private static @NonNull OAuthClient client(@NonNull TestHttpsServer server, @NonNull Duration totalDeadline) {
+		return OAuthClient.withAuthorizationServerMetadata(
+				AuthorizationServerMetadata.withIssuer(server.getBaseUri().toString()).tokenEndpoint(server.uri("/token")).build())
+				.clientId("client").clientAuthentication(ClientAuthentication.fromClientSecretBasic("secret"))
+				.httpClient(TestTls.httpClient()).requestTimeout(totalDeadline).totalDeadline(totalDeadline).build();
 	}
 
 	@Test
@@ -572,6 +694,103 @@ final class ClientCredentialsTokenSourceTests {
 				executor.shutdownNow();
 			}
 		}
+	}
+
+	@Test
+	void aRotatedClientAssertionFileIsReadAtRenewalAndAnOldTokenOutlivesAMissingOne(@TempDir @NonNull Path directory) throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			server.script("/token", TestHttpsServer.Script.fromSequence(List.of(jsonWithExpiry("first", 600),
+					jsonWithExpiry("second", 600), jsonWithExpiry("third", 600))));
+			var clock = TestClock.fromInstant(WorkloadFixtures.NOW);
+			var ticker = new AtomicLong();
+			Path file = directory.resolve("token");
+			Files.writeString(file, WorkloadFixtures.assertion(WorkloadFixtures.NOW.plusSeconds(600)));
+			var client = WorkloadFixtures.client(WorkloadFixtures.metadata(server).build(), ClientAuthentication.fromClientAssertion(
+					ClientAssertionProvider.fromFile(file), WorkloadFixtures.AUDIENCE)).clock(clock).build();
+			var source = ClientCredentialsTokenSource.withClient(client).build(ticker::get);
+			assertEquals("first", token(source));
+			String rotated = WorkloadFixtures.assertion(WorkloadFixtures.NOW.plusSeconds(1200));
+			Files.writeString(file, rotated);
+			advance(clock, ticker, 540);
+			assertEquals("second", token(source));
+			assertEquals(List.of(rotated), WorkloadFixtures.form(server, "/token").getValues("client_assertion"));
+
+			// The platform is late: the old token serves until it expires, and one renewal attempt follows per backoff.
+			Files.delete(file);
+			advance(clock, ticker, 540);
+			assertEquals("second", token(source));
+			Files.writeString(file, WorkloadFixtures.assertion(WorkloadFixtures.NOW.plusSeconds(1800)));
+			advance(clock, ticker, 29);
+			assertEquals("second", token(source));
+			assertEquals(2, server.getHitCount("/token"));
+			advance(clock, ticker, 1);
+			assertEquals("third", token(source));
+			assertEquals(3, server.getHitCount("/token"));
+		}
+	}
+
+	@Test
+	void aColdStartReportsAnUnusableClientAssertionDuringBackoffAndThenRecovers() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			server.script("/token", TestHttpsServer.Script.fromResponse(json("issued")));
+			var ticker = new AtomicLong();
+			var calls = new AtomicLong();
+			var expired = new AtomicBoolean(true);
+			var client = WorkloadFixtures.client(WorkloadFixtures.metadata(server).build(), ClientAuthentication.fromClientAssertion(
+					budget -> {
+						calls.incrementAndGet();
+						return WorkloadFixtures.assertion(WorkloadFixtures.NOW.plusSeconds(expired.get() ? 0 : 60));
+					}, WorkloadFixtures.AUDIENCE)).build();
+			var source = ClientCredentialsTokenSource.withClient(client).build(ticker::get);
+			for (int attempt = 0; attempt < 2; attempt++)
+				assertEquals(OAuthException.Reason.CLIENT_ASSERTION_EXPIRED,
+						assertThrows(OAuthConfigurationException.class, source::getAccessTokenResult).getReason());
+			assertEquals(1, calls.get());
+			expired.set(false);
+			ticker.addAndGet(Duration.ofSeconds(30).toNanos());
+			assertEquals("issued", token(source));
+			assertEquals("issued", token(source));
+			assertEquals(2, calls.get());
+			assertEquals(1, server.getHitCount("/token"));
+		}
+	}
+
+	@Test
+	void concurrentCallersShareOneClientAssertion() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			var held = TestHttpsServer.HeldScript.fromResponse(json("shared"));
+			server.script("/token", held);
+			var calls = new AtomicLong();
+			var client = WorkloadFixtures.client(WorkloadFixtures.metadata(server).build(), ClientAuthentication.fromClientAssertion(
+					budget -> {
+						calls.incrementAndGet();
+						return WorkloadFixtures.assertion();
+					}, WorkloadFixtures.AUDIENCE)).build();
+			var source = ClientCredentialsTokenSource.withClient(client).build();
+			assertEquals(0, calls.get());
+			var leader = renewal(source);
+			var waiter = renewal(source);
+			try {
+				start(leader);
+				assertTrue(held.awaitHeldCount(1, Duration.ofSeconds(5)));
+				start(waiter); awaitShared(waiter);
+				held.release();
+				assertSame(assertInstanceOf(AccessToken.class, leader.outcome.get(5, TimeUnit.SECONDS)), waiter.outcome.get(5, TimeUnit.SECONDS));
+				assertEquals(1, calls.get());
+			} finally {
+				held.release();
+				for (var caller : List.of(leader, waiter)) caller.worker.interrupt();
+			}
+		}
+	}
+
+	private static void advance(@NonNull TestClock clock, @NonNull AtomicLong ticker, int seconds) {
+		clock.advance(Duration.ofSeconds(seconds));
+		ticker.addAndGet(Duration.ofSeconds(seconds).toNanos());
+	}
+
+	private static @NonNull String token(@NonNull ClientCredentialsTokenSource source) {
+		return assertInstanceOf(AccessTokenAcquisitionResult.Succeeded.class, source.getAccessTokenResult()).getAccessToken().getValue();
 	}
 
 	@Test

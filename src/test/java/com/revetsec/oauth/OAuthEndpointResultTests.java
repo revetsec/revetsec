@@ -23,6 +23,7 @@ import com.revetsec.testing.TestSealers;
 import com.revetsec.testing.TestTls;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -143,14 +144,71 @@ final class OAuthEndpointResultTests {
   }
 
   @Test
-  void transientAndMalformedProviderFailuresRemainExceptions() throws Exception {
+  void transientProviderFailuresRemainExceptions() throws Exception {
     for (int status : List.of(429, 503, 200)) {
       try (TestHttpsServer server = TestHttpsServer.start()) {
-        respond(server, status, "{\"error\":\"invalid_grant\"}");
+        respond(server, status, status == 200 ? "{\"error\":\"temporarily_unavailable\"}" : "{\"error\":\"invalid_grant\"}");
         OAuthErrorResponseException failure = assertThrows(OAuthErrorResponseException.class,
             () -> client(server).build().requestClientCredentialsResult(TokenRequestOptions.builder().build()));
         assertEquals(status, failure.getStatus());
+        assertTrue(failure.isTemporaryCondition());
         assertEquals(1, server.getHitCount("/token"));
+      }
+    }
+  }
+
+  // GitHub answers a dead code or refresh token with HTTP 200, and so does Slack, whose error codes are its own.
+  @Test
+  void anErrorSentWithHttp200IsARejectionThatKeepsItsStatus() throws Exception {
+    Map<String, OAuthEndpointError> bodies = Map.of(
+        "{\"error\":\"bad_refresh_token\",\"error_description\":\"" + PRIVATE + "\",\"error_uri\":\"https://docs.example/\"}",
+        OAuthEndpointError.UNRECOGNIZED,
+        "{\"ok\":false,\"error\":\"invalid_refresh_token\"}", OAuthEndpointError.UNRECOGNIZED,
+        "{\"error\":\"invalid_grant\",\"access_token\":null,\"refresh_token\":\"\"}", OAuthEndpointError.INVALID_GRANT);
+    for (var body : bodies.entrySet()) {
+      try (TestHttpsServer server = TestHttpsServer.start()) {
+        respond(server, 200, body.getKey());
+        OAuthClient client = client(server).build();
+        OAuthTokenRequestResult.Rejected refresh = assertInstanceOf(OAuthTokenRequestResult.Rejected.class,
+            client.refreshResult(RefreshToken.fromValue("TEST-ONLY-refresh"), TokenRequestOptions.builder().build()));
+        assertEquals(body.getValue(), refresh.getError());
+        assertEquals(200, refresh.getStatus());
+        assertFalse(refresh.toString().contains(PRIVATE));
+        AuthorizationCompletionResult.RejectedEndpoint code = assertInstanceOf(
+            AuthorizationCompletionResult.RejectedEndpoint.class, completeCode(client));
+        assertEquals(body.getValue(), code.getError());
+        assertEquals(200, code.getStatus());
+        ClientCredentialsTokenSource source = ClientCredentialsTokenSource.withClient(client).build();
+        for (int call = 0; call < 2; call++) {
+          AccessTokenAcquisitionResult.Rejected acquired = assertInstanceOf(AccessTokenAcquisitionResult.Rejected.class,
+              source.getAccessTokenResult());
+          assertEquals(body.getValue(), acquired.getError());
+          assertEquals(200, acquired.getStatus());
+        }
+        assertEquals(3, server.getHitCount("/token"));
+      }
+    }
+  }
+
+  @Test
+  void anHttp200ErrorBesideATokenOrWithoutACodeIsMalformed() throws Exception {
+    String tokens = ",\"access_token\":\"TEST-ONLY-access\",\"token_type\":\"Bearer\"}";
+    for (String body : List.of("{\"error\":\"invalid_grant\"" + tokens, "{\"error\":\"\"" + tokens, "{\"error\":null" + tokens,
+        "{\"error\":\"invalid_grant\",\"refresh_token\":\"TEST-ONLY-refresh\"}", "{\"error\":\"invalid_grant\",\"id_token\":\"TEST-ONLY-id\"}",
+        "{\"error\":\"invalid_grant\",\"access_token\":7}", "{\"error\":\"\"}", "{\"error\":null}", "{\"error\":{\"code\":1}}",
+        "[{\"error\":\"invalid_grant\"}]", "\"invalid_grant\"", "{}")) {
+      try (TestHttpsServer server = TestHttpsServer.start()) {
+        respond(server, 200, body);
+        OAuthClient client = client(server).build();
+        for (Executable call : List.<Executable>of(
+            () -> client.refreshResult(RefreshToken.fromValue("TEST-ONLY-refresh"), TokenRequestOptions.builder().build()),
+            () -> client.requestClientCredentialsResult(TokenRequestOptions.builder().build()),
+            () -> completeCode(client))) {
+          OAuthResponseException failure = assertThrows(OAuthResponseException.class, call, body);
+          assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED, failure.getReason());
+          assertFalse(failure.isTemporaryCondition());
+        }
+        assertEquals(3, server.getHitCount("/token"));
       }
     }
   }
@@ -259,6 +317,16 @@ final class OAuthEndpointResultTests {
         executor.shutdownNow();
       }
     }
+  }
+
+  private static @NonNull AuthorizationCompletionResult completeCode(@NonNull OAuthClient client) throws Exception {
+    AuthorizationRedirect redirect = client.beginAuthorization();
+    String state = QueryParameters.parse(redirect.getAuthorizationUri().getRawQuery()).getValues("state").get(0);
+    AuthorizationResponse response = assertInstanceOf(AuthorizationResponseParseResult.Succeeded.class,
+        AuthorizationResponse.fromQueryStringResult("state=" + state + "&code=TEST-ONLY-code")).getResponse();
+    var sealer = TestSealers.fromFixedKey();
+    return client.completeAuthorizationResult(response, PendingAuthorizationSource.fromSealedForm(
+        redirect.getPendingAuthorization().toSealedForm(sealer, "endpoint-results"), sealer, "endpoint-results"), CALLBACK);
   }
 
   private static @NonNull AuthorizationResponse callback(@NonNull String state, @NonNull String error) {

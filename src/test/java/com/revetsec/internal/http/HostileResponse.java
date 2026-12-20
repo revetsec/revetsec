@@ -63,11 +63,11 @@ import static java.util.Objects.requireNonNull;
  * {@link #rejections()} are decided without timing. {@link #timeouts()} are paced or stalled responses that end in
  * {@link Kind#TIMEOUT} only when the caller's deadline or request timeout is short (a second or two); each keeps its
  * server busy for minutes otherwise. {@link #jwks()} is the catalog a JSON Web Key Set fetch runs (M2 exit criterion
- * 14): every case under {@link ResponseProfile#JWKS}, plus 300 KiB bodies and bodies one byte over the JWKS body
+ * 14): every case under {@link ResponseProfile#JWKS}, plus oversized bodies and bodies one byte over the JWKS body
  * limit, a 304 without a {@code Location}, and more {@code Content-Type} fields a key set must not carry.
  * <p>
- * Bodies default to the limits of {@link HttpExchangeRequest#fromDefaults}: 256 KiB for a 2xx (the
- * {@link ResponseProfile#getBodySizeLimit()} row's default) and 16 KiB for an error body. The oversized bodies are
+ * Bodies default to the limits of {@link HttpExchangeRequest#fromDefaults}: the default of the
+ * {@link ResponseProfile#getBodySizeLimit()} row for a 2xx (256 KiB, or 1 MiB under {@link ResponseProfile#JWKS}) and 16 KiB for an error body. The oversized bodies are
  * {@value #OVERSIZED_BODY_BYTES} bytes, far above every socket buffer.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
@@ -92,9 +92,9 @@ public final class HostileResponse {
 
 	/**
 	 * The size of the JWKS bodies that stream past the default JWKS body limit without a {@code Content-Length}:
-	 * 300 KiB (M2 exit criterion 15).
+	 * 1,100 KiB (M2 exit criterion 15).
 	 */
-	public static final int JWKS_OVERSIZED_BODY_BYTES = 300 * 1024;
+	public static final int JWKS_OVERSIZED_BODY_BYTES = 1100 * 1024;
 
 	private static final int DEFAULT_BODY_LIMIT = Limits.HTTP_RESPONSE_BODY_SIZE.getDefaultIntValue();
 	private static final int DEFAULT_JWKS_BODY_LIMIT = Limits.JWKS_RESPONSE_BODY_SIZE.getDefaultIntValue();
@@ -424,14 +424,14 @@ public final class HostileResponse {
 
 	/**
 	 * The catalog a JSON Web Key Set fetch runs (M2 plan, "Exceptions, transience and observers"; exit criterion 14),
-	 * every case requested under {@link ResponseProfile#JWKS} with the default limits: 256 KiB for a 2xx body
+	 * every case requested under {@link ResponseProfile#JWKS} with the default limits: 1 MiB for a 2xx body
 	 * ({@link Limits#JWKS_RESPONSE_BODY_SIZE}) and 16 KiB for an error body. In order:
 	 * <ol>
 	 *   <li>every {@link #rejections()} case that {@link #appliesTo(ResponseProfile) applies} to JWKS: the JWKS
 	 *   media-type cases as they are, and every other one under JWKS, named with {@link #JWKS_NAME_SUFFIX}. Among them
 	 *   are {@code "an invalid status line (JWKS)"}, which the JDK refuses as {@link Kind#IO}, and the 304, which is
 	 *   {@link Kind#REDIRECT} because there are no conditional requests;</li>
-	 *   <li>JWKS-only cases, named from {@code "JWKS: "}: a 300 KiB body without a {@code Content-Length}, chunked and
+	 *   <li>JWKS-only cases, named from {@code "JWKS: "}: a body over the limit without a {@code Content-Length}, chunked and
 	 *   close-delimited (exit criterion 15), a body one byte over the JWKS body limit in three forms, a 304 without
 	 *   a {@code Location}, and more {@code Content-Type} fields a key set must not carry;</li>
 	 *   <li>every {@link #timeouts()} case under JWKS, last, so callers can split the list with {@link #isPaced()}.</li>
@@ -449,13 +449,13 @@ public final class HostileResponse {
 			if (hostileResponse.appliesTo(ResponseProfile.JWKS))
 				cases.add(hostileResponse.underJwks());
 
-		// Exit criterion 15: a key set that streams past the 256 KiB JWKS limit without a Content-Length is aborted,
+		// Exit criterion 15: a key set that streams past the 1 MiB JWKS limit without a Content-Length is aborted,
 		// chunked or close-delimited; and one byte over the limit is enough, chunked, with a Content-Length, or declared
 		// by a Content-Length whose body never comes.
-		cases.add(onJdkServer("JWKS: 300 KiB chunked 2xx", Kind.TOO_LARGE)
+		cases.add(onJdkServer("JWKS: 1,100 KiB chunked 2xx", Kind.TOO_LARGE)
 				.profile(ResponseProfile.JWKS).header("Content-Type", JWK_SET).body(JWKS_OVERSIZED_BODY_BYTES)
 				.framing(Framing.CHUNKED).build());
-		cases.add(raw("JWKS: 300 KiB close-delimited 2xx", Kind.TOO_LARGE)
+		cases.add(raw("JWKS: 1,100 KiB close-delimited 2xx", Kind.TOO_LARGE)
 				.profile(ResponseProfile.JWKS).header("Content-Type", JWK_SET).body(JWKS_OVERSIZED_BODY_BYTES)
 				.framing(Framing.CLOSE_DELIMITED).build());
 		cases.add(onJdkServer("JWKS: chunked 2xx one byte over the JWKS body limit", Kind.TOO_LARGE)
@@ -572,8 +572,9 @@ public final class HostileResponse {
 
 	/**
 	 * Whether the case's expectation holds when it is requested under {@code profile}: a media-type case only under
-	 * its own profile, and every other case under any profile, because its body is small JSON or larger than every
-	 * default body limit and its {@code Content-Type}, if any, is {@code application/json}. The protocol milestones use
+	 * its own profile, and every other case under any profile, because its body is small JSON or larger than the
+	 * default body limit and its {@code Content-Type}, if any, is {@code application/json}. The exception is a body
+	 * between the general limit and the larger one for a key set. The protocol milestones use
 	 * it to pick the cases for their endpoint.
 	 *
 	 * @param profile the profile the caller's endpoint uses
@@ -581,7 +582,12 @@ public final class HostileResponse {
 	 */
 	public @NonNull Boolean appliesTo(@NonNull ResponseProfile profile) {
 		requireNonNull(profile);
-		return this.expectedKind != Kind.MEDIA_TYPE || this.profile == profile;
+		if (this.profile == profile)
+			return true;
+		// A body one byte over the general limit is under the larger key set limit.
+		boolean withinJwksLimit = this.expectedKind == Kind.TOO_LARGE && this.bodyBytes > DEFAULT_BODY_LIMIT
+				&& this.bodyBytes <= DEFAULT_JWKS_BODY_LIMIT;
+		return this.expectedKind != Kind.MEDIA_TYPE && !(profile == ResponseProfile.JWKS && withinJwksLimit);
 	}
 
 	/**

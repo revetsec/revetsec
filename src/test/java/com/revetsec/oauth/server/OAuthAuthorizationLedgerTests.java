@@ -117,6 +117,10 @@ final class OAuthAuthorizationLedgerTests {
   var failure=assertThrows(OAuthServerAdmissionFailure.class,call); assertNull(failure.getCause());
   assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_REQUEST,failure.reason());assertEquals("OAuth server admission failed.",failure.getMessage());
  }
+ private static void alreadyCompleted(@NonNull Executable call) {
+  var failure=assertThrows(OAuthServerAdmissionFailure.class,call); assertNull(failure.getCause());
+  assertEquals(OAuthServerAdmissionFailure.Reason.INTERACTION_REUSED,failure.reason());assertEquals("OAuth server admission failed.",failure.getMessage());
+ }
  private static void failed(OAuthStoreFailure.@NonNull Reason reason,@NonNull Executable call) {
   var failure=assertThrows(OAuthStoreFailure.class,call);assertEquals(reason,failure.reason());assertNull(failure.getCause());
   assertEquals("OAuth server store operation failed.",failure.getMessage());
@@ -146,7 +150,7 @@ final class OAuthAuthorizationLedgerTests {
   initialized();String handle=begin(),code=approved(handle);OAuthServerCredential.codeDigest(code);
   OAuthAuthorizationRecord interaction=decoded(OAuthStoreKey.Kind.INTERACTION),c=decoded(OAuthStoreKey.Kind.CODE),g=decoded(OAuthStoreKey.Kind.GRANT);
   assertEquals("COMPLETED",interaction.text("status"));assertEquals("UNUSED",c.text("status"));assertEquals("PENDING",g.text("status"));
-  assertEquals(OAuthServerCredential.codeDigest(code),g.text("codeId"));assertEquals(g.text("id"),c.text("grantId"));
+  assertEquals(OAuthServerCredential.codeDigest(code),g.text("originId"));assertEquals("authorization_code",g.text("origin"));assertEquals(REDIRECT,g.text("redirect"));assertThrows(IllegalArgumentException.class,()->c.text("redirect"));assertEquals(g.text("id"),c.text("grantId"));
   assertEquals(Set.of("read"),g.scopes(LIMITS));assertEquals("subject",g.text("subject"));assertTrue(g.refresh());
   var s=this.coordinator.begin(deadline());assertTrue(c.matchesIssuer(s.issuer()));assertTrue(g.matchesIssuer(s.issuer()));
   assertTrue(c.matchesSubject(s.subject("subject")));assertTrue(g.matchesSubject(s.subject("subject")));
@@ -160,7 +164,7 @@ final class OAuthAuthorizationLedgerTests {
  @Test void denialConsumesInteractionWithoutSubjectCodeOrGrant() {
   assertEquals(OAuthStoreCommitStatus.COMMITTED,this.coordinator.initializeFreshIssuer(deadline()).getStatus());String handle=begin();
   assertEquals(Optional.empty(),complete(handle,OAuthAuthorizationDecision.deniedInstance()));
-  assertEquals(2,this.store.rows.size());assertEquals("COMPLETED",decoded(OAuthStoreKey.Kind.INTERACTION).text("status"));invalid(()->approved(handle));
+  assertEquals(2,this.store.rows.size());assertEquals("COMPLETED",decoded(OAuthStoreKey.Kind.INTERACTION).text("status"));alreadyCompleted(()->approved(handle));
  }
  @Test void emptyExplicitScopeDecisionIsCommittedDenial() {
   initialized();String handle=begin();assertEquals(Optional.empty(),complete(handle,decision("unregistered",Set.of(),true)));
@@ -168,15 +172,17 @@ final class OAuthAuthorizationLedgerTests {
  }
  @Test void duplicateApprovalCannotReemitOrCreateSecondGrant() {
   initialized();String handle=begin();approved(handle);int size=this.store.rows.size(),commits=this.store.commits;
-  invalid(()->approved(handle));invalid(()->this.second.resume(handle,BROWSER,client(),deadline()));
+  alreadyCompleted(()->approved(handle));alreadyCompleted(()->this.second.resume(handle,BROWSER,client(),deadline()));
+  // Only the browser that owns the interaction learns that it is already completed.
+  invalid(()->this.first.complete(handle,OTHER,client(),resources(),decision("subject",Set.of("read"),true),deadline()));
   assertEquals(size,this.store.rows.size());assertEquals(commits,this.store.commits);
  }
  @Test void twoCompletersHaveOneWinnerAndNoSuccessRetry() {
   initialized();String handle=begin();String[] winner=new String[1];this.store.beforeCommit=()->winner[0]=this.second.complete(handle,BROWSER,client(),resources(),decision("subject",Set.of("read"),true),deadline()).orElseThrow();
-  invalid(()->approved(handle));assertNotNull(winner[0]);assertEquals(1,this.store.rows.keySet().stream().filter(k->k.getKind()==OAuthStoreKey.Kind.CODE).count());
+  alreadyCompleted(()->approved(handle));assertNotNull(winner[0]);assertEquals(1,this.store.rows.keySet().stream().filter(k->k.getKind()==OAuthStoreKey.Kind.CODE).count());
  }
  @Test void racingDenialPreventsApproval() {
-  initialized();String handle=begin();this.store.beforeCommit=()->assertEquals(Optional.empty(),this.second.complete(handle,BROWSER,client(),resources(),OAuthAuthorizationDecision.deniedInstance(),deadline()));invalid(()->approved(handle));
+  initialized();String handle=begin();this.store.beforeCommit=()->assertEquals(Optional.empty(),this.second.complete(handle,BROWSER,client(),resources(),OAuthAuthorizationDecision.deniedInstance(),deadline()));alreadyCompleted(()->approved(handle));
  }
  @Test void wrongBrowserAndRandomHandleCannotPoisonConsent() {
   initialized();String handle=begin();int commits=this.store.commits;
@@ -203,18 +209,29 @@ final class OAuthAuthorizationLedgerTests {
   OAuthAuthorizationDecision wrong=OAuthAuthorizationDecision.withSubject("subject").authorizedScopesByResource(Map.of("urn:other",Set.of("read"))).build();assertEquals(OAuthServerAdmissionFailure.Reason.CONFIGURATION,assertThrows(OAuthServerAdmissionFailure.class,()->complete(handle,wrong)).reason());
   assertEquals(OAuthServerAdmissionFailure.Reason.CONFIGURATION,assertThrows(OAuthServerAdmissionFailure.class,()->this.first.complete(handle,BROWSER,client(),Map.of(RESOURCE,Set.of("write")),decision("subject",Set.of("read"),false),deadline())).reason());assertNotNull(approved(handle));
  }
- @TestFactory @NonNull Stream<@NonNull DynamicTest> clientSecurityChangesRejectResumeAndCompletion() {
-  List<OAuthServerClientRegistration> changed=List.of(client("v2",true,Set.of("read","write"),REDIRECT,false),client("v1",false,Set.of("read","write"),REDIRECT,false),
-   client("v1",true,Set.of("read"),REDIRECT,false),client("v1",true,Set.of("read","write"),REDIRECT.replace("%2f","%2F"),false),client("v1",true,Set.of("read","write"),REDIRECT,true));
-  return java.util.stream.IntStream.range(0,changed.size()).mapToObj(i->DynamicTest.dynamicTest("security-field-"+i,()->{
-   initialized();String handle=begin();var current=changed.get(i);invalid(()->this.first.resume(handle,BROWSER,current,deadline()));
-   invalid(()->this.first.complete(handle,BROWSER,current,resources(),decision("subject",Set.of("read"),true),deadline()));assertNotNull(approved(handle));this.store.resetClosedFixture();
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> aClientThatNoLongerMatchesTheRequestCannotResumeOrComplete() {
+  List<OAuthServerClientRegistration> changed=List.of(client("v2",true,Set.of("read","write"),REDIRECT,false),
+   client("v1",true,Set.of("read"),REDIRECT,false),client("v1",true,Set.of("read","write"),REDIRECT.replace("%2f","%2F"),false));
+  return java.util.stream.IntStream.range(0,changed.size()).mapToObj(i->DynamicTest.dynamicTest("changed-"+i,()->{
+   initialized();String handle=begin();var current=changed.get(i);
+   for(Executable call:List.<Executable>of(()->this.first.resume(handle,BROWSER,current,deadline()),
+    ()->this.first.complete(handle,BROWSER,current,resources(),decision("subject",Set.of("read"),true),deadline())))
+    assertEquals(i==2?OAuthServerAdmissionFailure.Reason.REDIRECT_NOT_TRUSTED:OAuthServerAdmissionFailure.Reason.INVALID_REQUEST,assertThrows(OAuthServerAdmissionFailure.class,call).reason());
+   assertNotNull(approved(handle));this.store.resetClosedFixture();
   }));
  }
- @Test void fingerprintIgnoresCollectionOrderAndDisplayTextOnly() {
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> aClientThatStillPermitsTheRequestCanResumeAndComplete() {
+  return Stream.of(false,true).map(confidential->DynamicTest.dynamicTest(confidential?"now confidential":"refresh withdrawn",()->{
+   initialized();String handle=begin();var current=client("v1",confidential,Set.of("read","write"),REDIRECT,confidential);
+   assertNotNull(this.first.resume(handle,BROWSER,current,deadline()));
+   assertTrue(this.first.complete(handle,BROWSER,current,resources(),decision("subject",Set.of("read"),true),deadline()).isPresent());
+   assertEquals(confidential,decoded(OAuthStoreKey.Kind.GRANT).refresh());this.store.resetClosedFixture();
+  }));
+ }
+ @Test void clientHashIgnoresCollectionOrderAndDisplayText() {
   var a=client();var b=OAuthServerClientRegistration.withClientId("client").redirectUris(a.getRedirectUris()).allowedScopesByResource(Map.of(RESOURCE,new java.util.LinkedHashSet<>(List.of("write","read"))))
    .configurationVersion("v1").refreshTokenPermitted(true).clientName("untrusted display").build();
-  assertEquals(OAuthAuthorizationRecord.clientFingerprint(a),OAuthAuthorizationRecord.clientFingerprint(b));
+  assertEquals(OAuthServerClientSelection.registered(a).clientHash(),OAuthServerClientSelection.registered(b).clientHash());
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> refreshRequiresAllThreeExplicitPermissions() {
   return Stream.of(0,1,2,3).map(i->DynamicTest.dynamicTest("refresh-permission-"+i,()->{
@@ -234,7 +251,7 @@ final class OAuthAuthorizationLedgerTests {
  @Test void unknownAfterCommittedApprovalNeverReturnsOrReemitsCode() {
   initialized();String handle=begin();this.store.unknownAfter=true;int commits=this.store.commits;
   failed(OAuthStoreFailure.Reason.COMMIT_OUTCOME_UNKNOWN,()->approved(handle));assertEquals(commits+1,this.store.commits);
-  this.store.unknownAfter=false;invalid(()->approved(handle));assertEquals("COMPLETED",decoded(OAuthStoreKey.Kind.INTERACTION).text("status"));
+  this.store.unknownAfter=false;alreadyCompleted(()->approved(handle));assertEquals("COMPLETED",decoded(OAuthStoreKey.Kind.INTERACTION).text("status"));
  }
  @Test void boundedConflictsHaveZeroWritesAndNoCodePublication() {
   initialized();String handle=begin();this.store.conflicts=8;int size=this.store.rows.size(),commits=this.store.commits;
@@ -309,6 +326,17 @@ final class OAuthAuthorizationLedgerTests {
   var r=retention();Instant family=NOW.plusSeconds(604800);assertEquals(family.plusSeconds(401).minusNanos(123456789),r.horizon(family));
   Instant firstToken=NOW.plusSeconds(300);assertEquals(firstToken.plusSeconds(401).minusNanos(123456789),r.horizon(firstToken));
   assertEquals(firstToken.plusSeconds(101).minusNanos(123456789),r.accessRetention(firstToken));assertEquals(Duration.ofMinutes(5),r.maximumAccessLifetime());
+ }
+ @Test void continuedAccessExpiryIsTheEarliestOfItsThreeLimitsOrAbsentBelowTheShortestLifetime() {
+  // Margin is 100 seconds. Limits: configured lifetime, stored maximum, stored horizon.
+  Duration configured=Duration.ofMinutes(5),shortest=Duration.ofSeconds(30);Instant whole=Instant.ofEpochSecond(1_000);
+  assertEquals(Optional.of(whole.plusSeconds(300)),retention().continuedAccessExpiry(whole,configured,Duration.ofMinutes(15),whole.plusSeconds(400)));
+  assertEquals(Optional.of(whole.plusSeconds(120)),retention().continuedAccessExpiry(whole,configured,Duration.ofMinutes(2),whole.plusSeconds(400)));
+  assertEquals(Optional.of(whole.plusSeconds(299)),retention().continuedAccessExpiry(whole,configured,configured,whole.plusSeconds(399)));
+  assertEquals(Optional.of(whole.plusSeconds(30)),retention().continuedAccessExpiry(whole,configured,configured,whole.plusSeconds(130)));
+  assertEquals(Optional.empty(),retention().continuedAccessExpiry(whole,configured,configured,whole.plusSeconds(129)));
+  assertEquals(Optional.empty(),retention().continuedAccessExpiry(whole,configured,configured,whole.minusSeconds(1)));
+  assertEquals(Optional.of(whole.plusSeconds(30)),retention().continuedAccessExpiry(whole.plusNanos(999_999_999),configured,shortest,whole.plusSeconds(1_000)));
  }
  @Test void retentionCeilingAndValidityFloorRemainDistinctAtNegativeEpochs() {
   Instant fraction=Instant.ofEpochSecond(-2,123);assertEquals(Instant.ofEpochSecond(-1),OAuthGrantRetention.retain(fraction));
@@ -391,7 +419,7 @@ final class OAuthAuthorizationLedgerTests {
   initialized();String handle=begin();var response=wireComplete(handle,decision("subject",Set.of("read"),true),1024);
   assertEquals(303,response.getStatusCode());String location=response.getLocationWithCredentials().orElseThrow().toString();
   assertTrue(location.startsWith(REDIRECT+"&code=rsc1_"));assertTrue(location.endsWith("&state=state+%2B%26%7E&iss=https%3A%2F%2Fissuer.example%2Ftenant"));
-  String code=location.substring(location.indexOf("code=")+5,location.indexOf("&state="));assertEquals(OAuthServerCredential.codeDigest(code),decoded(OAuthStoreKey.Kind.GRANT).text("codeId"));
+  String code=location.substring(location.indexOf("code=")+5,location.indexOf("&state="));assertEquals(OAuthServerCredential.codeDigest(code),decoded(OAuthStoreKey.Kind.GRANT).text("originId"));
   assertFalse(response.getHeaders().containsKey("Location"));assertEquals(0,response.toHttpBodyWithCredentials().length);assertEquals(List.of("no-referrer"),response.getHeaders().get("Referrer-Policy"));
   byte[] before=response.wireHeaders();this.clock.time=NOW.plusSeconds(9999); this.store.authorityNow=this.clock.time;assertArrayEquals(before,response.wireHeaders());assertEquals(location,response.getLocationWithCredentials().orElseThrow().toString());
  }
@@ -419,12 +447,12 @@ final class OAuthAuthorizationLedgerTests {
   assertEquals("PENDING",decoded(OAuthStoreKey.Kind.INTERACTION).text("status"));this.store.unknownBefore=false;this.store.unknownAfter=true;
   failed(OAuthStoreFailure.Reason.COMMIT_OUTCOME_UNKNOWN,()->wireComplete(handle,decision("subject",Set.of("read"),true),1024));
   assertEquals("COMPLETED",decoded(OAuthStoreKey.Kind.INTERACTION).text("status"));this.store.unknownAfter=false;
-  invalid(()->wireComplete(handle,decision("subject",Set.of("read"),true),1024));
+  alreadyCompleted(()->wireComplete(handle,decision("subject",Set.of("read"),true),1024));
  }
  @Test void conflictsPrepareFreshCodeAndExposeOnlyTheCommittedOne() {
   initialized();String handle=begin();this.store.conflicts=2;int commits=this.store.commits;var response=wireComplete(handle,decision("subject",Set.of("read"),true),1024);
   assertEquals(commits+3,this.store.commits);String query=response.getLocationWithCredentials().orElseThrow().getRawQuery();String code=query.substring(query.indexOf("code=")+5,query.indexOf("&state="));
-  assertEquals(OAuthServerCredential.codeDigest(code),decoded(OAuthStoreKey.Kind.GRANT).text("codeId"));
+  assertEquals(OAuthServerCredential.codeDigest(code),decoded(OAuthStoreKey.Kind.GRANT).text("originId"));
  }
  @Test void browserOrClientMismatchCannotEmitRedirectOrConsume() {
   initialized();String handle=begin();int commits=this.store.commits;

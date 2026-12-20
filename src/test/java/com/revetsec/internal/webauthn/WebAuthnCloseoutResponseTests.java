@@ -52,9 +52,9 @@ final class WebAuthnCloseoutResponseTests {
 
     @Test void rootIdentityAndAttachmentTypeBranchesRejectBeforeSignatureUse() throws Exception {
         String valid = assertionJson(CREDENTIAL_ID, assertionData(), new byte[] {1}, USER_HANDLE);
-        assertArrayEquals(CREDENTIAL_ID, decoder().parseAssertion(json(valid), CHALLENGE).credentialId());
+        assertArrayEquals(CREDENTIAL_ID, decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, json(valid), CHALLENGE).credentialId());
         for (String attachment : java.util.List.of("null", "\"platform\"", "\"" + "x".repeat(64) + "\""))
-            assertArrayEquals(CREDENTIAL_ID, decoder().parseAssertion(json(valid.substring(0,valid.length()-1)
+            assertArrayEquals(CREDENTIAL_ID, decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, json(valid.substring(0,valid.length()-1)
                     + ",\"authenticatorAttachment\":"+attachment+"}"),CHALLENGE).credentialId());
         for (String bad : java.util.List.of("[]", valid.replace("\"type\":\"public-key\"", "\"type\":true"),
                 valid.replace("\"rawId\":\"AQID\"", "\"rawId\":true"),
@@ -69,15 +69,15 @@ final class WebAuthnCloseoutResponseTests {
     @Test void registrationAlgorithmAndTransportFacetsHaveExplicitTypeAndLengthRejections() throws Exception {
         byte[] auth=registrationData(CREDENTIAL_ID);
         String valid=registrationJson(CREDENTIAL_ID,auth,attestation(auth));
-        assertArrayEquals(CREDENTIAL_ID, decoder().parseRegistration(json(valid), CHALLENGE).credentialId());
+        assertArrayEquals(CREDENTIAL_ID, decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, json(valid), CHALLENGE).data().credentialId());
         for (String algorithm : java.util.List.of("true", "0", "-257", "1.5", "2147483648", "-48", "-49", "-50"))
             rejectRegistration(valid.replace("\"publicKeyAlgorithm\":-7", "\"publicKeyAlgorithm\":"+algorithm));
         for (String transports : java.util.List.of("true", "[true]", "[\""+"x".repeat(65)+"\"]",
                 "["+String.join(",",java.util.Collections.nCopies(17,"\"usb\""))+"]"))
             rejectRegistration(valid.replace("[\"internal\"]",transports));
-        assertArrayEquals(CREDENTIAL_ID,decoder().parseRegistration(json(valid.replace("[\"internal\"]","[]")),CHALLENGE).credentialId());
+        assertArrayEquals(CREDENTIAL_ID,decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, json(valid.replace("[\"internal\"]","[]")),CHALLENGE).data().credentialId());
         String optional=valid.replace("\"transports\":[\"internal\"]", "\"transports\":[\"internal\"],\"publicKey\":\"AQ\"");
-        assertArrayEquals(CREDENTIAL_ID,decoder().parseRegistration(json(optional),CHALLENGE).credentialId());
+        assertArrayEquals(CREDENTIAL_ID,decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, json(optional),CHALLENGE).data().credentialId());
         rejectRegistration(optional.replace("\"publicKey\":\"AQ\"","\"publicKey\":true"));
     }
 
@@ -101,11 +101,11 @@ final class WebAuthnCloseoutResponseTests {
     }
 
     private static void rejectRegistration(@NonNull String body) {
-        assertThrows(WebAuthnResponseException.class, () -> decoder().parseRegistration(json(body), CHALLENGE));
+        assertThrows(WebAuthnResponseException.class, () -> decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, json(body), CHALLENGE));
     }
 
     private static void rejectAssertion(@NonNull String body) {
-        assertThrows(WebAuthnResponseException.class, () -> decoder().parseAssertion(json(body), CHALLENGE));
+        assertThrows(WebAuthnResponseException.class, () -> decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, json(body), CHALLENGE));
     }
 
     private static @NonNull String registrationJson(byte @NonNull [] id, byte @NonNull [] auth,

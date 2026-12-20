@@ -66,6 +66,8 @@ public enum SealedStateType {
  AS_CLIENT_METADATA_CACHE("revetsec/as-client-metadata-cache/v1"),
  /** Authenticated WebAuthn authoritative-store records, separate from application and issuer state. */
  WEBAUTHN_RECORD("revetsec/webauthn-record/v1"),
+ /** A passkey sign-in that waits for another factor; it opens as neither a store record nor a proof. */
+ WEBAUTHN_SIGN_IN("revetsec/webauthn-sign-in/v1"),
  /** Permanent TOTP authoritative records, never interchangeable with expiring application state. */
  TOTP_RECORD("revetsec/totp-record/v1");
 

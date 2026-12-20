@@ -35,15 +35,17 @@ final class WebAuthnAssertionSignature {
 
     private WebAuthnAssertionSignature() { }
 
+    /** Repeats the authenticator-data checks under the same user-verification rule that the response parser applied. */
     static @NonNull Check verify(byte @NonNull [] storedKeyCbor, byte @NonNull [] authenticatorData,
-                                 byte @NonNull [] clientDataJson, byte @NonNull [] signature,
-                                 byte @NonNull [] expectedRpIdHash) throws WebAuthnCborException {
+            byte @NonNull [] clientDataJson, byte @NonNull [] signature, byte @NonNull [] expectedRpIdHash,
+            boolean userVerificationRequired) throws WebAuthnCborException {
         requireNonNull(storedKeyCbor);
         requireNonNull(authenticatorData);
         requireNonNull(clientDataJson);
         requireNonNull(signature);
         requireNonNull(expectedRpIdHash);
-        WebAuthnAuthenticatorData.parseAssertion(authenticatorData, expectedRpIdHash);
+        WebAuthnAuthenticatorData.parseAssertion(authenticatorData, expectedRpIdHash, userVerificationRequired,
+                WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES);
         if (clientDataJson.length < 1 || clientDataJson.length > MAXIMUM_CLIENT_DATA_BYTES)
             throw new WebAuthnCborException();
         if (signature.length < 1 || signature.length > MAXIMUM_SIGNATURE_BYTES) return Check.MALFORMED_SIGNATURE;

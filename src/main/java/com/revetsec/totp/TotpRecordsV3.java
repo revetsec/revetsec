@@ -17,6 +17,7 @@
 package com.revetsec.totp;
 
 import com.revetsec.StateSealer;
+import com.revetsec.internal.Limits;
 import com.revetsec.internal.crypto.SealedStateAccess;
 import com.revetsec.internal.crypto.EntropySource;
 import com.revetsec.internal.crypto.TotpPrimitives;
@@ -168,7 +169,8 @@ final class TotpRecordsV3 {
 		out.writeBoolean(account.active != null);
 		TotpRecordState.Active active = account.active;
 		if (active != null) {
-			text(out, active.factorId); blob(out, active.secret); instant(out, active.enrolledAt); out.writeLong(active.usedStep);
+			text(out, active.factorId); importedSecret(active.secret.length);
+			out.writeInt(active.secret.length); out.write(active.secret); instant(out, active.enrolledAt); out.writeLong(active.usedStep);
 		}
 		out.writeBoolean(account.pending != null);
 		TotpRecordState.Pending pending = account.pending;
@@ -191,7 +193,9 @@ final class TotpRecordsV3 {
 		try {
 			if (flag(in)) {
 				String factorId = identifier(in);
-				byte[] secret = blob(in, 20);
+				int length = in.readInt(); importedSecret(length);
+				if (length > in.available()) throw invalid();
+				byte[] secret = in.readNBytes(length);
 				boolean transferred = false;
 				try {
 					Instant enrolled = instant(in);
@@ -266,6 +270,11 @@ final class TotpRecordsV3 {
 		byte[] bytes = in.readNBytes(length);
 		try { return StrictUtf8.decode(bytes); } catch (EncodingException failure) { throw invalid(); }
 		finally { Arrays.fill(bytes, (byte) 0); }
+	}
+	/** An enrolled secret has 20 bytes; only an imported one may have another length. */
+	private static void importedSecret(int length) throws IOException {
+		if (length < Limits.TOTP_IMPORTED_SECRET_BYTES.getFloor()
+				|| length > Limits.TOTP_IMPORTED_SECRET_BYTES.getCap()) throw invalid();
 	}
 	private static void blob(@NonNull DataOutputStream out, byte @NonNull [] bytes) throws IOException {
 		if (bytes.length != 20 && bytes.length != 32) throw invalid();

@@ -83,17 +83,17 @@ final class JwksTests {
 				}));
 	}
 
-	// The default limits of a remote source apply: 100 keys counting every element, and 256 KiB of UTF-8.
+	// The default limits of a remote source apply: 500 keys counting every element, and 1 MiB of UTF-8.
 	@Test
 	@SuppressWarnings("NullAway")
-	void theDefaultLimitsAre100KeysAnd256KiB() {
-		Assertions.assertEquals(List.of(), JwtFixtures.assertParsedJwks(TestJwk.keySet(Collections.nCopies(100, OCT)))
+	void theDefaultLimitsAre500KeysAnd1MiB() {
+		Assertions.assertEquals(List.of(), JwtFixtures.assertParsedJwks(TestJwk.keySet(Collections.nCopies(500, OCT)))
 				.getKeys());
 		Assertions.assertEquals(JoseException.Reason.KEY_SET, Assertions.assertInstanceOf(JwksParseResult.Rejected.class,
-				Jwks.fromJsonResult(TestJwk.keySet(Collections.nCopies(101, OCT)))).getReason());
+				Jwks.fromJsonResult(TestJwk.keySet(Collections.nCopies(501, OCT)))).getReason());
 
 		String base = "{\"keys\":[" + RSA + "],\"pad\":\"\"}";
-		int limit = 256 * 1024;
+		int limit = 1024 * 1024;
 		String atLimit = base.replace("\"pad\":\"\"", "\"pad\":\"" + "a".repeat(limit - base.length()) + "\"");
 		Assertions.assertEquals(limit, atLimit.getBytes(StandardCharsets.UTF_8).length);
 		Assertions.assertEquals(1, JwtFixtures.assertParsedJwks(atLimit).getKeys().size());

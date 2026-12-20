@@ -36,12 +36,13 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Independent split/byte-stream/CharsetDecoder oracle. Does not use product form, UTF-8 or MIME parsers. */
 final class IssuerIngressFuzzModel {
 	private static final @NonNull Set<@NonNull String> NAMES = Set.of("response_type", "client_id", "redirect_uri", "scope", "state",
-		"code_challenge", "code_challenge_method", "resource", "grant_type", "code", "code_verifier", "refresh_token", "token",
+		"code_challenge", "code_challenge_method", "resource", "grant_type", "code", "code_verifier", "refresh_token", "assertion", "token",
 		"token_type_hint", "client_secret", "client_assertion", "client_assertion_type", "request", "request_uri", "response_mode",
 		"authorization_details", "username", "password");
-	private static final @NonNull Set<@NonNull String> FORBIDDEN = Set.of("client_secret", "client_assertion", "client_assertion_type",
-		"request", "request_uri", "authorization_details", "username", "password");
+	private static final @NonNull Set<@NonNull String> FORBIDDEN = Set.of("request", "request_uri", "authorization_details",
+		"username", "password");
 	private static final @NonNull OAuthServerIngressLimits LIMITS = new OAuthServerIngressLimits(1024, 1024, 1024, 128, 256, 2, 2, 2, 32);
+	private static final @NonNull String MACHINE = "grant_type=client_credentials";
 	private IssuerIngressFuzzModel() { }
 	static void run(byte @NonNull [] input) throws Exception {
 		Wire wire = wire(input);
@@ -57,8 +58,42 @@ final class IssuerIngressFuzzModel {
 			assertNotNull(expected, "issuer admitted a request the independent grammar rejected");
 			for (String name : NAMES) assertEquals(expected.get(name), actual.value(name), "decoded recognized value: " + name);
 			assertEquals(expected.get("@authorization"), actual.authorization(), "raw Authorization occurrence must remain exact");
+			OAuthServerRequest.ClientAssertion assertion = actual.clientAssertion();
+			assertEquals(expected.get("@client_assertion"), assertion == null ? null : assertion.value(), "the assertion itself");
+			byte[] secret = actual.clientSecret(); String expectedSecret = expected.get("@client_secret");
+			assertEquals(expectedSecret, secret == null ? null : strict(secret), "secret from the form body");
+			assertEquals(expected.containsKey("@client_assertion") ? OAuthServerClientIdentity.Method.PRIVATE_KEY_JWT
+				: expectedSecret != null || actual.authorization() != null ? OAuthServerClientIdentity.Method.CLIENT_SECRET
+				: OAuthServerClientIdentity.Method.NONE, actual.clientMethod(), "one authentication method");
+			if (wire.endpoint() == OAuthServerRequest.Endpoint.TOKEN) for (boolean machines : new boolean[] {true, false})
+				assertEquals(grant(expected, machines), requested(actual, machines), "the grant, or why the request has none");
+			actual.close(); secret = actual.clientSecret();
+			if (secret != null) assertArrayEquals(new byte[secret.length], secret, "a closed request keeps no secret");
 			assertEquals(wire.endpoint(), actual.endpoint());
 		}
+	}
+	/** What the issuer decides. @param machines whether it offers client_credentials */
+	private static @NonNull String requested(@NonNull OAuthServerRequest request, boolean machines) {
+		Set<OAuthServerGrant> users = Set.of(OAuthServerGrant.AUTHORIZATION_CODE, OAuthServerGrant.REFRESH_TOKEN);
+		Set<OAuthServerGrant> all = Set.of(OAuthServerGrant.AUTHORIZATION_CODE, OAuthServerGrant.REFRESH_TOKEN, OAuthServerGrant.CLIENT_CREDENTIALS);
+		try { return OAuthServerGrant.requested(request, machines ? all : users).wireName(); }
+		catch (OAuthServerAdmissionFailure failure) { return failure.reason().name(); }
+	}
+	/** RFC 6749 sections 4.1.3, 4.4.2 and 6 and RFC 7636 section 4.5. A credential of another grant makes a request ambiguous. */
+	private static @NonNull String grant(@NonNull Map<@NonNull String, @NonNull String> fields, boolean machines) {
+		String type = fields.getOrDefault("grant_type", ""), verifier = fields.getOrDefault("code_verifier", "");
+		if (type.isEmpty()) return "INVALID_REQUEST";
+		List<String> foreign, needed;
+		if (type.equals("authorization_code")) { foreign = List.of("refresh_token", "assertion"); needed = List.of("code", "code_verifier", "resource"); }
+		else if (type.equals("refresh_token")) { foreign = List.of("code", "assertion"); needed = List.of("refresh_token", "resource"); }
+		else if (type.equals("client_credentials") && machines) { foreign = List.of("code", "redirect_uri", "code_verifier", "refresh_token", "assertion"); needed = List.of(); }
+		else return "UNSUPPORTED_GRANT_TYPE";
+		if (foreign.stream().anyMatch(name -> !fields.getOrDefault(name, "").isEmpty())) return "INVALID_REQUEST";
+		for (String name : needed) {
+			if (fields.getOrDefault(name, "").isEmpty()) return name.equals("code_verifier") ? "PKCE_REQUIRED" : "INVALID_REQUEST";
+			if (name.equals("code_verifier") && !verifier.matches("[A-Za-z0-9._~-]{43,128}")) return "INVALID_REQUEST";
+		}
+		return type;
 	}
 	private static @NonNull Wire wire(byte @NonNull [] input) {
 		OAuthServerRequest.Endpoint endpoint = OAuthServerRequest.Endpoint.values()[M6FuzzOracle.choice(input, 0, 4)];
@@ -69,7 +104,7 @@ final class IssuerIngressFuzzModel {
 		String form = auth ? "client_id=client&response_type=code&state=a%2Bb+c&resource=https%3A%2F%2Fresource.example%2Fmcp" : "grant_type=authorization_code&client_id=client&code=synthetic&resource=synthetic";
 		String query = auth ? form : null;
 		byte[] body = auth ? new byte[0] : form.getBytes(StandardCharsets.UTF_8);
-		int style = M6FuzzOracle.choice(input, 2, 18);
+		int style = M6FuzzOracle.choice(input, 2, 36);
 		String changed = switch (style) {
 			case 1 -> form + "&ext=" + extension;
 			case 2 -> form + "&client%5Fid=again";
@@ -84,6 +119,24 @@ final class IssuerIngressFuzzModel {
 			case 11 -> form + "&unknown=%F0%9F%92%A9&scope=read+write";
 			case 12 -> extension;
 			case 17 -> "&&" + form + "&&empty&unknown=one=two&";
+			case 18 -> form + "&client%5Fsecret=a%2Bb+c%E2%82%AC";
+			case 19 -> form + "&client_secret=";
+			case 20 -> form + "&client_secret=one&client%5fsecret=two";
+			case 21 -> form + "&client_assertion=header.payload.signature&client_assertion_type=type";
+			case 22 -> form + "&client_secret=one&client_assertion=header.payload.signature&client_assertion_type=type";
+			case 23 -> MACHINE;
+			case 24 -> MACHINE + "&client_id=client&client_secret=one&scope=scim";
+			case 25 -> MACHINE + "&code=x";
+			case 26 -> MACHINE + "&redirect_uri=x";
+			case 27 -> MACHINE + "&code_verifier=x";
+			case 28 -> MACHINE + "&refresh_token=x";
+			case 29 -> MACHINE + "&assertion=x";
+			case 30 -> MACHINE + "&code=&redirect_uri=&code_verifier=&refresh_token=&assertion=&scope=&resource=";
+			case 31 -> MACHINE + "+";
+			case 32 -> MACHINE + "&" + extension;
+			case 33 -> "grant_type=" + extension;
+			case 34 -> form + "&code_verifier=" + "v".repeat(43);
+			case 35 -> "grant_type=refresh_token&client_id=client&refresh_token=x&resource=y";
 			default -> form;
 		};
 		if (auth) query = changed;
@@ -148,11 +201,23 @@ final class IssuerIngressFuzzModel {
 		for (String text : List.of(query, body)) for (String field : text.split("&", -1)) if (!field.isEmpty() && ++fields > 128) throw new Rejected();
 		fields(query, result, !auth);
 		fields(body, result, false);
+		methods(wire.endpoint(), result, selected.containsKey("authorization"));
 		String state = result.get("state");
 		if (auth && state != null && state.codePoints().anyMatch(c -> c < 32 || c > 126)) throw new Rejected();
 		String authorization = selected.get("authorization");
 		if (authorization != null) result.put("@authorization", authorization);
 		return result;
+	}
+	/** RFC 6749 section 2.3: at most one client authentication method, each only where the issuer reads it. */
+	private static void methods(OAuthServerRequest.@NonNull Endpoint endpoint, @NonNull Map<@NonNull String, @NonNull String> result, boolean header) throws Rejected {
+		boolean reads = endpoint == OAuthServerRequest.Endpoint.TOKEN || endpoint == OAuthServerRequest.Endpoint.REVOCATION;
+		String secret = result.remove("client_secret"), assertion = result.remove("client_assertion"), type = result.remove("client_assertion_type");
+		if (secret != null && (!reads || secret.isEmpty())) throw new Rejected();
+		for (String part : Arrays.asList(assertion, type))
+			if (assertion != null || type != null) if (!reads || part == null || part.isEmpty() || part.codePoints().anyMatch(Character::isISOControl)) throw new Rejected();
+		if ((header ? 1 : 0) + (secret != null ? 1 : 0) + (assertion != null ? 1 : 0) > 1) throw new Rejected();
+		if (secret != null) result.put("@client_secret", secret);
+		if (assertion != null) result.put("@client_assertion", assertion);
 	}
 	private static void fields(@NonNull String raw, @NonNull Map<@NonNull String, @NonNull String> result, boolean postQuery) throws Rejected {
 		for (String field : raw.split("&", -1)) {
@@ -160,6 +225,8 @@ final class IssuerIngressFuzzModel {
 			int equals = field.indexOf('=');
 			String name = decode(equals < 0 ? field : field.substring(0, equals));
 			String value = equals < 0 ? "" : field.substring(equals + 1);
+			// The secret never passes through a String in the issuer, so it must arrive as ASCII.
+			if (name.equals("client_secret") && value.chars().anyMatch(c -> c > 127)) throw new Rejected();
 			if (NAMES.contains(name) && (postQuery || result.containsKey(name) || FORBIDDEN.contains(name)
 				|| name.equals("state") && value.length() > 128 || name.equals("client_id") && value.length() > 256)) throw new Rejected();
 			String decoded = decode(value);

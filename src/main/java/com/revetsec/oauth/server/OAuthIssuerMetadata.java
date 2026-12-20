@@ -31,42 +31,46 @@ import static java.util.Objects.requireNonNull;
 
 /**
  * RFC 8414 trusted configuration with one outgoing HTTP cache max-age for metadata and JWKS responses.
- * No Host/Forwarded inference, OP, DCR, ID token or unimplemented CIMD advertisement.
+ * {@link OAuthIssuerCapabilities} decides what it advertises. No Host/Forwarded inference, OP, DCR or ID token.
  */
 final class OAuthIssuerMetadata {
  private final @NonNull URI wellKnown;
  private final @NonNull JsonObject metadata;
  private final @NonNull Duration publicMetadataHttpCacheMaxAge;
  private final int bodyCap,headerCap;
- OAuthIssuerMetadata(@NonNull URI issuer,@NonNull URI authorization,@NonNull URI token,@NonNull URI jwks,
-   @Nullable URI revocation,@Nullable URI introspection,boolean refresh,boolean insecureLoopback,
+ OAuthIssuerMetadata(@NonNull URI issuer,@Nullable URI authorization,@NonNull URI token,@NonNull URI jwks,
+   @Nullable URI revocation,@Nullable URI introspection,@NonNull OAuthIssuerCapabilities capabilities,boolean insecureLoopback,
    @NonNull Set<@NonNull String> scopes,@NonNull Duration publicMetadataHttpCacheMaxAge,int bodyCap,int headerCap) {
-  this(issuer,authorization,token,jwks,revocation,introspection,refresh,insecureLoopback,scopes,publicMetadataHttpCacheMaxAge,bodyCap,headerCap,false);
- }
- OAuthIssuerMetadata(@NonNull URI issuer,@NonNull URI authorization,@NonNull URI token,@NonNull URI jwks,
-   @Nullable URI revocation,@Nullable URI introspection,boolean refresh,boolean insecureLoopback,
-   @NonNull Set<@NonNull String> scopes,@NonNull Duration publicMetadataHttpCacheMaxAge,int bodyCap,int headerCap,boolean cimd) {
-  endpoint(issuer,insecureLoopback);endpoint(authorization,insecureLoopback);endpoint(token,insecureLoopback);endpoint(jwks,insecureLoopback);
+  endpoint(issuer,insecureLoopback);endpoint(token,insecureLoopback);endpoint(jwks,insecureLoopback);
+  if((authorization!=null)!=capabilities.browserSignIn()) throw OAuthStoreFormat.invalid();
   if(issuer.getRawQuery()!=null || bodyCap<4096 || bodyCap>131072 || headerCap<1024 || headerCap>65536) throw OAuthStoreFormat.invalid();
   this.publicMetadataHttpCacheMaxAge=OAuthGrantRetention.duration(publicMetadataHttpCacheMaxAge,Duration.ZERO,Duration.ofMinutes(5));this.bodyCap=bodyCap;this.headerCap=headerCap;
   String path=issuer.getRawPath();if(path.endsWith("/")) path=path.substring(0,path.length()-1);
   this.wellKnown=URI.create(issuer.getScheme()+"://"+issuer.getRawAuthority()+"/.well-known/oauth-authorization-server"+path);
-  JsonObject.Builder builder=JsonObject.builder().put("issuer",issuer.toString()).put("authorization_endpoint",authorization.toString())
-   .put("token_endpoint",token.toString()).put("jwks_uri",jwks.toString()).put("response_types_supported",array(List.of("code")))
-   .put("grant_types_supported",array(refresh ? List.of("authorization_code","refresh_token") : List.of("authorization_code")))
-   .put("token_endpoint_auth_methods_supported",array(List.of("none","client_secret_basic")))
-   .put("code_challenge_methods_supported",array(List.of("S256"))).put("authorization_response_iss_parameter_supported",true);
+  JsonObject.Builder builder=JsonObject.builder().put("issuer",issuer.toString());
+  if(authorization!=null) { endpoint(authorization,insecureLoopback);builder.put("authorization_endpoint",authorization.toString()); }
+  builder.put("token_endpoint",token.toString()).put("jwks_uri",jwks.toString());
+  // Without an authorization endpoint there is no response type. RFC 8414 section 3.2 leaves out empty lists.
+  if(authorization!=null) builder.put("response_types_supported",array(List.of("code")));
+  builder.put("grant_types_supported",array(capabilities.grantTypes()));
+  if(!capabilities.grantProfiles().isEmpty()) builder.put("authorization_grant_profiles_supported",array(capabilities.grantProfiles()));
+  builder.put("token_endpoint_auth_methods_supported",array(capabilities.clientAuthenticationMethods()));
+  List<String> assertionAlgorithms=capabilities.clientAssertionAlgorithms();
+  if(!assertionAlgorithms.isEmpty()) builder.put("token_endpoint_auth_signing_alg_values_supported",array(assertionAlgorithms));
+  if(authorization!=null) builder.put("code_challenge_methods_supported",array(List.of("S256"))).put("authorization_response_iss_parameter_supported",true);
   requireNonNull(scopes);if(scopes.size()>OAuthServerConfiguration.MAXIMUM_CONFIGURATION_BYTES) throw OAuthStoreFormat.invalid();
-  int size=0;for(URI uri:List.of(issuer,authorization,token,jwks)) size=OAuthServerConfiguration.addBytes(size,uri.toString());
+  int size=0;for(URI uri:List.of(issuer,token,jwks)) size=OAuthServerConfiguration.addBytes(size,uri.toString());
+  if(authorization!=null) size=OAuthServerConfiguration.addBytes(size,authorization.toString());
   if(revocation!=null) size=OAuthServerConfiguration.addBytes(size,revocation.toString());
   if(introspection!=null) size=OAuthServerConfiguration.addBytes(size,introspection.toString());
   List<String> sorted=scopes.stream().sorted().toList();for(String scope:sorted) size=OAuthServerConfiguration.addBytes(size,OAuthServerConfiguration.scope(scope));
   if(!sorted.isEmpty()) builder.put("scopes_supported",array(sorted));
   if(revocation!=null) { endpoint(revocation,insecureLoopback);builder.put("revocation_endpoint",revocation.toString())
-    .put("revocation_endpoint_auth_methods_supported",array(List.of("none","client_secret_basic"))); }
+    .put("revocation_endpoint_auth_methods_supported",array(capabilities.clientAuthenticationMethods()));
+   if(!assertionAlgorithms.isEmpty()) builder.put("revocation_endpoint_auth_signing_alg_values_supported",array(assertionAlgorithms)); }
   if(introspection!=null) { endpoint(introspection,insecureLoopback);builder.put("introspection_endpoint",introspection.toString())
-    .put("introspection_endpoint_auth_methods_supported",array(List.of("client_secret_basic"))); }
-  if(cimd) builder.put("client_id_metadata_document_supported",true);
+    .put("introspection_endpoint_auth_methods_supported",array(capabilities.introspectionAuthenticationMethods())); }
+  if(capabilities.clientMetadataDocuments()) builder.put("client_id_metadata_document_supported",true);
   this.metadata=builder.build();
  }
  private static void endpoint(@NonNull URI value,boolean insecureLoopback) {

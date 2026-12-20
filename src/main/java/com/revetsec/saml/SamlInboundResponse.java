@@ -27,11 +27,13 @@ import java.security.PublicKey;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Arrays;
+import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NamedNodeMap;
@@ -41,6 +43,10 @@ import org.w3c.dom.NamedNodeMap;
  * with one XML parse. No result from this class is a signature verdict or may establish an application identity.
  */
 final class SamlInboundResponse {
+    private static final int MAXIMUM_ENTITY_ID_LENGTH = 2048;
+    private static final @NonNull Set<@NonNull String> ISSUER_ROOTS =
+            Set.of("Response", "LogoutRequest", "LogoutResponse");
+
     private SamlInboundResponse() { }
 
     static @NonNull Result parse(byte @NonNull [] body, @NonNull List<@NonNull String> contentTypes,
@@ -67,6 +73,22 @@ final class SamlInboundResponse {
             return new Rejected(Stage.STRUCTURE, "INVALID_RESPONSE_SHAPE");
         return new Accepted(parsedXml, ((SamlResponseStructure.Accepted) structured).getShape(),
                 relayState);
+    }
+
+    /**
+     * Reads the issuer a login or logout message claims, only so that the application can pick a connection.
+     * Nothing about the message has been verified. The parser bounds the work before any element is inspected.
+     */
+    static @NonNull Optional<@NonNull String> untrustedIssuer(byte @NonNull [] xml) {
+        if (!(SecureXmlParser.parseResponse(xml) instanceof SecureXmlParser.Result.Accepted accepted))
+            return Optional.empty();
+        Element root = accepted.getDocument().getDocumentElement();
+        if (root == null || !SamlResponseStructure.PROTOCOL.equals(root.getNamespaceURI())
+                || !ISSUER_ROOTS.contains(root.getLocalName())) return Optional.empty();
+        Element issuer = directChild(root, SamlResponseStructure.ASSERTION, "Issuer");
+        String value = issuer == null ? null : SamlServiceProvider.textOnly(issuer);
+        return value != null && PendingSamlAuthenticationCodec.fitsText(value, MAXIMUM_ENTITY_ID_LENGTH)
+                ? Optional.of(value) : Optional.empty();
     }
 
     /** Verify every signature on an unencrypted success response. Semantic SAML checks follow. */
@@ -145,24 +167,13 @@ final class SamlInboundResponse {
                 if (clearIds != 0) return new SignatureRejected("DECRYPTION");
                 // At least one enclosing signature was verified above, before looking inside EncryptedID.
                 // Keep the outer-Response proof separate: an Assertion signature does not enable CBC.
-                byte[] plaintext = XmlEncryptionDecryptor.decryptAfterSignatureVerification(encryptedId, decryptionKeys,
-                        response instanceof EnvelopedSignatureVerifier.Verified, allowCbc, random);
-                if (plaintext == null) return new SignatureRejected("DECRYPTION");
-                try {
-                    SecureXmlParser.Result parsedNameId = SecureXmlParser.parseResponse(plaintext);
-                    if (!(parsedNameId instanceof SecureXmlParser.Result.Accepted accepted))
-                        return new SignatureRejected("DECRYPTION");
-                    Element nameId = accepted.getDocument().getDocumentElement();
-                    if (nameId == null || !SamlResponseStructure.ASSERTION.equals(nameId.getNamespaceURI())
-                            || !"NameID".equals(nameId.getLocalName()))
-                        return new SignatureRejected("DECRYPTION");
-                    subject.replaceChild(inbound.parsed.getDocument().importNode(nameId, true), encryptedId);
-                    if (!uniqueIdentifiers(shape.getResponse())) return new SignatureRejected("DECRYPTION");
-                    SamlResponseStructure.Result rebuilt = SamlResponseStructure.inspect(inbound.parsed.getDocument());
-                    if (!(rebuilt instanceof SamlResponseStructure.Accepted valid))
-                        return new SignatureRejected("DECRYPTION");
-                    shape = valid.getShape();
-                } finally { Arrays.fill(plaintext, (byte) 0); }
+                if (openEncryptedId(encryptedId, decryptionKeys,
+                        response instanceof EnvelopedSignatureVerifier.Verified, allowCbc, random) == null)
+                    return new SignatureRejected("DECRYPTION");
+                SamlResponseStructure.Result rebuilt = SamlResponseStructure.inspect(inbound.parsed.getDocument());
+                if (!(rebuilt instanceof SamlResponseStructure.Accepted valid))
+                    return new SignatureRejected("DECRYPTION");
+                shape = valid.getShape();
             }
         }
         EnvelopedSignatureVerifier.Verified verifiedResponse = response instanceof EnvelopedSignatureVerifier.Verified covered
@@ -171,6 +182,31 @@ final class SamlInboundResponse {
                 ? covered : null;
         return new SignaturesVerified(shape, inbound.relayState, verifiedResponse, verifiedAssertion,
                 encrypted);
+    }
+
+    /**
+     * Decrypts one EncryptedID and puts its NameID in its place in the same document. Call this only after a
+     * configured peer's signature covering the EncryptedID has been verified; messageSigned says whether that
+     * signature covers the whole protocol message, which CBC requires. Every failure returns null. The returned
+     * element is a NameID by name only: the caller still applies every NameID check.
+     */
+    static @Nullable Element openEncryptedId(@NonNull Element encryptedId,
+            @NonNull List<@NonNull PrivateKey> decryptionKeys, boolean messageSigned, boolean allowCbc,
+            @NonNull SecureRandom random) {
+        byte[] plaintext = XmlEncryptionDecryptor.decryptAfterSignatureVerification(encryptedId, decryptionKeys,
+                messageSigned, allowCbc, random);
+        if (plaintext == null) return null;
+        try {
+            if (!(SecureXmlParser.parseResponse(plaintext) instanceof SecureXmlParser.Result.Accepted accepted))
+                return null;
+            Element nameId = accepted.getDocument().getDocumentElement();
+            if (nameId == null || !SamlResponseStructure.ASSERTION.equals(nameId.getNamespaceURI())
+                    || !"NameID".equals(nameId.getLocalName())) return null;
+            Document document = encryptedId.getOwnerDocument();
+            Element replacement = (Element) document.importNode(nameId, true);
+            encryptedId.getParentNode().replaceChild(replacement, encryptedId);
+            return uniqueIdentifiers(document.getDocumentElement()) ? replacement : null;
+        } finally { Arrays.fill(plaintext, (byte) 0); }
     }
 
     private static @Nullable Element directChild(@Nullable Element parent, @NonNull String namespace,

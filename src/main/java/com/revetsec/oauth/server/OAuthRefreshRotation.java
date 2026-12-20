@@ -60,21 +60,21 @@ final class OAuthRefreshRotation {
  }
  @NonNull OAuthTokenResponse rotate(@NonNull OAuthServerRequest request, @NonNull OAuthServerClientSelection clients,
    @NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> resources, @NonNull OAuthGrantPolicy policy, @NonNull Deadline deadline) {
-  OAuthServerAuthorizationAdmission.requireTokenGrant(request); requireNonNull(policy);
-  if (!request.required("grant_type").equals("refresh_token")) throw OAuthServerRequest.invalid();
+  OAuthServerGrant.REFRESH_TOKEN.requireFields(request); requireNonNull(policy);
   String refreshId;
   try { refreshId = OAuthServerCredential.refreshDigest(request.required("refresh_token")); }
   catch (IllegalArgumentException failure) { throw invalid(); }
   Map<String, Set<String>> server = OAuthServerConfiguration.resources(resources, this.limits.resources);
+  String resource = OAuthServerConfiguration.configuredResource(request.required("resource"), server.keySet());
   for (int attempt = 0; attempt < this.attempts; attempt++) {
-   Optional<OAuthServerClientSelection.Selected> clientSelection = clients.authenticate(request, server, deadline,
-     () -> admitMetadata(request, refreshId, deadline));
+   Optional<OAuthServerClientSelection.Authenticated> clientSelection = clients.authenticate(request, OAuthServerGrant.REFRESH_TOKEN, server, deadline,
+     (clientId, assertion) -> admitMetadata(clientId, assertion, resource, refreshId, deadline));
    if (clientSelection.isEmpty()) continue;
-   OAuthServerClientSelection.Selected selectedClient = clientSelection.orElseThrow();
+   OAuthServerClientSelection.Authenticated authenticated = clientSelection.orElseThrow();
+   OAuthServerClientSelection.Selected selectedClient = authenticated.selected();
    OAuthServerClientRegistration client = selectedClient.client();
-   String fingerprint = selectedClient.fingerprint();
    // Re-read after the external fetch so the commit uses a current atomic-store observation.
-   CredentialRead credentialRead = readCredential(refreshId, null, deadline);
+   CredentialRead credentialRead = readCredential(refreshId, null, authenticated.assertion(), deadline);
    OAuthStoreCoordinator.Session session = credentialRead.session();
    OAuthStoreKey refreshKey = this.codec.key(OAuthStoreKey.Kind.REFRESH_TOKEN, refreshId);
    OAuthAuthorizationRecord refresh = credentialRead.credential();
@@ -83,13 +83,11 @@ final class OAuthRefreshRotation {
    if (!refresh.sameLineage(grant) || !grant.refresh()
      || (!grant.text("status").equals("ACTIVE") && !grant.text("status").equals("REVOKED"))
      || !refresh.horizon().equals(grant.horizon()) || refresh.expires().isAfter(grant.expires())) throw new OAuthStoreFailure(CORRUPT_STATE);
-   // No destructive reuse action precedes fresh authentication and exact owner/security/resource binding.
-   if (!grant.text("clientId").equals(client.getClientId()) || !OAuthAuthorizationRecord.equalDigest(grant.text("clientHash"), fingerprint)
-     || !grant.text("resource").equals(request.required("resource"))) throw invalid();
+   // No destructive reuse action precedes fresh authentication and the owner and resource checks.
+   if (!selectedClient.owns(grant) || !grant.text("resource").equals(resource)) throw invalid();
    if (!refresh.matchesIssuer(session.issuer()) || !grant.matchesSubject(session.subject(grant.text("subject")))) throw invalid();
    Set<String> approved = grant.scopes(this.limits);
-   Set<String> selected = OAuthServerAuthorizationAdmission.selectScopes(grant.text("resource"), request.value("scope"), client,
-    Map.of(grant.text("resource"), approved), this.limits);
+   Set<String> selected = OAuthServerAuthorizationAdmission.selectScopes(request.value("scope"), approved, this.limits);
    boolean used = refresh.text("status").equals("USED");
    if (used == grant.text("refreshId").equals(refreshId)) {
     // A rotation can commit between the two row reads. Confirm the contradictory pair before
@@ -99,18 +97,20 @@ final class OAuthRefreshRotation {
    }
    session.requireBefore(refresh.retention()); session.requireBefore(grant.retention());
    if (used || grant.text("status").equals("REVOKED")) {
-    if (grant.text("status").equals("REVOKED")) { if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) throw invalid(); }
-    else if (terminate(session, grantKey, grant)) throw invalid();
+    if (grant.text("status").equals("REVOKED")) { if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) throw used ? reused() : invalid(); }
+    else if (terminate(session, grantKey, grant)) throw reused();
     continue;
    }
    if (!session.effectiveNow().isBefore(refresh.expires()) || !session.effectiveNow().isBefore(grant.expires())) throw invalid();
    session.requireBefore(refresh.expires()); session.requireBefore(grant.expires());
    Set<String> current = server.get(grant.text("resource"));
-   Instant requiredHorizon = prepared(() -> this.retention.accessRetention(grant.expires().plus(grant.maximumAccessLifetime())));
-   if (!this.refreshEnabled || !client.isRefreshTokenPermitted() || current == null || !current.containsAll(approved)
-     || this.accessLifetime.compareTo(grant.maximumAccessLifetime()) > 0 || requiredHorizon.isAfter(grant.horizon())) {
+   if (!this.refreshEnabled || current == null || !current.containsAll(approved)) {
     if (terminate(session, grantKey, grant)) throw invalid(); else continue;
    }
+   // The registration or document can change after consent. The token is refused while it no longer permits what the user
+   // approved; the grant stays, so a corrected registration works again.
+   if (!client.isRefreshTokenPermitted() || !selectedClient.permitsRedirect(grant.text("redirect"))
+     || !selectedClient.permitsScopes(resource, approved)) throw invalid();
    OAuthAuthorizationDecision decision = authorize(policy, grant, deadline);
    if (decision.isDenied()) { if (terminate(session, grantKey, grant)) throw invalid(); else continue; }
    Map<String, Set<String>> choices = decision.getAuthorizedScopesByResource(); Set<String> continuing = choices.get(grant.text("resource"));
@@ -121,7 +121,9 @@ final class OAuthRefreshRotation {
     if (terminate(session, grantKey, grant)) throw invalid(); else continue;
    }
    Instant issued = session.effectiveNow();
-   Instant expires = prepared(() -> OAuthGrantRetention.expiry(issued, this.accessLifetime));
+   // Raised settings shorten this token. They never end the grant or move the limits it stored at first redemption.
+   Instant expires = prepared(() -> this.retention.continuedAccessExpiry(issued, this.accessLifetime, grant.maximumAccessLifetime(),
+    grant.horizon())).orElseThrow(OAuthRefreshRotation::invalid);
    Instant accessRetention = prepared(() -> this.retention.accessRetention(expires));
    if (accessRetention.isAfter(grant.horizon())) throw new OAuthStoreFailure(CORRUPT_STATE);
    session.requireBefore(expires);
@@ -129,27 +131,29 @@ final class OAuthRefreshRotation {
    OAuthStoreKey nextKey = this.codec.key(OAuthStoreKey.Kind.REFRESH_TOKEN, nextId);
    String jti = prepared(this.codec::freshVersion); OAuthStoreKey accessKey = this.codec.key(OAuthStoreKey.Kind.ACCESS_TOKEN, jti);
    if (session.read(nextKey).isPresent() || session.read(accessKey).isPresent()) continue;
-   OAuthAuthorizationRecord nextGrant = prepared(() -> grant.rotated(nextId, this.limits, this.subjectLimit));
+   OAuthAuthorizationRecord nextGrant = prepared(() -> grant.rotated(nextId, this.limits, this.subjectLimit)
+    .issuedTo(selectedClient.clientHash(), this.limits, this.subjectLimit));
    Instant idle = prepared(() -> OAuthGrantRetention.expiry(issued, this.refreshIdle));
    Instant refreshExpiry = idle.isAfter(grant.expires()) ? grant.expires() : idle;
    List<OAuthStoreTransaction.Mutation> mutations = List.of(
     put(session, refreshKey, prepared(() -> refresh.refreshUsed(this.limits, this.subjectLimit))), put(session, grantKey, nextGrant),
     put(session, nextKey, prepared(() -> OAuthAuthorizationRecord.refresh(nextId, nextGrant, refreshExpiry, this.limits, this.subjectLimit))),
     put(session, accessKey, prepared(() -> OAuthAuthorizationRecord.access(jti, nextGrant, issued, expires, accessRetention, selected, this.limits, this.subjectLimit))));
-   OAuthTokenResponse response = prepareResponse(nextGrant, jti, issued, expires, selected, credential, deadline, session);
+   OAuthTokenResponse response = prepareResponse(request, nextGrant, jti, issued, expires, selected, credential, deadline, session);
    if (session.commit(mutations) == OAuthStoreCommitStatus.COMMITTED) return response;
   }
   throw new OAuthStoreFailure(UNAVAILABLE);
  }
  /** A retained replay is eligible only while it can still revoke its current active family. */
- private boolean admitMetadata(@NonNull OAuthServerRequest request, @NonNull String refreshId, @NonNull Deadline deadline) {
-  CredentialRead observed = readCredential(refreshId, request.required("client_id"), deadline);
+ private boolean admitMetadata(@NonNull String clientId, @Nullable OAuthOneUseAssertion assertion, @NonNull String resource,
+   @NonNull String refreshId, @NonNull Deadline deadline) {
+  CredentialRead observed = readCredential(refreshId, clientId, assertion, deadline);
   OAuthStoreCoordinator.Session session = observed.session();
   OAuthAuthorizationRecord refresh = observed.credential(), grant = observed.grant();
   if (!refresh.sameLineage(grant) || !grant.refresh()
     || (!grant.text("status").equals("ACTIVE") && !grant.text("status").equals("REVOKED"))
     || !refresh.horizon().equals(grant.horizon()) || refresh.expires().isAfter(grant.expires())) throw new OAuthStoreFailure(CORRUPT_STATE);
-  if (!grant.text("resource").equals(request.required("resource")) || !refresh.matchesIssuer(session.issuer())
+  if (!grant.text("resource").equals(resource) || !refresh.matchesIssuer(session.issuer())
     || !grant.matchesSubject(session.subject(grant.text("subject")))) throw invalid();
   boolean used = refresh.text("status").equals("USED");
   if (used == grant.text("refreshId").equals(refreshId)) {
@@ -164,8 +168,8 @@ final class OAuthRefreshRotation {
  private record CredentialRead(OAuthStoreCoordinator.@NonNull Session session, @NonNull OAuthAuthorizationRecord credential,
    @NonNull OAuthAuthorizationRecord grant) {}
  private @NonNull CredentialRead readCredential(@NonNull String refreshId, @Nullable String claimedClient,
-   @NonNull Deadline deadline) {
-  OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline);
+   @Nullable OAuthOneUseAssertion assertion, @NonNull Deadline deadline) {
+  OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline, assertion);
   OAuthStoreKey refreshKey = this.codec.key(OAuthStoreKey.Kind.REFRESH_TOKEN, refreshId);
   OAuthAuthorizationRecord refresh = read(session, refreshKey, false);
   OAuthStoreKey grantKey = this.codec.key(OAuthStoreKey.Kind.GRANT, refresh.text("grantId"));
@@ -182,9 +186,9 @@ final class OAuthRefreshRotation {
   catch (Throwable failure) { if (failure instanceof InterruptedException) Thread.currentThread().interrupt(); throw OAuthServerClientAdmission.failure(INFRASTRUCTURE); }
   OAuthServerClientAdmission.remaining(deadline); if (decision == null) throw OAuthServerClientAdmission.failure(INFRASTRUCTURE); return decision;
  }
- private @NonNull OAuthTokenResponse prepareResponse(@NonNull OAuthAuthorizationRecord grant, @NonNull String jti,
+ private @NonNull OAuthTokenResponse prepareResponse(@NonNull OAuthServerRequest request, @NonNull OAuthAuthorizationRecord grant, @NonNull String jti,
    @NonNull Instant issued, @NonNull Instant expires, @NonNull Set<@NonNull String> scopes, @Nullable String refresh, @NonNull Deadline deadline, OAuthStoreCoordinator.@NonNull Session session) {
-  try { return this.encoder.prepare(grant, jti, issued, expires, scopes, refresh, deadline, session); }
+  try { return this.encoder.prepare(request, grant, jti, issued, expires, scopes, refresh, deadline, session); }
   catch (VirtualMachineError fatal) { throw fatal; }
   catch (OAuthStoreFailure failure) {throw failure;}
   catch (OAuthServerException failure) {throw failure;}
@@ -209,5 +213,6 @@ final class OAuthRefreshRotation {
   try { return work.get(); } catch (VirtualMachineError fatal) { throw fatal; } catch (Throwable failure) { OAuthStoreCoordinator.preserveInterrupt(failure);throw new OAuthStoreFailure(CORRUPT_STATE); }
  }
  private static @NonNull OAuthServerAdmissionFailure invalid() { return OAuthServerClientAdmission.failure(INVALID_GRANT); }
+ private static @NonNull OAuthServerAdmissionFailure reused() { return OAuthServerClientAdmission.failure(REFRESH_REUSE); }
  @Override public @NonNull String toString() { return "OAuthRefreshRotation{<redacted>}"; }
 }

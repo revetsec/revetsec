@@ -138,7 +138,7 @@ final class WebAuthnRecordPayloadV2 {
 		int handleLength;
 		int keyLength = 0;
 		byte[] aaguid = new byte[16];
-		if (version == 3) {
+		if (version == WebAuthnCredentialRecordCodec.ACTIVE_VERSION) {
 			if (payload.length < 29 || payload.length > 2_140) throw new WebAuthnRecordException();
 			algorithm = reader.getShort();
 			counter = Integer.toUnsignedLong(reader.getInt());
@@ -147,7 +147,7 @@ final class WebAuthnRecordPayloadV2 {
 			idLength = Short.toUnsignedInt(reader.getShort());
 			handleLength = reader.get() & 0xff;
 			keyLength = Short.toUnsignedInt(reader.getShort());
-			if ((flags & ~7) != 0 || keyLength < 1 || keyLength > 1_024) throw new WebAuthnRecordException();
+			if ((flags & ~WebAuthnCredentialRecordCodec.KNOWN_FLAGS) != 0 || keyLength < 1 || keyLength > 1_024) throw new WebAuthnRecordException();
 		} else if (version == 2) {
 			if (payload.length < 6 || payload.length > 1_091) throw new WebAuthnRecordException();
 			idLength = Short.toUnsignedInt(reader.getShort());
@@ -162,20 +162,22 @@ final class WebAuthnRecordPayloadV2 {
 			reader.get(id).get(handle).get(publicKey);
 			WebAuthnStoreKey key = WebAuthnStoreKey.forCredential(address.namespace, address.rp, id);
 			address.requireKey(key);
-			if (version == 3) WebAuthnCredentialState.checked(id, handle, aaguid, publicKey,
-					algorithm, counter, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0);
+			if (version == WebAuthnCredentialRecordCodec.ACTIVE_VERSION)
+				WebAuthnCredentialRecordCodec.checked(id, handle, aaguid, publicKey, algorithm, counter, flags);
 			return new Inner(key, PERMANENT);
 		} finally { Arrays.fill(aaguid, (byte) 0); Arrays.fill(id, (byte) 0); Arrays.fill(handle, (byte) 0); Arrays.fill(publicKey, (byte) 0); }
 	}
 
 	private static @NonNull Inner index(@NonNull Address address, byte @NonNull [] payload)
 			throws WebAuthnRecordException {
-		if (payload.length < 4 || payload.length > 65_667 || payload[0] != 1) throw new WebAuthnRecordException();
+		if (payload.length < 4 || payload.length > WebAuthnCredentialIndex.MAXIMUM_PAYLOAD_BYTES
+				|| payload[0] != WebAuthnCredentialIndex.VERSION) throw new WebAuthnRecordException();
 		ByteBuffer reader = ByteBuffer.wrap(payload);
 		reader.get();
 		int length = reader.get() & 0xff;
 		int count = reader.get() & 0xff;
-		if (length < 1 || length > 64 || count > 64 || reader.remaining() < length + count * 3)
+		if (length < 1 || length > 64 || count > WebAuthnCredentialIndex.MAXIMUM_CREDENTIALS
+				|| reader.remaining() < length + count * (WebAuthnCredentialIndex.ENTRY_HEADER_BYTES + 1))
 			throw new WebAuthnRecordException();
 		byte[] handle = new byte[length];
 		reader.get(handle);
@@ -183,8 +185,9 @@ final class WebAuthnRecordPayloadV2 {
 		try {
 			byte[] previous = null;
 			for (int i = 0; i < count; i++) {
-				if (reader.remaining() < 2) throw new WebAuthnRecordException();
+				if (reader.remaining() < WebAuthnCredentialIndex.ENTRY_HEADER_BYTES) throw new WebAuthnRecordException();
 				int idLength = Short.toUnsignedInt(reader.getShort());
+				if (!WebAuthnTransports.isValid(reader.get() & 0xff)) throw new WebAuthnRecordException();
 				if (idLength < 1 || idLength > 1_023 || reader.remaining() < idLength) throw new WebAuthnRecordException();
 				byte[] id = new byte[idLength];
 				reader.get(id);
@@ -217,8 +220,8 @@ final class WebAuthnRecordPayloadV2 {
 		ByteBuffer reader = ByteBuffer.wrap(payload);
 		int version = reader.get() & 0xff;
 		int consumed = reader.get() & 0xff;
-		int kind = reader.get() & 0xff;
-		if (version != 1 || consumed > 1 || kind < 1 || kind > 3) throw new WebAuthnRecordException();
+		WebAuthnCeremonyState.Kind kind = WebAuthnCeremonyRecordCodec.kindFromCode(reader.get() & 0xff);
+		if (version != 1 || consumed > 1) throw new WebAuthnRecordException();
 		byte[] id = new byte[32];
 		byte[] challenge = new byte[32];
 		byte[] binding = new byte[32];
@@ -256,13 +259,7 @@ final class WebAuthnRecordPayloadV2 {
 			if (reader.hasRemaining()) throw new WebAuthnRecordException();
 			Set<String> originSet = Set.copyOf(origins);
 			new WebAuthnClientData(address.rp, originSet, WebAuthnClientData.DEFAULT_MAXIMUM_BYTES);
-			WebAuthnCeremonyState.Kind ceremonyKind = switch (kind) {
-				case 1 -> WebAuthnCeremonyState.Kind.REGISTRATION;
-				case 2 -> WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION;
-				case 3 -> WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION;
-				default -> throw new WebAuthnRecordException();
-			};
-			WebAuthnCeremonyState.restored(ceremonyKind, id, challenge, binding,
+			WebAuthnCeremonyState.restored(kind, id, challenge, binding,
 					originSet, handleLength == 0 ? null : handle,
 					purposeLength == 0 ? null : new String(purpose, StandardCharsets.US_ASCII), issuedAt, expiresAt, consumed == 1);
 			WebAuthnStoreKey key = WebAuthnStoreKey.forCeremony(address.namespace, address.rp, id);

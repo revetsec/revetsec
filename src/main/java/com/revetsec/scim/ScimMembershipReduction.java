@@ -37,12 +37,15 @@ final class ScimMembershipReduction {
 
     @SuppressWarnings("ReferenceEquality") // A standard immutable schema is the fast-path proof.
     static @NonNull ScimMembershipPatchResult reduce(@NonNull ScimPatchRequest patch,
-            @NonNull ScimWork work) {
+            @NonNull ScimCompatibility compatibility, @NonNull ScimWork work,
+            @NonNull Set<@NonNull ScimCompatibilityFeature> usedFeatures) {
         if (!work.spend(8L * patch.getOperations().size()
                 + 8L * (patch.getRequestedAttributePaths().size()
                         + patch.getSuppliedAttributePaths().size()))) return exhausted();
         if (patch.getResourceType().getSchema() != ScimSchema.groupInstance()) return full();
 
+        boolean displayIgnored = compatibility.getFeatures()
+                .contains(ScimCompatibilityFeature.PATCH_GROUP_MEMBER_DISPLAY_IGNORED);
         // Prove every membership operation before allocating instructions or copied ID lists.
         for (ScimPatchOperation operation : patch.getOperations()) {
             ScimAttributePath path = operation.getAttributePath().orElse(null);
@@ -53,7 +56,7 @@ final class ScimMembershipReduction {
                     if (!work.spend(object.getMembers().size())) return exhausted();
                     if (object.getMembers().containsKey("members")) return full();
                 }
-            } else if (memberPath(path) && !reducible(operation, work)) {
+            } else if (memberPath(path) && !reducible(operation, displayIgnored, work)) {
                 return work.wasExceeded() ? exhausted() : full();
             }
         }
@@ -73,10 +76,10 @@ final class ScimMembershipReduction {
             ScimMembershipPatch.Kind kind;
             List<String> values;
             JsonValue value = operation.getValue().orElse(null);
-            ScimFilter filter = operation.getValueFilter().orElse(null);
-            if (filter instanceof ScimFilter.Comparison comparison) {
+            String removed = removedId(operation);
+            if (removed != null) {
                 kind = ScimMembershipPatch.Kind.REMOVE_IDS;
-                values = List.of(((ScimFilterValue.StringValue) comparison.getValue()).getValue());
+                values = List.of(removed);
             } else if (operation.getOperationType() == ScimPatchOperationType.REMOVE && value == null) {
                 kind = ScimMembershipPatch.Kind.CLEAR;
                 values = List.of();
@@ -91,6 +94,9 @@ final class ScimMembershipReduction {
                 for (JsonValue element : array.getElements()) {
                     JsonObject object = (JsonObject) element;
                     ids.add(((JsonString) java.util.Objects.requireNonNull(object.getMembers().get("value"))).getValue());
+                    // Only a reduced request used the relaxation; a fallback leaves the observation to full evaluation.
+                    if (object.getMembers().containsKey("display"))
+                        usedFeatures.add(ScimCompatibilityFeature.PATCH_GROUP_MEMBER_DISPLAY_IGNORED);
                 }
                 values = ids;
             }
@@ -103,31 +109,34 @@ final class ScimMembershipReduction {
                 steps, remainder, patch.getRequestedAttributePaths(), patch.getSuppliedAttributePaths()));
     }
 
-    private static boolean reducible(@NonNull ScimPatchOperation operation, @NonNull ScimWork work) {
+    /** Returns the ID that an unqualified {@code remove members[value eq "id"]} operation names, else null.
+     * The caller establishes that the path is the standard Group {@code members} attribute. */
+    static @Nullable String removedId(@NonNull ScimPatchOperation operation) {
+        return operation.getOperationType() == ScimPatchOperationType.REMOVE
+                && operation.getValue().isEmpty()
+                && operation.getSubAttributeName().isEmpty()
+                && operation.getValueFilter().orElse(null) instanceof ScimFilter.Comparison comparison
+                && comparison.getOperator() == ScimComparisonOperator.EQ
+                && comparison.getAttributePath().getSchemaId().isEmpty()
+                && comparison.getAttributePath().getSubAttributeName().isEmpty()
+                && comparison.getAttributePath().getAttributeName().equals("value")
+                && comparison.getValue() instanceof ScimFilterValue.StringValue string ? string.getValue() : null;
+    }
+
+    private static boolean reducible(@NonNull ScimPatchOperation operation, boolean displayIgnored,
+            @NonNull ScimWork work) {
         ScimAttributePath path = operation.getAttributePath().orElseThrow();
         if (path.getSubAttributeName().isPresent() || operation.getSubAttributeName().isPresent()) return false;
-        ScimFilter filter = operation.getValueFilter().orElse(null);
         JsonValue value = operation.getValue().orElse(null);
-        if (filter != null) {
-            if (operation.getOperationType() != ScimPatchOperationType.REMOVE || value != null
-                    || !(filter instanceof ScimFilter.Comparison comparison)
-                    || comparison.getOperator() != ScimComparisonOperator.EQ
-                    || comparison.getAttributePath().getSchemaId().isPresent()
-                    || comparison.getAttributePath().getSubAttributeName().isPresent()
-                    || !comparison.getAttributePath().getAttributeName().equals("value")
-                    || !(comparison.getValue() instanceof ScimFilterValue.StringValue string)) return false;
-            return work.spend(2L * string.getValue().length() + 4);
+        if (operation.getValueFilter().isPresent()) {
+            String removed = removedId(operation);
+            return removed != null && work.spend(2L * removed.length() + 4);
         }
         if (operation.getOperationType() == ScimPatchOperationType.REMOVE && value == null) return true;
         if (!(value instanceof JsonArray array)) return false;
         if (!work.spend(8L * array.getElements().size())) return false;
         @Nullable Set<@NonNull String> replacementIds = operation.getOperationType() == ScimPatchOperationType.REPLACE
-                ? new TreeSet<>((left, right) -> {
-                    // The set is private proof work. After exhaustion its temporary comparison
-                    // result is discarded immediately; no instruction can escape that failure.
-                    if (!work.spend(1L + left.length() + right.length())) return 0;
-                    return left.compareTo(right);
-                }) : null;
+                ? new TreeSet<>(new ScimChargedStringComparator(work)) : null;
         for (JsonValue element : array.getElements()) {
             if (!(element instanceof JsonObject object)) return false;
             if (!work.spend(4L * object.getMembers().size())) return false;
@@ -139,7 +148,8 @@ final class ScimMembershipReduction {
             for (Map.Entry<String, JsonValue> entry : object.getMembers().entrySet()) {
                 if (!work.spend(2L * entry.getKey().length())) return false;
                 if (!entry.getKey().equals("value")
-                        && !(entry.getKey().equals("$ref") && entry.getValue() instanceof JsonNull)) return false;
+                        && !(entry.getKey().equals("$ref") && entry.getValue() instanceof JsonNull)
+                        && !(entry.getKey().equals("display") && displayIgnored)) return false;
             }
         }
         return true;

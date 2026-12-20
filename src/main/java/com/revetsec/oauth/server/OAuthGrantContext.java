@@ -25,7 +25,7 @@ import java.util.Set;
  * Issuer-created grant facts supplied to the application's continuing authorization policy.
  * This type has no application factory or builder and contains no raw code or refresh credential.
  * Policies must deny any grant type they do not recognize, including types added in a later release.
- * Future client-credentials issuance uses a separate policy interface and namespaced client subjects.
+ * A grant always belongs to a user. Machine clients that get tokens for themselves have none and never reach the policy.
  * The grant management handle is sensitive; release it only to trusted application management code.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>

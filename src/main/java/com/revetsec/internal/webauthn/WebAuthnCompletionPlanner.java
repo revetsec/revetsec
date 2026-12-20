@@ -16,6 +16,7 @@
 
 package com.revetsec.internal.webauthn;
 
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import com.revetsec.webauthn.WebAuthnStoreEntry;
 import com.revetsec.webauthn.WebAuthnStoreKey;
 import com.revetsec.webauthn.WebAuthnStoreSnapshot;
@@ -33,6 +34,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -78,39 +80,59 @@ final class WebAuthnCompletionPlanner {
                 requireNonNull(ceremonyId)), this.namespaceClock.key());
     }
 
-    @NonNull Optional<@NonNull RegistrationInspection> inspectRegistration(
+    @NonNull RegistrationInspection inspectRegistration(
             @NonNull WebAuthnStoreSnapshot first, byte @NonNull [] ceremonyId,
             byte @NonNull [] browserBinding, byte @NonNull [] responseBody,
             @NonNull Clock clock) throws WebAuthnRecordException, WebAuthnResponseException {
         clock = admittedClock(first);
         WebAuthnCeremonyState pending = firstPending(first, ceremonyId, browserBinding,
-                WebAuthnCeremonyState.Kind.REGISTRATION, clock);
-        if (pending == null) return Optional.empty();
+                WebAuthnCeremonyState.Kind.REGISTRATIONS, clock);
         byte[] handle = pending.expectedHandle();
         if (handle == null) throw new WebAuthnRecordException();
-        WebAuthnAuthenticatorData.Registration registration = response(pending)
-                .parseRegistration(responseBody, pending.challenge());
-        Set<WebAuthnStoreKey> keys = completeKeys(ceremonyId, registration.credentialId(), handle);
-        return Optional.of(new RegistrationInspection(pending, registration, keys));
+        WebAuthnResponseJson.Registration registration = response(pending)
+                .parseRegistration(pending.kind(), responseBody, pending.challenge());
+        Set<WebAuthnStoreKey> keys = completeKeys(ceremonyId, registration.data().credentialId(), handle);
+        return new RegistrationInspection(pending, registration, keys);
     }
 
-    @NonNull Optional<@NonNull AuthenticationInspection> inspectAuthentication(
+    /**
+     * Accepts only a ceremony of exactly this kind, account and purpose, so each public completion method can return
+     * only its own proof. A ceremony that belongs elsewhere is refused before its response is read and stays pending.
+     * A second factor after a passkey sign-in also needs the ID of that passkey, which must still be registered, and
+     * refuses it as the second factor.
+     */
+    @NonNull AuthenticationInspection inspectAuthentication(WebAuthnCeremonyState.@NonNull Kind kind,
+            byte @Nullable [] expectedHandle, @Nullable String expectedPurpose, byte @Nullable [] firstFactorId,
             @NonNull WebAuthnStoreSnapshot first, byte @NonNull [] ceremonyId,
             byte @NonNull [] browserBinding, byte @NonNull [] responseBody,
             @NonNull Clock clock) throws WebAuthnRecordException, WebAuthnResponseException {
         clock = admittedClock(first);
-        WebAuthnCeremonyState pending = firstPending(first, ceremonyId, browserBinding, null, clock);
-        if (pending == null) return Optional.empty();
-        if (pending.kind() == WebAuthnCeremonyState.Kind.REGISTRATION)
-            return Optional.empty();
-        WebAuthnResponseJson.Assertion assertion = response(pending)
-                .parseAssertion(responseBody, pending.challenge());
-        byte[] handle = assertion.userHandle();
+        if (kind.isRegistration()) throw new IllegalArgumentException("Not an assertion");
+        if ((kind == WebAuthnCeremonyState.Kind.SECOND_FACTOR_AFTER_PASSKEY) != (firstFactorId != null))
+            throw new IllegalArgumentException("Invalid first factor");
+        WebAuthnCeremonyState pending = firstPending(first, ceremonyId, browserBinding, Set.of(kind), clock);
         byte[] pinned = pending.expectedHandle();
-        if (pinned != null && !MessageDigest.isEqual(pinned, handle))
-            return Optional.empty();
+        if (!sameAccount(pinned, expectedHandle))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.ACCOUNT_MISMATCH);
+        if (!Objects.equals(pending.actionPurpose(), expectedPurpose))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.CEREMONY_MISMATCH);
+        WebAuthnResponseJson.Assertion assertion = response(pending)
+                .parseAssertion(pending.kind(), responseBody, pending.challenge());
+        byte[] asserted = assertion.userHandle();
+        if (pinned != null && asserted != null && !MessageDigest.isEqual(pinned, asserted))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.ACCOUNT_MISMATCH);
+        if (firstFactorId != null && MessageDigest.isEqual(firstFactorId, assertion.credentialId()))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.CREDENTIAL_IS_FIRST_FACTOR);
+        byte[] handle = pinned != null ? pinned : asserted;
+        if (handle == null) throw new WebAuthnResponseException();
         Set<WebAuthnStoreKey> keys = completeKeys(ceremonyId, assertion.credentialId(), handle);
-        return Optional.of(new AuthenticationInspection(pending, assertion, keys));
+        return new AuthenticationInspection(pending, assertion, handle, firstFactorId, keys);
+    }
+
+    /** Two absent handles match: a discoverable sign-in pins no account. */
+    private static boolean sameAccount(byte @Nullable [] pinned, byte @Nullable [] expected) {
+        if (pinned == null || expected == null) return pinned == null && expected == null;
+        return MessageDigest.isEqual(pinned, expected);
     }
 
     @NonNull Preparation prepareRegistration(@NonNull RegistrationInspection inspected,
@@ -125,10 +147,10 @@ final class WebAuthnCompletionPlanner {
         Instant observedAt = clock.instant();
         WebAuthnCeremonyConsumption.Prepared consumed = recheck(inspected.pending, expanded,
                 observedAt, clock);
-        if (consumed == null) return Preparation.rejected();
+        if (consumed == null) return Preparation.rejected(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
         byte[] handle = inspected.pending.expectedHandle();
         if (handle == null) throw new WebAuthnRecordException();
-        byte[] id = inspected.registration.credentialId();
+        byte[] id = inspected.registration.data().credentialId();
         WebAuthnStoreKey credentialKey = WebAuthnStoreKey.forCredential(this.namespace,
                 this.relyingPartyId, id);
         WebAuthnStoreKey indexKey = WebAuthnStoreKey.forAccountCredentialIndex(this.namespace,
@@ -140,25 +162,29 @@ final class WebAuthnCompletionPlanner {
             // An index without its permanent fence is inconsistent, not a new account.
             if (!(expanded.getEntry(indexKey) instanceof WebAuthnStoreEntry.Absent))
                 throw new WebAuthnRecordException();
-        } else if (!activeFence(expanded, fenceKey, clock)) return Preparation.rejected();
+        } else {
+            WebAuthnRejectionReason refusal = fenceRefusal(expanded, fenceKey, clock);
+            if (refusal != null) return Preparation.rejected(refusal);
+        }
         if (expanded.getEntry(credentialKey) instanceof WebAuthnStoreEntry.Present present) {
             this.credentials.decodeRecord(credentialKey, present.getSealedBytes(), clock);
-            return Preparation.rejected();
+            return Preparation.rejected(WebAuthnRejectionReason.CREDENTIAL_ALREADY_REGISTERED);
         }
         WebAuthnStoreEntry indexEntry = expanded.getEntry(indexKey);
         WebAuthnCredentialIndex.State index = indexEntry instanceof WebAuthnStoreEntry.Present present
                 ? this.indexes.decode(indexKey, present.getSealedBytes(), clock) : this.indexes.empty(handle);
         if (index.contains(id)) throw new WebAuthnRecordException();
         if (index.size() >= this.settings.getMaximumExcludedCredentials())
-            return Preparation.capacity();
+            return Preparation.rejected(WebAuthnRejectionReason.CREDENTIAL_LIMIT_REACHED);
         WebAuthnCredentialState credential;
         try {
-            credential = WebAuthnCredentialState.fromRegistration(inspected.registration, handle);
+            credential = WebAuthnCredentialState.fromRegistration(inspected.pending.kind(),
+                    inspected.registration.data(), handle);
         } catch (WebAuthnCborException failure) {
-            throw new WebAuthnResponseException();
+            throw new WebAuthnResponseException(failure.reason());
         }
         var encodedCredential = this.credentials.encode(credential, observedAt);
-        var encodedIndex = this.indexes.encode(index.withAdded(id), observedAt);
+        var encodedIndex = this.indexes.encode(index.withAdded(id, inspected.registration.transports()), observedAt);
         List<WebAuthnStoreWrite.Mutation> changes = new ArrayList<>(4);
         changes.add(consumed.mutation());
         changes.add(WebAuthnStoreWrite.Mutation.insert(encodedCredential.key(),
@@ -171,7 +197,7 @@ final class WebAuthnCompletionPlanner {
             changes.add(WebAuthnStoreWrite.Mutation.insert(encodedFence.key(), encodedFence.sealedBytes()));
         }
         requireEstablishedRoot(expanded, observedAt, clock);
-        return Preparation.candidate(WebAuthnStoreWrite.fromSnapshotAndMutations(expanded, changes, StoreTimeAccess.get().fromObservation((StoreTimeObservation.Healthy) expanded.getTimeObservation(), observedAt, inspected.expiresAt())));
+        return Preparation.candidate(WebAuthnStoreWrite.fromSnapshotAndMutations(expanded, changes, StoreTimeAccess.get().fromObservation((StoreTimeObservation.Healthy) expanded.getTimeObservation(), observedAt, inspected.expiresAt())), credential);
     }
 
     @NonNull Preparation prepareAuthentication(@NonNull AuthenticationInspection inspected,
@@ -186,34 +212,37 @@ final class WebAuthnCompletionPlanner {
         Instant observedAt = clock.instant();
         WebAuthnCeremonyConsumption.Prepared consumed = recheck(inspected.pending, expanded,
                 observedAt, clock);
-        if (consumed == null) return Preparation.rejected();
+        if (consumed == null) return Preparation.rejected(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
         byte[] id = inspected.assertion.credentialId();
-        byte[] handle = inspected.assertion.userHandle();
+        byte[] handle = inspected.userHandle();
         WebAuthnStoreKey credentialKey = WebAuthnStoreKey.forCredential(this.namespace,
                 this.relyingPartyId, id);
         WebAuthnStoreKey indexKey = WebAuthnStoreKey.forAccountCredentialIndex(this.namespace,
                 this.relyingPartyId, handle);
         WebAuthnStoreKey fenceKey = WebAuthnStoreKey.forAccountFence(this.namespace,
                 this.relyingPartyId, handle);
-        if (!activeFence(expanded, fenceKey, clock)) return Preparation.rejected();
+        WebAuthnRejectionReason refusal = fenceRefusal(expanded, fenceKey, clock);
+        if (refusal != null) return Preparation.rejected(refusal);
         if (!(expanded.getEntry(credentialKey) instanceof WebAuthnStoreEntry.Present presentCredential))
-            return Preparation.rejected();
+            return Preparation.rejected(WebAuthnRejectionReason.CREDENTIAL_UNKNOWN);
         WebAuthnCredentialRecordCodec.Decoded decoded = this.credentials.decodeRecord(
                 credentialKey, presentCredential.getSealedBytes(), clock);
-        if (decoded.isRevoked()) return Preparation.rejected();
+        if (decoded.isRevoked()) return Preparation.rejected(WebAuthnRejectionReason.CREDENTIAL_REMOVED);
         WebAuthnCredentialState stored = decoded.activeState();
         if (stored == null) throw new WebAuthnRecordException();
-        if (!MessageDigest.isEqual(decoded.userHandle(), handle)) return Preparation.rejected();
+        if (!MessageDigest.isEqual(decoded.userHandle(), handle))
+            return Preparation.rejected(WebAuthnRejectionReason.ACCOUNT_MISMATCH);
         if (!(expanded.getEntry(indexKey) instanceof WebAuthnStoreEntry.Present presentIndex))
             throw new WebAuthnRecordException();
         WebAuthnCredentialIndex.State index = this.indexes.decode(indexKey,
                 presentIndex.getSealedBytes(), clock);
         if (!index.contains(id)) throw new WebAuthnRecordException();
-        var assessment = stored.assess(inspected.assertion, inspected.pending.expectedHandle());
+        if (inspected.firstFactorId != null && !index.contains(inspected.firstFactorId))
+            return Preparation.rejected(WebAuthnRejectionReason.CREDENTIAL_REMOVED);
+        var assessment = stored.assess(inspected.pending.kind(), inspected.assertion,
+                inspected.pending.expectedHandle());
         if (assessment.status() == WebAuthnCredentialState.Assessment.Status.REJECTED)
-            return Preparation.rejected();
-        if (assessment.status() == WebAuthnCredentialState.Assessment.Status.COUNTER_RISK)
-            return Preparation.counterRisk();
+            return Preparation.rejected(requireNonNull(assessment.reason()));
         if (assessment.status() == WebAuthnCredentialState.Assessment.Status.UNAVAILABLE)
             return Preparation.unavailable();
         WebAuthnCredentialState updated = assessment.candidate().orElseThrow();
@@ -222,13 +251,13 @@ final class WebAuthnCompletionPlanner {
         changes.add(consumed.mutation());
         changes.add(WebAuthnStoreWrite.Mutation.replace(encoded.key(), encoded.sealedBytes()));
         requireEstablishedRoot(expanded, observedAt, clock);
-        return Preparation.candidate(WebAuthnStoreWrite.fromSnapshotAndMutations(expanded, changes, StoreTimeAccess.get().fromObservation((StoreTimeObservation.Healthy) expanded.getTimeObservation(), observedAt, inspected.expiresAt())));
+        return Preparation.candidate(WebAuthnStoreWrite.fromSnapshotAndMutations(expanded, changes, StoreTimeAccess.get().fromObservation((StoreTimeObservation.Healthy) expanded.getTimeObservation(), observedAt, inspected.expiresAt())), updated);
     }
 
-    private @Nullable WebAuthnCeremonyState firstPending(@NonNull WebAuthnStoreSnapshot first,
+    private @NonNull WebAuthnCeremonyState firstPending(@NonNull WebAuthnStoreSnapshot first,
             byte @NonNull [] ceremonyId, byte @NonNull [] browserBinding,
-            WebAuthnCeremonyState.@Nullable Kind requiredKind, @NonNull Clock clock)
-            throws WebAuthnRecordException {
+            @NonNull Set<WebAuthnCeremonyState.@NonNull Kind> acceptedKinds, @NonNull Clock clock)
+            throws WebAuthnRecordException, WebAuthnResponseException {
         requireNonNull(first);
         requireNonNull(clock);
         WebAuthnStoreKey key = WebAuthnStoreKey.forCeremony(this.namespace,
@@ -236,39 +265,36 @@ final class WebAuthnCompletionPlanner {
         if (!first.getEntries().keySet().equals(firstKeys(ceremonyId)))
             throw new IllegalArgumentException("Invalid first WebAuthn read");
         var time = this.namespaceClock.prepare(first, clock.instant(), clock);
-        if (!(first.getEntry(key) instanceof WebAuthnStoreEntry.Present)) return null;
-        WebAuthnCeremonyState.Kind kind;
-        if (requiredKind == null) {
-            try {
-                kind = this.ceremonies.decode(key,
-                        ((WebAuthnStoreEntry.Present) first.getEntry(key)).getSealedBytes(), clock).kind();
-            } catch (WebAuthnRecordException failure) {
-                if (failure.isExpired()) return null;
-                throw failure;
-            }
-        } else kind = requiredKind;
+        if (!(first.getEntry(key) instanceof WebAuthnStoreEntry.Present))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
         return WebAuthnCeremonyConsumption.prepare(first, this.ceremonies, key, ceremonyId,
-                requireNonNull(browserBinding), kind, time, clock)
-                .map(WebAuthnCeremonyConsumption.Prepared::pending).orElse(null);
+                requireNonNull(browserBinding), acceptedKinds, time, clock).pending();
     }
 
+    /** Returns null if the ceremony that passed the first read was completed, expired or replaced since then. */
     private WebAuthnCeremonyConsumption.@Nullable Prepared recheck(@NonNull WebAuthnCeremonyState first,
             @NonNull WebAuthnStoreSnapshot expanded, @NonNull Instant observedAt,
             @NonNull Clock clock) throws WebAuthnRecordException {
         WebAuthnStoreKey key = WebAuthnStoreKey.forCeremony(this.namespace,
                 this.relyingPartyId, first.ceremonyId());
         var time = this.namespaceClock.prepare(expanded, observedAt, clock);
-        var candidate = WebAuthnCeremonyConsumption.prepare(expanded, this.ceremonies, key,
-                first.ceremonyId(), first.browserBinding(), first.kind(), time, clock);
-        if (candidate.isEmpty() || !first.samePendingAs(candidate.orElseThrow().pending())) return null;
-        return candidate.orElseThrow();
+        WebAuthnCeremonyConsumption.Prepared candidate;
+        try {
+            candidate = WebAuthnCeremonyConsumption.prepare(expanded, this.ceremonies, key,
+                    first.ceremonyId(), first.browserBinding(), Set.of(first.kind()), time, clock);
+        } catch (WebAuthnResponseException noLongerPending) {
+            return null;
+        }
+        return first.samePendingAs(candidate.pending()) ? candidate : null;
     }
 
-    private boolean activeFence(@NonNull WebAuthnStoreSnapshot snapshot,
+    /** Returns null for an active account. An account without a fence has never registered a credential. */
+    private @Nullable WebAuthnRejectionReason fenceRefusal(@NonNull WebAuthnStoreSnapshot snapshot,
             @NonNull WebAuthnStoreKey key, @NonNull Clock clock) throws WebAuthnRecordException {
-        WebAuthnStoreEntry entry = snapshot.getEntry(key);
-        return entry instanceof WebAuthnStoreEntry.Present present
-                && this.fences.decode(key, present.getSealedBytes(), clock).isActive();
+        if (!(snapshot.getEntry(key) instanceof WebAuthnStoreEntry.Present present))
+            return WebAuthnRejectionReason.CREDENTIAL_UNKNOWN;
+        return this.fences.decode(key, present.getSealedBytes(), clock).isActive()
+                ? null : WebAuthnRejectionReason.ACCOUNT_DISABLED;
     }
 
     private @NonNull WebAuthnResponseJson response(@NonNull WebAuthnCeremonyState pending) {
@@ -305,10 +331,10 @@ final class WebAuthnCompletionPlanner {
     @Immutable
     static final class RegistrationInspection {
         private final @NonNull WebAuthnCeremonyState pending;
-        private final WebAuthnAuthenticatorData.@NonNull Registration registration;
+        private final WebAuthnResponseJson.@NonNull Registration registration;
         private final @NonNull Set<@NonNull WebAuthnStoreKey> keys;
         private RegistrationInspection(@NonNull WebAuthnCeremonyState pending,
-                WebAuthnAuthenticatorData.@NonNull Registration registration,
+                WebAuthnResponseJson.@NonNull Registration registration,
                 @NonNull Set<@NonNull WebAuthnStoreKey> keys) {
             this.pending = pending;
             this.registration = registration;
@@ -318,10 +344,12 @@ final class WebAuthnCompletionPlanner {
         @NonNull Set<@NonNull WebAuthnStoreKey> expandedKeys() { return this.keys; }
         @NonNull Instant expiresAt() { return this.pending.expiresAt(); }
         byte @NonNull [] approvedHandle() { return requireNonNull(this.pending.expectedHandle()); }
-        byte @NonNull [] credentialId() { return this.registration.credentialId(); }
-        byte @NonNull [] aaguid() { return this.registration.aaguid(); }
-        boolean backupEligible() { return this.registration.backupEligible(); }
-        boolean backedUp() { return this.registration.backedUp(); }
+        byte @NonNull [] credentialId() { return this.registration.data().credentialId(); }
+        byte @NonNull [] aaguid() { return this.registration.data().aaguid(); }
+        boolean userVerified() { return this.registration.data().userVerified(); }
+        boolean backupEligible() { return this.registration.data().backupEligible(); }
+        boolean backedUp() { return this.registration.data().backedUp(); }
+        WebAuthnCeremonyState.@NonNull Kind kind() { return this.pending.kind(); }
         @Override public @NonNull String toString() { return "RegistrationInspection{<unverified>}"; }
     }
 
@@ -329,48 +357,61 @@ final class WebAuthnCompletionPlanner {
     static final class AuthenticationInspection {
         private final @NonNull WebAuthnCeremonyState pending;
         private final WebAuthnResponseJson.@NonNull Assertion assertion;
+        private final byte @NonNull [] userHandle;
+        private final byte @Nullable [] firstFactorId;
         private final @NonNull Set<@NonNull WebAuthnStoreKey> keys;
         private AuthenticationInspection(@NonNull WebAuthnCeremonyState pending,
-                WebAuthnResponseJson.@NonNull Assertion assertion,
-                @NonNull Set<@NonNull WebAuthnStoreKey> keys) {
+                WebAuthnResponseJson.@NonNull Assertion assertion, byte @NonNull [] userHandle,
+                byte @Nullable [] firstFactorId, @NonNull Set<@NonNull WebAuthnStoreKey> keys) {
             this.pending = pending;
             this.assertion = assertion;
+            this.userHandle = userHandle.clone();
+            this.firstFactorId = firstFactorId == null ? null : firstFactorId.clone();
             this.keys = keys;
         }
         @NonNull WebAuthnCeremonyState pending() { return this.pending; }
         @NonNull Set<@NonNull WebAuthnStoreKey> expandedKeys() { return this.keys; }
         @NonNull Instant expiresAt() { return this.pending.expiresAt(); }
-        byte @NonNull [] userHandle() { return this.assertion.userHandle(); }
+        /** The account of the ceremony if it has one, otherwise the account that the response names. */
+        byte @NonNull [] userHandle() { return this.userHandle.clone(); }
         byte @NonNull [] credentialId() { return this.assertion.credentialId(); }
+        boolean userVerified() { return this.assertion.flags().userVerified(); }
         boolean backupEligible() { return this.assertion.flags().backupEligible(); }
         boolean backedUp() { return this.assertion.flags().backedUp(); }
         WebAuthnCeremonyState.@NonNull Kind kind() { return this.pending.kind(); }
-        @Nullable String actionPurpose() { return this.pending.actionPurpose(); }
         @Override public @NonNull String toString() { return "AuthenticationInspection{<unverified>}"; }
     }
 
     @Immutable
     static final class Preparation {
-        enum Status { CANDIDATE, REJECTED, COUNTER_RISK, CAPACITY, UNAVAILABLE }
-        private static final @NonNull Preparation REJECTED = new Preparation(Status.REJECTED, null);
-        private static final @NonNull Preparation COUNTER_RISK = new Preparation(Status.COUNTER_RISK, null);
-        private static final @NonNull Preparation CAPACITY = new Preparation(Status.CAPACITY, null);
-        private static final @NonNull Preparation UNAVAILABLE = new Preparation(Status.UNAVAILABLE, null);
+        enum Status { CANDIDATE, REJECTED, UNAVAILABLE }
+        private static final @NonNull Preparation UNAVAILABLE =
+                new Preparation(Status.UNAVAILABLE, null, null, false);
         private final @NonNull Status status;
+        private final @Nullable WebAuthnRejectionReason reason;
         private final @Nullable WebAuthnStoreWrite write;
-        private Preparation(@NonNull Status status, @Nullable WebAuthnStoreWrite write) {
+        private final boolean userVerificationEstablished;
+        private Preparation(@NonNull Status status, @Nullable WebAuthnRejectionReason reason,
+                @Nullable WebAuthnStoreWrite write, boolean userVerificationEstablished) {
             this.status = status;
+            this.reason = reason;
             this.write = write;
+            this.userVerificationEstablished = userVerificationEstablished;
         }
-        private static @NonNull Preparation candidate(@NonNull WebAuthnStoreWrite write) {
-            return new Preparation(Status.CANDIDATE, write);
+        private static @NonNull Preparation candidate(@NonNull WebAuthnStoreWrite write,
+                @NonNull WebAuthnCredentialState credential) {
+            return new Preparation(Status.CANDIDATE, null, write, credential.userVerificationEstablished());
         }
-        private static @NonNull Preparation rejected() { return REJECTED; }
-        private static @NonNull Preparation counterRisk() { return COUNTER_RISK; }
-        private static @NonNull Preparation capacity() { return CAPACITY; }
+        private static @NonNull Preparation rejected(@NonNull WebAuthnRejectionReason reason) {
+            return new Preparation(Status.REJECTED, requireNonNull(reason), null, false);
+        }
         private static @NonNull Preparation unavailable() { return UNAVAILABLE; }
         @NonNull Status status() { return this.status; }
+        /** Present only for REJECTED. */
+        @Nullable WebAuthnRejectionReason reason() { return this.reason; }
         @NonNull Optional<@NonNull WebAuthnStoreWrite> write() { return Optional.ofNullable(this.write); }
+        /** What the credential record says, not what this response showed. Meaningful only for CANDIDATE. */
+        boolean userVerificationEstablished() { return this.userVerificationEstablished; }
         @Override public @NonNull String toString() { return "Preparation{" + this.status + ", no proof}"; }
     }
 }

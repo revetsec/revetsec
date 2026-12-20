@@ -1,0 +1,24 @@
+{
+  "issuer": "https://idp.example/oauth/token",
+  "audience": "https://api.example",
+  "untypedAccessTokens": true,
+  "requiredClaims": ["authorities"],
+  "scopes": ["orders.read"],
+  "header": {"alg": "RS256", "jku": "https://idp.example/token_keys", "kid": "key", "typ": "JWT"},
+  "claims": {
+    "sub": "app",
+    "authorities": ["orders.read"],
+    "scope": ["orders.read"],
+    "client_id": "app",
+    "cid": "app",
+    "azp": "app",
+    "grant_type": "client_credentials",
+    "rev_sig": "b88f0000",
+    "iat": 1797422400,
+    "exp": 1797426000,
+    "iss": "https://idp.example/oauth/token",
+    "zid": "uaa",
+    "aud": ["app", "https://api.example"],
+    "jti": "sample-jti"
+  }
+}

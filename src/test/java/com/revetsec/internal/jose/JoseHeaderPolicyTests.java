@@ -151,17 +151,19 @@ final class JoseHeaderPolicyTests {
 				entry.getValue(), DEFAULT, bytes("{\"alg\":\"RS256\"," + entry.getKey() + "}"))));
 	}
 
-	// P6 (RFC 8725 section 3.10; CVE-2018-0114): a key or key location in the header is refused whatever its value,
-	// and x5c, x5t and x5t#S256 are ignored.
+	// P6 (RFC 8725 section 3.10; CVE-2018-0114): an embedded key is refused whatever its value. A key location or
+	// certificate member is ignored whatever its value, and the checked header does not carry it.
 	@Test
-	void keyReferencesAreUntrustedAndCertificateHintsAreIgnored() throws JoseFailure {
+	void embeddedKeysAreUntrustedAndKeyLocationsAndCertificatesAreIgnored() throws JoseFailure {
 		for (String member : List.of("\"jwk\":{\"kty\":\"RSA\",\"n\":\"AQAB\",\"e\":\"AQAB\"}", "\"jwk\":null",
-				"\"jku\":\"https://attacker.example.com/jwks\"", "\"jku\":\"\"", "\"x5u\":\"https://attacker.example.com/c\"",
-				"\"x5u\":1"))
+				"\"jku\":\"https://attacker.example.com/jwks\",\"jwk\":{}"))
 			assertFailure(JoseException.Reason.UNTRUSTED_KEY_REFERENCE, DEFAULT, bytes("{\"alg\":\"RS256\"," + member + "}"));
 
-		Assertions.assertEquals(JwsAlgorithm.RS256, DEFAULT.check(bytes("{\"alg\":\"RS256\",\"x5c\":[\"MIIB\"],"
-				+ "\"x5t\":\"abc\",\"x5t#S256\":\"def\"}")).algorithm());
+		for (String member : List.of("\"jku\":\"https://attacker.example.com/jwks\"", "\"jku\":\"\"", "\"jku\":null",
+				"\"x5u\":\"https://attacker.example.com/c\"", "\"x5u\":1",
+				"\"x5c\":[\"MIIB\"],\"x5t\":\"abc\",\"x5t#S256\":\"def\""))
+			Assertions.assertEquals(new JoseHeader(JwsAlgorithm.RS256, "k", null), DEFAULT.check(bytes("{\"alg\":\"RS256\","
+					+ "\"kid\":\"k\"," + member + "}")), member);
 	}
 
 	// P7 (RFC 8725 section 3.11; M2-4): typ absent passes unless a type is required; a typ that is not a string, or
@@ -232,8 +234,8 @@ final class JoseHeaderPolicyTests {
 				.keyId());
 	}
 
-	// The checks run in a fixed order, and the first failure names the reason: the JSON, alg, crit/b64/zip, the key
-	// references, typ, cty, then kid.
+	// The checks run in a fixed order, and the first failure names the reason: the JSON, alg, crit/b64/zip, jwk, typ,
+	// cty, then kid.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> theFirstFailingCheckNamesTheReason() {
 		Map<String, JoseException.Reason> cases = new LinkedHashMap<>();
@@ -244,7 +246,7 @@ final class JoseHeaderPolicyTests {
 				JoseException.Reason.CRITICAL_HEADER);
 		cases.put("{\"alg\":\"RS256\",\"zip\":\"DEF\",\"jwk\":{},\"typ\":1,\"cty\":1,\"kid\":1}",
 				JoseException.Reason.COMPRESSED_PAYLOAD);
-		cases.put("{\"alg\":\"RS256\",\"jku\":\"u\",\"typ\":1,\"cty\":1,\"kid\":1}",
+		cases.put("{\"alg\":\"RS256\",\"jwk\":{},\"typ\":1,\"cty\":1,\"kid\":1}",
 				JoseException.Reason.UNTRUSTED_KEY_REFERENCE);
 		cases.put("{\"alg\":\"RS256\",\"typ\":\"at+jwt\",\"cty\":1,\"kid\":1}", JoseException.Reason.INVALID_TYPE);
 		cases.put("{\"alg\":\"RS256\",\"cty\":\"JWT\",\"kid\":1}", JoseException.Reason.NESTED_TOKEN);

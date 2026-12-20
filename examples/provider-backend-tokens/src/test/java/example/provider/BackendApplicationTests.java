@@ -100,10 +100,26 @@ public final class BackendApplicationTests {
     }
     @TestFactory @NonNull List<@NonNull DynamicTest> providerClaimPolicies(){
         Map<String,Consumer<Map<String,JsonValue>>> mutations=new LinkedHashMap<>();mutations.put("event-token", c -> c.put("events", JsonObject.builder().build()));
-        mutations.put("wrong-issuer",c->c.put("iss",str("https://attacker.invalid")));mutations.put("wrong-audience",c->c.put("aud",str("attacker-client")));mutations.put("multi-audience",c->c.put("aud",JsonArray.fromElements(List.of(c.get("aud"),str("other")))));mutations.put("wrong-presenter",c->c.put("azp",str("other-client")));mutations.put("nonstring-presenter",c->c.put("azp",num(1)));mutations.put("wrong-nonce",c->c.put("nonce",str("wrong")));mutations.put("missing-nonce",c->c.remove("nonce"));mutations.put("null-nonce",c->c.put("nonce",JsonNull.defaultInstance()));mutations.put("array-nonce",c->c.put("nonce",JsonArray.fromElements(List.of(str("bad")))));mutations.put("expired",c->c.put("exp",num(NOW.getEpochSecond())));mutations.put("future-issued",c->c.put("iat",num(NOW.plusSeconds(1).getEpochSecond())));mutations.put("not-yet-valid",c->c.put("nbf",num(NOW.plusSeconds(1).getEpochSecond())));mutations.put("missing-issued",c->c.remove("iat"));mutations.put("missing-subject",c->c.remove("sub"));mutations.put("oversized-subject",c->c.put("sub",str("s".repeat(256))));
+        mutations.put("wrong-issuer",c->c.put("iss",str("https://attacker.invalid")));mutations.put("wrong-audience",c->c.put("aud",str("attacker-client")));mutations.put("multi-audience",c->c.put("aud",JsonArray.fromElements(List.of(c.get("aud"),str("other")))));mutations.put("wrong-presenter",c->c.put("azp",str("other-client")));mutations.put("nonstring-presenter",c->c.put("azp",num(1)));mutations.put("wrong-nonce",c->c.put("nonce",str("wrong")));mutations.put("missing-nonce",c->c.remove("nonce"));mutations.put("null-nonce",c->c.put("nonce",JsonNull.defaultInstance()));mutations.put("array-nonce",c->c.put("nonce",JsonArray.fromElements(List.of(str("bad")))));mutations.put("expired",c->times(c,-300,-60));mutations.put("future-issued",c->times(c,61,3600));mutations.put("not-yet-valid",c->c.put("nbf",num(NOW.plusSeconds(61).getEpochSecond())));mutations.put("missing-issued",c->c.remove("iat"));mutations.put("missing-subject",c->c.remove("sub"));mutations.put("oversized-subject",c->c.put("sub",str("s".repeat(256))));
         List<DynamicTest> result=new ArrayList<>();for(var provider:BackendApplication.Provider.values())for(var mutation:mutations.entrySet())result.add(DynamicTest.dynamicTest(provider+"/"+mutation.getKey(),()->{try(Fixture f=new Fixture()){
             var begin=f.begin(provider);String token=f.token(provider,begin,mutation.getValue());var input=f.completion(provider,begin,token);assertEquals(401,f.app.handle(input).status());assertEquals(0,f.lookups.get());assertEquals(0,f.app.retainedSessions());assertEquals(0,f.app.retainedAttempts());assertEquals(401,f.app.handle(input).status());
         }}));return result;
+    }
+    private static void times(@NonNull Map<@NonNull String,@NonNull JsonValue> claims,long issued,long expires){claims.put("iat",num(NOW.plusSeconds(issued).getEpochSecond()));claims.put("exp",num(NOW.plusSeconds(expires).getEpochSecond()));}
+    /** A host clock up to one minute behind or ahead of the provider's still accepts a valid token. */
+    @TestFactory @NonNull List<@NonNull DynamicTest> allowedClockDifferencesSignIn(){
+        Map<String,Consumer<Map<String,JsonValue>>> tokens=new LinkedHashMap<>();
+        tokens.put("one-second-behind",c->times(c,1,3601));tokens.put("behind-by-the-allowance",c->{times(c,60,3660);c.put("nbf",num(NOW.plusSeconds(60).getEpochSecond()));});
+        tokens.put("ahead-by-almost-the-allowance",c->times(c,-300,-59));
+        List<DynamicTest> result=new ArrayList<>();for(var provider:BackendApplication.Provider.values())for(var token:tokens.entrySet())result.add(DynamicTest.dynamicTest(provider+"/"+token.getKey(),()->{try(Fixture f=new Fixture()){
+            var begin=f.begin(provider);assertEquals(200,f.app.handle(f.completion(provider,begin,f.token(provider,begin,token.getValue()))).status());assertEquals(1,f.app.retainedSessions());
+        }}));return result;
+    }
+    @Test void tokenMayLapseWithinTheAllowanceDuringAccountWork()throws Exception{
+        try(Fixture f=new Fixture()){
+            var begin=f.begin(BackendApplication.Provider.APPLE);String token=f.token(BackendApplication.Provider.APPLE,begin,c->times(c,0,120));
+            f.onLookup=()->f.clock.now.set(NOW.plusSeconds(179));assertEquals(200,f.app.handle(f.completion(BackendApplication.Provider.APPLE,begin,token)).status());
+        }
     }
     @Test void googleHostedDomainAndIdentityNeverComeFromEmail()throws Exception{
         try(Fixture f=new Fixture("company.example",128,65536)){
@@ -151,7 +167,7 @@ public final class BackendApplicationTests {
     @TestFactory @NonNull List<@NonNull DynamicTest> signatureAlgorithmsAndTokenKeyReferences(){
         List<DynamicTest> tests=new ArrayList<>();for(var provider:BackendApplication.Provider.values())for(String bad:List.of("signature","algorithm","jku","x5u","embedded-key","critical","duplicate-claims"))tests.add(DynamicTest.dynamicTest(provider+"/"+bad,()->{try(Fixture f=new Fixture()){
             var begin=f.begin(provider);String kid=provider==BackendApplication.Provider.GOOGLE?"google":"apple";Map<String,JsonValue> header=new LinkedHashMap<>(Map.of("alg",str("RS256"),"kid",str(kid)));String payload=json(f.claims(provider,begin));KeyPair pair=provider==BackendApplication.Provider.GOOGLE?GOOGLE:APPLE;
-            switch(bad){case "signature"->pair=OTHER;case "algorithm"->header.put("alg",str("HS256"));case "jku"->header.put("jku",str(f.uri("attacker").toString()));case "x5u"->header.put("x5u",str(f.uri("attacker").toString()));case "embedded-key"->header.put("jwk",JsonObject.emptyInstance());case "critical"->header.put("crit",JsonArray.fromElements(List.of(str("other"))));case "duplicate-claims"->payload=payload.substring(0,payload.length()-1)+",\"iss\":\""+(provider==BackendApplication.Provider.GOOGLE?ProviderTokens.GOOGLE:ProviderTokens.APPLE)+"\"}";default->throw new AssertionError();}
+            switch(bad){case "signature"->pair=OTHER;case "algorithm"->header.put("alg",str("HS256"));case "jku","x5u"->{pair=OTHER;header.put(bad,str(f.uri("attacker").toString()));}case "embedded-key"->header.put("jwk",JsonObject.emptyInstance());case "critical"->header.put("crit",JsonArray.fromElements(List.of(str("other"))));case "duplicate-claims"->payload=payload.substring(0,payload.length()-1)+",\"iss\":\""+(provider==BackendApplication.Provider.GOOGLE?ProviderTokens.GOOGLE:ProviderTokens.APPLE)+"\"}";default->throw new AssertionError();}
             assertEquals(401,f.app.handle(f.completion(provider,begin,signed(pair,json(header),payload))).status());assertEquals(0,f.attackerFetches.get());assertEquals(0,f.lookups.get());assertEquals(0,f.app.retainedSessions());
         }}));return tests;
     }
@@ -184,8 +200,8 @@ public final class BackendApplicationTests {
     }
     @TestFactory @NonNull List<@NonNull DynamicTest> delayedOrUnavailableAccountPolicyWithholdsSessions(){
         List<DynamicTest> tests=new ArrayList<>();for(String mode:List.of("deadline","expiry","future-iat-after-rollback","failure","disabled"))tests.add(DynamicTest.dynamicTest(mode,()->{try(Fixture f=new Fixture()){
-            var begin=f.begin(BackendApplication.Provider.APPLE);String token=f.token(BackendApplication.Provider.APPLE,begin,c->{});
-            switch(mode){case "deadline"->f.onLookup=()->f.nanos.addAndGet(Duration.ofSeconds(4).toNanos());case "expiry"->f.onLookup=()->f.clock.now.set(NOW.plusSeconds(3600));case "future-iat-after-rollback"->{f.clock.now.set(NOW.plusSeconds(2));token=f.token(BackendApplication.Provider.APPLE,begin,c->c.put("iat",num(NOW.plusSeconds(2).getEpochSecond())));f.onLookup=()->f.clock.now.set(NOW.plusSeconds(1));}case "failure"->f.onLookup=()->{throw new IllegalStateException("TEST-ONLY-secret-detail");};case "disabled"->f.signIn.set(false);default->throw new AssertionError();}
+            var begin=f.begin(BackendApplication.Provider.APPLE);String token=f.token(BackendApplication.Provider.APPLE,begin,mode.equals("expiry")?c->times(c,0,120):c->{});
+            switch(mode){case "deadline"->f.onLookup=()->f.nanos.addAndGet(Duration.ofSeconds(4).toNanos());case "expiry"->f.onLookup=()->f.clock.now.set(NOW.plusSeconds(180));case "future-iat-after-rollback"->{f.clock.now.set(NOW.plusSeconds(2));token=f.token(BackendApplication.Provider.APPLE,begin,c->c.put("iat",num(NOW.plusSeconds(62).getEpochSecond())));f.onLookup=()->f.clock.now.set(NOW.plusSeconds(1));}case "failure"->f.onLookup=()->{throw new IllegalStateException("TEST-ONLY-secret-detail");};case "disabled"->f.signIn.set(false);default->throw new AssertionError();}
             var input=f.completion(BackendApplication.Provider.APPLE,begin,token);var reply=f.app.handle(input);assertEquals(mode.equals("deadline")||mode.equals("failure")?503:mode.equals("disabled")?403:401,reply.status());assertTrue(reply.cookies().isEmpty());assertFalse(reply.fields().containsKey("session_token"));assertEquals(0,f.app.retainedSessions());assertEquals(0,f.app.retainedBytes());assertEquals(1,f.lookups.get());assertEquals(401,f.app.handle(input).status());assertFalse(reply.toString().contains("secret-detail"));
         }}));return tests;
     }

@@ -18,11 +18,18 @@ package com.revetsec.oauth.server;
 
 import com.revetsec.OutboundUriPolicy;
 import com.revetsec.StateSealer;
+import com.revetsec.internal.Limits;
 import com.revetsec.internal.http.ClientMetadataFreshness;
 import com.revetsec.internal.http.Deadline;
+import com.revetsec.internal.http.HttpExchange;
 import com.revetsec.internal.http.HttpExchangeException;
+import com.revetsec.internal.http.HttpExchangeRequest;
 import com.revetsec.internal.http.PinnedHttpsTransport;
 import com.revetsec.internal.http.RawResponse;
+import com.revetsec.internal.http.ResponseProfile;
+import com.revetsec.internal.jwks.RemoteKeySourceAccess;
+import com.revetsec.jose.JwksSource;
+import com.revetsec.jose.JwsAlgorithm;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import java.net.URI;
@@ -31,6 +38,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -38,11 +46,14 @@ import java.util.concurrent.atomic.AtomicReference;
 import static java.util.Objects.requireNonNull;
 import static com.revetsec.oauth.server.OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE;
 import static com.revetsec.oauth.server.OAuthServerAdmissionFailure.Reason.INVALID_CLIENT;
+import static com.revetsec.oauth.server.OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT;
 
 /** Synchronous optional reuse/fetch coordination, outside authoritative transactions; owns no threads. */
 final class OAuthClientMetadataFetcher {
  @FunctionalInterface interface Transport {
   @NonNull RawResponse fetch(@NonNull URI uri, @NonNull Deadline deadline) throws HttpExchangeException;
+  /** The same for a key set, which may be larger. */
+  default @NonNull RawResponse fetchKeys(@NonNull URI uri, @NonNull Deadline deadline) throws HttpExchangeException { return fetch(uri, deadline); }
  }
  private static final class PinnedTransport implements Transport {
   private final @NonNull OAuthClientMetadataPolicy policy;
@@ -55,6 +66,10 @@ final class OAuthClientMetadataFetcher {
    return PinnedHttpsTransport.fetch(uri,this.policy.getAddressResolver().orElseThrow()::resolve,
     this.policy.getMaximumResolvedAddresses(),this.policy.getMaximumDocumentBytes(),this.requestTimeout,deadline);
   }
+  @Override public @NonNull RawResponse fetchKeys(@NonNull URI uri, @NonNull Deadline deadline) throws HttpExchangeException {
+   return PinnedHttpsTransport.fetch(uri,ResponseProfile.JWKS,this.policy.getAddressResolver().orElseThrow()::resolve,
+    this.policy.getMaximumResolvedAddresses(),Limits.CIMD_KEY_SET_BYTES.getDefaultIntValue(),this.requestTimeout,deadline);
+  }
  }
  private final @NonNull OAuthClientMetadataPolicy policy;
  private final @NonNull OAuthClientMetadataCache cache;
@@ -64,6 +79,11 @@ final class OAuthClientMetadataFetcher {
  private final @NonNull Clock clock;
  private final @NonNull Transport transport;
  private final boolean nativeLoopback, localhost, localhostAnyPort;
+ private final @NonNull Set<@NonNull JwsAlgorithm> assertionAlgorithms;
+ private final @NonNull Duration requestTimeout;
+ private final @NonNull HttpExchange keyExchange;
+ /** One source for each key-set address. */
+ private final @NonNull OAuthKeySourceCache<@NonNull URI> keySources = new OAuthKeySourceCache<>(Limits.CIMD_CACHED_KEY_SETS.getDefaultIntValue());
  private final @NonNull Semaphore fetches;
  private final @NonNull Semaphore authorizationFetches;
  private final @NonNull AtomicReference<@Nullable Instant> observedTime = new AtomicReference<>();
@@ -75,7 +95,7 @@ final class OAuthClientMetadataFetcher {
  OAuthClientMetadataFetcher(@NonNull String issuer, @NonNull StateSealer sealer, @NonNull OAuthClientMetadataPolicy policy,
    @NonNull OAuthServerIngressLimits limits, boolean nativeLoopback, boolean localhost, boolean localhostAnyPort,
    @NonNull OutboundUriPolicy outbound, @NonNull Clock clock, @NonNull Duration requestTimeout) {
-  this(issuer, sealer, policy, limits, nativeLoopback, localhost, localhostAnyPort, outbound, clock, new PinnedTransport(policy,requestTimeout));
+  this(issuer, sealer, policy, limits, nativeLoopback, localhost, localhostAnyPort, outbound, clock, requestTimeout, new PinnedTransport(policy,requestTimeout), Set.of());
  }
  // Package-private deterministic transport seam; production constructor always selects the pinned driver.
  OAuthClientMetadataFetcher(@NonNull String issuer, @NonNull StateSealer sealer, @NonNull OAuthClientMetadataPolicy policy,
@@ -86,29 +106,95 @@ final class OAuthClientMetadataFetcher {
  OAuthClientMetadataFetcher(@NonNull String issuer, @NonNull StateSealer sealer, @NonNull OAuthClientMetadataPolicy policy,
    @NonNull OAuthServerIngressLimits limits, boolean nativeLoopback, boolean localhost, boolean localhostAnyPort,
    @NonNull OutboundUriPolicy outbound, @NonNull Clock clock, @NonNull Transport transport) {
+  this(issuer, sealer, policy, limits, nativeLoopback, localhost, localhostAnyPort, outbound, clock, Limits.AS_REQUEST_TIMEOUT.getDefaultDuration(), transport, Set.of());
+ }
+ /**
+  * @param transport null for the pinned driver
+  * @param assertionAlgorithms the algorithms this issuer accepts for client assertions; empty if every document client is public
+  */
+ OAuthClientMetadataFetcher(@NonNull String issuer, @NonNull StateSealer sealer, @NonNull OAuthClientMetadataPolicy policy,
+   @NonNull OAuthServerIngressLimits limits, boolean nativeLoopback, boolean localhost, boolean localhostAnyPort,
+   @NonNull OutboundUriPolicy outbound, @NonNull Clock clock, @NonNull Duration requestTimeout, @Nullable Transport transport,
+   @NonNull Set<@NonNull JwsAlgorithm> assertionAlgorithms) {
   this.policy = requireNonNull(policy); this.limits = requireNonNull(limits);
-  this.codec = new OAuthClientMetadataCacheCodec(issuer, sealer, policy, limits, nativeLoopback, localhost, localhostAnyPort);
+  this.assertionAlgorithms = Set.copyOf(assertionAlgorithms); this.requestTimeout = requireNonNull(requestTimeout);
+  this.codec = new OAuthClientMetadataCacheCodec(issuer, sealer, policy, limits, nativeLoopback, localhost, localhostAnyPort, this.assertionAlgorithms);
   this.cache = policy.cacheForEngine(); this.nativeLoopback = nativeLoopback; this.localhost = localhost; this.localhostAnyPort = localhostAnyPort;
-  this.outbound = requireNonNull(outbound); this.clock = requireNonNull(clock); this.transport = requireNonNull(transport);
+  this.outbound = requireNonNull(outbound); this.clock = requireNonNull(clock);
+  this.transport = transport == null ? new PinnedTransport(policy, requestTimeout) : transport;
+  this.keyExchange = HttpExchange.fromTransport(this::fetchKeys, outbound);
   int maximum = policy.getMaximumConcurrentFetches();
   this.fetches = new Semaphore(maximum, true);
   // Keep one engine-wide fetch slot available to credential transitions when the configured bound permits it.
   this.authorizationFetches = new Semaphore(Math.max(1, maximum - 1), true);
  }
- @NonNull OAuthClientMetadataDocument reusable(@NonNull String clientId, @NonNull Deadline deadline) { return retrieve(clientId, deadline, false); }
- // A bypass returns admitted metadata, not a transferable credential-transition capability.
- @NonNull OAuthClientMetadataDocument fresh(@NonNull String clientId, @NonNull Deadline deadline) { return retrieve(clientId, deadline, true); }
- @NonNull Optional<@NonNull OAuthClientMetadataDocument> freshIfEligible(@NonNull String clientId, @NonNull Deadline deadline,
-   @NonNull BooleanSupplier admission) { return retrieve(clientId, deadline, true, admission); }
- private @NonNull OAuthClientMetadataDocument retrieve(@NonNull String clientId, @NonNull Deadline deadline, boolean bypass) {
-  return retrieve(clientId, deadline, bypass, () -> true).orElseThrow();
+ /** For a sign-in, which anyone can start. */
+ @NonNull OAuthClientMetadataDocument reusable(@NonNull String clientId, @NonNull Deadline deadline) {
+  return retrieve(clientId, deadline, false, false, () -> true).orElseThrow();
  }
+ /** For a request that something already vouches for, and for which a document is current as long as it is fresh. */
+ @NonNull Optional<@NonNull OAuthClientMetadataDocument> reusableIfEligible(@NonNull String clientId, @NonNull Deadline deadline,
+   @NonNull BooleanSupplier admission) {
+  return retrieve(clientId, deadline, false, true, admission);
+ }
+ // A bypass returns admitted metadata, not a transferable credential-transition capability.
+ @NonNull OAuthClientMetadataDocument fresh(@NonNull String clientId, @NonNull Deadline deadline) { return freshIfEligible(clientId, deadline, () -> true).orElseThrow(); }
+ @NonNull Optional<@NonNull OAuthClientMetadataDocument> freshIfEligible(@NonNull String clientId, @NonNull Deadline deadline,
+   @NonNull BooleanSupplier admission) {
+  Optional<OAuthClientMetadataDocument> fresh;
+  try { fresh = retrieve(clientId, deadline, true, true, admission); }
+  catch (OAuthServerAdmissionFailure failure) {
+   // The client's host answered, but no longer with a document that the cached copy could stand for.
+   if (failure.reason() == INVALID_CLIENT) dropCached(clientId, null, deadline);
+   throw failure;
+  }
+  if (fresh.isPresent()) dropCached(clientId, fresh.orElseThrow(), deadline);
+  return fresh;
+ }
+ /**
+  * How the client of this document must authenticate. Nothing is fetched here: a key set is fetched only when an assertion
+  * is checked with it.
+  * @param known whether a live code or token vouched for the request. Anyone can start a sign-in, and that must not push the
+  * keys of other clients out of the bounded cache.
+  */
+ @NonNull OAuthServerClientAuthentication authentication(@NonNull OAuthClientMetadataDocument document, boolean known) {
+  OAuthClientMetadataDocument.Keys keys = document.keys();
+  if (keys == null) return OAuthServerClientAuthentication.publicClientInstance();
+  JwksSource source = keys.inline();
+  if (source == null) { URI uri = requireNonNull(keys.uri()); source = known ? this.keySources.get(uri, this::keySource) : keySource(uri); }
+  return OAuthServerClientAuthentication.fromJwksSource(source, keys.algorithm());
+ }
+ private @NonNull JwksSource keySource(@NonNull URI uri) {
+  // Twice the time of one fetch, so that waiting for a slot does not count against it. The operation's deadline still applies.
+  return RemoteKeySourceAccess.get().remoteSource(uri, this.keyExchange, this.clock, this.requestTimeout.multipliedBy(2),
+   Limits.CIMD_KEY_SET_BYTES.getDefaultIntValue(), RemoteKeySourceAccess.StaleKeys.NEVER);
+ }
+ /** Key sets use the same transport and share the same fetch slots as documents. */
+ private @NonNull RawResponse fetchKeys(@NonNull HttpExchangeRequest request, @NonNull Deadline deadline) throws HttpExchangeException {
+  return OAuthKeyFetch.run(this.fetches, this.requestTimeout, deadline, bounded -> this.transport.fetchKeys(request.uri(), bounded));
+ }
+ /** Removes a cached copy that the fresh answer contradicts, so that the next consent page shows the current document. */
+ private void dropCached(@NonNull String clientId, @Nullable OAuthClientMetadataDocument fresh, @NonNull Deadline deadline) {
+  OAuthClientMetadataCacheKey key = this.codec.key(clientId);
+  try {
+   Optional<OAuthClientMetadataCacheEntry> cached = requireNonNull(this.cache.read(key, remaining(deadline)));
+   if (cached.isEmpty() || (fresh != null && this.codec.authenticated(clientId, cached.orElseThrow()).filter(entry -> fresh.sameAs(entry.document())).isPresent())) return;
+   // Only the version just read is removed, never a replacement stored in the meantime.
+   requireNonNull(this.cache.compareAndSet(key, cached.orElseThrow().getVersion(), null, remaining(deadline)));
+  }
+  catch (OAuthClientMetadataCacheException failure) { interrupted(failure); }
+  catch (RuntimeException failure) { /* Optional cache fault; the copy then lasts until it expires. */ }
+ }
+ /**
+  * @param bypass ignore a cached copy, and leave the cache alone
+  * @param vouched whether the request may use the last fetch slot, which is kept from sign-ins
+  */
  private @NonNull Optional<@NonNull OAuthClientMetadataDocument> retrieve(@NonNull String clientId, @NonNull Deadline deadline,
-   boolean bypass, @NonNull BooleanSupplier admission) {
+   boolean bypass, boolean vouched, @NonNull BooleanSupplier admission) {
   remaining(deadline); URI uri;
   try { uri = OAuthClientMetadataUri.clientId(clientId, this.policy, this.limits.clientIdLength); }
-  catch (IllegalArgumentException failure) { throw fail(INVALID_CLIENT); }
-  if (!this.outbound.permits(uri)) throw fail(INVALID_CLIENT);
+  catch (IllegalArgumentException failure) { throw fail(UNKNOWN_CLIENT); }
+  if (!this.outbound.permits(uri)) throw fail(UNKNOWN_CLIENT);
   // Local credential facts authorize only spending fetch capacity, never an issuance or revocation.
   if (!admission.getAsBoolean()) { remaining(deadline); return Optional.empty(); }
   OAuthClientMetadataCacheKey key = this.codec.key(clientId);
@@ -130,7 +216,7 @@ final class OAuthClientMetadataFetcher {
   remaining(deadline);
   boolean authorizationPermit = false, fetchPermit = false;
   try {
-   if (!bypass) {
+   if (!vouched) {
     acquire(this.authorizationFetches, deadline); authorizationPermit = true;
    }
    acquire(this.fetches, deadline); fetchPermit = true;
@@ -143,7 +229,7 @@ final class OAuthClientMetadataFetcher {
    byte[] body = response.body();
    try {
     OAuthClientMetadataDocument document = OAuthClientMetadataDocument.parse(clientId, body, this.policy,
-      this.limits, this.nativeLoopback, this.localhost, this.localhostAnyPort);
+      this.limits, this.nativeLoopback, this.localhost, this.localhostAnyPort, this.assertionAlgorithms);
     Duration ttl = ClientMetadataFreshness.remaining(response, fetchedAt, this.policy.getMaximumFreshness());
     boolean newer = old.flatMap(entry -> this.codec.authenticatedFetchedAt(clientId, entry))
       .map(time -> time.isAfter(fetchedAt)).orElse(false);

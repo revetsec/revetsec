@@ -82,9 +82,9 @@ final class ResourceServerMetadata {
 			if (!issuer.equals(actual))
 				throw OAuthValidationException.fromReason(OAuthException.Reason.ISSUER_MISMATCH);
 			URI endpoint = URI.create(text(object, role == Role.JWT ? "jwks_uri" : "introspection_endpoint"));
-			Set<String> methods = optionalNames(object, "introspection_endpoint_auth_methods_supported");
+			Set<String> methods = optionalNames(object, "introspection_endpoint_auth_methods_supported", false);
 			Set<String> algorithms = role == Role.INTROSPECTION
-					? optionalNames(object, "introspection_endpoint_auth_signing_alg_values_supported") : null;
+					? optionalNames(object, "introspection_endpoint_auth_signing_alg_values_supported", true) : null;
 			URI tokenEndpoint = role == Role.INTROSPECTION && object.getMembers().containsKey("token_endpoint")
 					? URI.create(text(object, "token_endpoint")) : null;
 			return new ResourceServerMetadata(issuer, endpoint, methods, algorithms, tokenEndpoint);
@@ -93,12 +93,13 @@ final class ResourceServerMetadata {
 		}
 	}
 
-	private static @Nullable Set<@NonNull String> optionalNames(@NonNull JsonObject object, @NonNull String name) {
+	private static @Nullable Set<@NonNull String> optionalNames(@NonNull JsonObject object, @NonNull String name, boolean ignoreRepeats) {
 		if (!object.getMembers().containsKey(name)) return null;
 		if (!(object.getMembers().get(name) instanceof JsonArray array)) throw malformed();
 		Set<String> parsed = new LinkedHashSet<>();
 		for (JsonValue element : array.getElements()) {
-			if (!(element instanceof JsonString string) || string.getValue().isEmpty() || !parsed.add(string.getValue())) throw malformed();
+			if (!(element instanceof JsonString string) || string.getValue().isEmpty()
+					|| (!parsed.add(string.getValue()) && !ignoreRepeats)) throw malformed();
 		}
 		return Set.copyOf(parsed);
 	}

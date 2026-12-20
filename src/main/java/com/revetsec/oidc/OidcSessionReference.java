@@ -88,6 +88,10 @@ public final class OidcSessionReference {
 	 */
 	public @NonNull Set<@NonNull String> getRequiredAcrValues() { return this.requiredAcrValues; }
 	@NonNull JsonObject continuityClaims() { return this.continuityClaims; }
+	@NonNull String clientId() { return this.clientId; }
+	@NonNull String issuer() { return text("iss"); }
+	@NonNull String subject() { return text("sub"); }
+	private @NonNull String text(@NonNull String claim) { return ((JsonString) this.continuityClaims.find(claim).orElseThrow()).getValue(); }
 	boolean matchesNonce(@NonNull String nonce) { return this.nonceDigest != null && ConstantTime.isEqual(this.nonceDigest, digest(nonce)); }
 	boolean matchesOriginalReference(@NonNull OidcSessionReference other) {
 		boolean sameNonce = this.nonceDigest == null ? other.nonceDigest == null : ConstantTime.isEqual(this.nonceDigest, other.nonceDigest);
@@ -99,11 +103,21 @@ public final class OidcSessionReference {
 		return original.equals(restored);
 	}
 	void checkMicrosoftEntraClient(@NonNull String clientId) {
-		if (!this.clientId.equals(clientId) || OidcIssuerPolicy.tenantFromIssuer(this.continuityClaims.find("iss").map(value -> ((JsonString) value).getValue()).orElseThrow()) == null) throw mismatch();
+		if (!this.clientId.equals(clientId) || OidcIssuerPolicy.tenantFromIssuer(issuer()) == null) throw mismatch();
 	}
 	void checkClient(@NonNull String issuer, @NonNull String clientId) {
-		if (!this.continuityClaims.find("iss").map(value -> ((JsonString) value).getValue()).orElseThrow().equals(issuer) || !this.clientId.equals(clientId)) throw mismatch();
+		if (!issuer().equals(issuer) || !this.clientId.equals(clientId)) throw mismatch();
 	}
+	/**
+	 * Whether the sign-in time of a later ID token fits the original one: absent, equal or later. Some providers, Keycloak
+	 * among them, report a later time after the user signed in again for another application.
+	 */
+	static boolean continuesAuthenticationTime(@NonNull JsonObject current, @NonNull JsonObject original) throws JsonFieldException {
+		Instant authenticatedAt = JsonFields.numericDate(current, "auth_time").orElse(null);
+		Instant originallyAt = JsonFields.numericDate(original, "auth_time").orElse(null);
+		return authenticatedAt == null || (originallyAt != null && !authenticatedAt.isBefore(originallyAt));
+	}
+
 	void checkContinuity(@NonNull JwtClaims claims) {
 		try {
 			JsonObject current = claims.toJsonObject();
@@ -115,8 +129,7 @@ public final class OidcSessionReference {
 					&& !Objects.equals(current.getMembers().get("sid"), this.continuityClaims.getMembers().get("sid"))) throw mismatch();
 			Instant issuedAt = claims.getIssuedAt().orElseThrow();
 			if (issuedAt.isBefore(JsonFields.numericDate(this.continuityClaims, "iat").orElseThrow())) throw mismatch();
-			if (current.getMembers().containsKey("auth_time") && !JsonFields.numericDate(current, "auth_time")
-					.equals(JsonFields.numericDate(this.continuityClaims, "auth_time"))) throw mismatch();
+			if (!continuesAuthenticationTime(current, this.continuityClaims)) throw mismatch();
 			if (current.getMembers().get("nonce") instanceof JsonString nonce && !matchesNonce(nonce.getValue())) throw mismatch();
 		} catch (JsonFieldException invalid) { throw mismatch(); }
 	}

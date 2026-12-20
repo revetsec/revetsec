@@ -190,8 +190,6 @@ final class SamlIdentityProviderMetadataTests {
         assertRejected("absent entity", aggregate, "https://missing.example.test/");
         assertRejected("duplicate selected entity", opening + first + first
                 + "</md:EntitiesDescriptor>", "https://idp.example.test/");
-        assertRejected("nested aggregate", opening + "<md:EntitiesDescriptor/>" + first
-                + "</md:EntitiesDescriptor>", "https://idp.example.test/");
         assertRejected("unexpected aggregate child", opening + "<md:RoleDescriptor/>" + first
                 + "</md:EntitiesDescriptor>", "https://idp.example.test/");
         assertRejected("signature after entity", opening + first + "<ds:Signature/>"
@@ -218,10 +216,6 @@ final class SamlIdentityProviderMetadataTests {
         for (int port : List.of(0, 65_536)) {
             URI invalid = URI.create("https://idp.example.test:" + port + "/endpoint");
             assertRejected("SSO port " + port, base.replace("https://idp.example.test/sso", invalid.toString()), null);
-            String logout = "<md:SingleLogoutService Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST' "
-                    + "Location='https://idp.example.test/logout' ResponseLocation='" + invalid + "'/>";
-            assertRejected("logout response port " + port,
-                    base.replace("</md:IDPSSODescriptor>", logout + "</md:IDPSSODescriptor>"), null);
             assertThrows(IllegalStateException.class, () -> SamlIdentityProvider.withMetadata(metadata)
                     .connectionId("idp").postSingleLogoutService(invalid).build());
         }
@@ -250,17 +244,12 @@ final class SamlIdentityProviderMetadataTests {
                 rollover.getRedirectSingleLogoutService().orElseThrow());
 
         Map<String, String> invalid = Map.ofEntries(
-                Map.entry("duplicate SSO", base.replace(sso, sso + sso)),
-                Map.entry("duplicate POST SSO", postOnlyXml.replace("</md:IDPSSODescriptor>",
-                        sso.replace("HTTP-Redirect", "HTTP-POST") + "</md:IDPSSODescriptor>")),
-                Map.entry("duplicate SLO", base.replace(sso, slo + slo + sso)),
                 Map.entry("insecure SSO", base.replace("https://idp.example.test/sso",
                         "http://idp.example.test/sso")),
                 Map.entry("credentialed SSO", base.replace("https://idp.example.test/sso",
                         "https://user@idp.example.test/sso")),
                 Map.entry("fragment SSO", base.replace("https://idp.example.test/sso",
                         "https://idp.example.test/sso#fragment")),
-                Map.entry("insecure SLO", base.replace(sso, slo.replace("https://", "http://") + sso)),
                 Map.entry("no supported SSO", base.replace("HTTP-Redirect", "HTTP-Artifact")),
                 Map.entry("missing signing key", base.replace(key, "")),
                 Map.entry("encryption-only key", base.replace("use='signing'", "use='encryption'")),
@@ -298,14 +287,14 @@ final class SamlIdentityProviderMetadataTests {
         assertRejected("nested scope", extended.replace("example.test", "<md:RoleDescriptor/>"), null);
 
         StringBuilder scopes = new StringBuilder();
-        for (int index = 0; index < 32; index++)
+        for (int index = 0; index < 2048; index++)
             scopes.append("<shibmd:Scope regexp='false'>scope").append(index)
                     .append(".example.test</shibmd:Scope>");
         String manyExtension = "<md:Extensions xmlns:shibmd='urn:mace:shibboleth:metadata:1.0'>"
                 + scopes + "</md:Extensions>";
         String atLimit = base.replace("<md:KeyDescriptor", manyExtension + "<md:KeyDescriptor");
-        assertEquals(32, parsed(atLimit, null).getAuthorizedIdentifierScopes().size());
-        assertRejected("33 literal scopes", atLimit.replace("</md:Extensions>",
+        assertEquals(2048, parsed(atLimit, null).getAuthorizedIdentifierScopes().size());
+        assertRejected("2049 literal scopes", atLimit.replace("</md:Extensions>",
                 "<shibmd:Scope regexp='false'>extra.example.test</shibmd:Scope></md:Extensions>"), null);
     }
 

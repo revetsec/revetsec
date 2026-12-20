@@ -11,7 +11,7 @@ Build it locally, or in CI with `load: true` and `push: false`.
 
 ## Current scope
 
-The image uses Python 3.13.16 / Alpine 3.24.2, cryptography 50.0.2,
+The image uses Python 3.13.18 / Alpine 3.24, cryptography 50.0.2,
 signxml 5.2.0, cffi 2.1.1, pycparser 3.11 and certifi 2026.10.19. Wheel hashes
 are checked against PyPI. Validate any dependency update with the image build,
 `pip check`, the libxml2 pairing check and all producer selftests on both
@@ -89,8 +89,10 @@ semantic tests can prove a valid independent signature. It is
 a test control, not an application logout endpoint.
 
 `POST /control/logout-requests` accepts `binding:"post"` for a libxmlsec-signed
-IdP-initiated LogoutRequest. `POST /slo` accepts the SP's signed XML requests
-and responses, checks their OASIS protocol schema, and returns an XML-signed POST
+IdP-initiated LogoutRequest. An optional `encryption` object, with the same algorithm, key
+and variant fields as `/control/encrypt`, replaces its NameID with an `EncryptedID` for the
+fixture SP's certificate before the message is signed. `POST /slo` accepts the SP's
+signed XML requests and responses, checks their OASIS protocol schema, and returns an XML-signed POST
 response when `/control/armed/slo` was armed. `/metadata` advertises both logout
 bindings, including the `query-endpoints` variant. POST RelayState is echoed
 exactly; it is outside the XML signature and the SP still correlates responses
@@ -109,8 +111,8 @@ mvn -B -ntp -Pintegration -Dmaven.javadoc.skip=true test-compile \
   -Dit.test=ScriptedIdpSsoIT,KeycloakSamlIT
 ```
 
-The command runs 20 `ScriptedIdpSsoIT` cases and five `KeycloakSamlIT` cases. To
-use a differently tagged local image, add `-Dscripted-idp.image=<tag>`. Three
+The command runs 21 `ScriptedIdpSsoIT` cases and five `KeycloakSamlIT` cases. To
+use a differently tagged local image, add `-Dscripted-idp.image=<tag>`. Four
 scripted cases and two real-Keycloak cases cover POST logout; the other 20 cover
 SSO, Redirect SLO and independent-oracle checks.
 

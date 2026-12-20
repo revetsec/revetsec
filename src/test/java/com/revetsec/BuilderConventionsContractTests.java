@@ -47,13 +47,22 @@ final class BuilderConventionsContractTests {
 	void publishedStoreConformanceKitFollowsTheSameBoxingRules() throws IOException {
 		String kitPackage = "com.revetsec.conformance.store";
 		Path sources = ContractSupport.repositoryRoot().resolve("src/test/java").resolve(kitPackage.replace('.', '/'));
-		String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
-		List<String> violations = ContractSupport.analyze(sources, classpath, analysis -> {
+		assertEquals(List.of(), findKitViolations(sources, kitPackage));
+	}
+
+	@Test
+	void publishedTestKitFollowsTheSameBoxingRules() throws IOException {
+		Path sources = ContractSupport.repositoryRoot().resolve(ContractSupport.TEST_KIT_SOURCES);
+		assertEquals(List.of(), findKitViolations(sources, ContractSupport.TEST_KIT_PACKAGE));
+	}
+
+	private static @NonNull List<@NonNull String> findKitViolations(@NonNull Path sources, @NonNull String kitPackage)
+			throws IOException {
+		return ContractSupport.analyzeKit(sources, analysis -> {
 			var types = ContractSupport.exportedTypes(analysis, Set.of(kitPackage));
-			assertFalse(types.isEmpty(), "No exported store-conformance types were audited");
+			assertFalse(types.isEmpty(), "No exported types were audited in " + kitPackage);
 			return findViolations(analysis, types);
 		});
-		assertEquals(List.of(), violations);
 	}
 
 	@Test

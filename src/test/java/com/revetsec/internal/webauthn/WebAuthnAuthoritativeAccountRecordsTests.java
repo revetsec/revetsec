@@ -122,26 +122,28 @@ final class WebAuthnAuthoritativeAccountRecordsTests {
 
     @Test void indexRoundTripsCanonicalIdsAndRejectsReassignmentOrMalformedStoredLists() throws Exception {
         var codec = new WebAuthnCredentialIndex(NAMESPACE, RP, records());
-        var index = codec.empty(HANDLE).withAdded(new byte[] {(byte) 0xff})
-                .withAdded(new byte[] {0}).withAdded(new byte[] {1, 2});
+        var index = codec.empty(HANDLE).withAdded(new byte[] {(byte) 0xff}, 0)
+                .withAdded(new byte[] {0}, 63).withAdded(new byte[] {1, 2}, 0);
         assertEquals(3, index.size());
         assertTrue(index.contains(new byte[] {(byte) 0xff}));
         assertArrayEquals(new byte[] {0}, index.credentialIds().get(0));
         assertArrayEquals(new byte[] {(byte) 0xff}, index.credentialIds().get(2));
         index.credentialIds().get(0)[0] = 42;
         assertArrayEquals(new byte[] {0}, index.credentialIds().get(0));
-        assertThrows(IllegalArgumentException.class, () -> index.withAdded(new byte[] {0}));
+        assertThrows(IllegalArgumentException.class, () -> index.withAdded(new byte[] {0}, 0));
         assertEquals(2, index.without(new byte[] {0}).size());
         assertThrows(IllegalArgumentException.class, () -> index.without(new byte[] {5}));
         var full = codec.empty(HANDLE);
         for (int value = 0; value < WebAuthnCredentialIndex.MAXIMUM_CREDENTIALS; value++)
-            full = full.withAdded(new byte[] {(byte) value});
+            full = full.withAdded(new byte[] {(byte) value}, 0);
         var capped = full;
-        assertThrows(IllegalArgumentException.class, () -> capped.withAdded(new byte[] {64}));
+        assertThrows(IllegalArgumentException.class, () -> capped.withAdded(new byte[] {64}, 0));
 
         var encoded = codec.encode(index, NOW);
         var decoded = codec.decode(encoded.key(), encoded.sealedBytes(), CLOCK);
         assertEquals(3, decoded.size());
+        assertEquals(List.of(63, 0, 0), decoded.entries().stream()
+                .map(WebAuthnCredentialIndex.Entry::transports).toList());
         assertArrayEquals(HANDLE, decoded.userHandle());
         assertFalse(encoded.toString().contains(encoded.key().getStorageKey()));
         assertRedacted(() -> codec.decode(WebAuthnStoreKey.forAccountCredentialIndex(
@@ -149,11 +151,16 @@ final class WebAuthnAuthoritativeAccountRecordsTests {
 
         WebAuthnStoreKey key = encoded.key();
         for (byte[] invalid : new byte[][] {
-                {2, 3, 0, 1, 2, 3}, // version
-                {1, 3, 2, 1, 2, 3, 0, 1, 9}, // truncated second ID
-                {1, 3, 2, 1, 2, 3, 0, 1, 9, 0, 1, 9}, // duplicate
-                {1, 3, 1, 1, 2, 4, 0, 1, 9}, // wrong account
-                {1, 3, 2, 1, 2, 3, 0, 1, 9, 0, 1, 8} // out of order
+                {1, 3, 0, 1, 2, 3}, // the version before transports
+                {3, 3, 0, 1, 2, 3}, // unknown version
+                {1, 3, 1, 1, 2, 3, 0, 1, 9}, // an entry of the version before transports
+                {2, 3, 1, 1, 2, 3, 0, 1, 9}, // an entry without transports
+                {2, 3, 1, 1, 2, 3, 0, 1, 64, 9}, // unknown transport bit
+                {2, 3, 1, 1, 2, 3, 0, 1, (byte) 128, 9}, // unknown transport bit
+                {2, 3, 2, 1, 2, 3, 0, 1, 0, 9}, // truncated second ID
+                {2, 3, 2, 1, 2, 3, 0, 1, 0, 9, 0, 1, 0, 9}, // duplicate
+                {2, 3, 1, 1, 2, 4, 0, 1, 0, 9}, // wrong account
+                {2, 3, 2, 1, 2, 3, 0, 1, 0, 9, 0, 1, 0, 8} // out of order
         }) {
             byte[] sealed = malformed(key, invalid, NOW.plusSeconds(300));
             assertRedacted(() -> codec.decode(key, sealed, CLOCK));

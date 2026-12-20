@@ -1,0 +1,2 @@
+{"typ":"dpop+jwt","alg":"ES256","jwk":@JWK@}
+{"jti":"p","htm":"GET","htu":"HTTPS://API.example.com:443/report%73/7?x=1#y","iat":1797422400,"ath":"@ATH@"}

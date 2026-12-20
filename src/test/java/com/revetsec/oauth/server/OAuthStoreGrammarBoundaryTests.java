@@ -77,7 +77,8 @@ final class OAuthStoreGrammarBoundaryTests {
 	private static @NonNull JsonObject grant(@NonNull String status, long maximumAccessNanos) {
 		JsonObject.Builder result = JsonObject.builder().put("schema", 1L).put("id", NONCE).put("status", status)
 			.put("expires", NOW.plusSeconds(300).getEpochSecond()).put("issuerIncarnation", NONCE).put("issuerEpoch", 0L)
-			.put("subjectIncarnation", OTHER).put("subjectEpoch", 0L).put("codeId", OTHER).put("subject", "subject")
+			.put("subjectIncarnation", OTHER).put("subjectEpoch", 0L).put("origin", "authorization_code").put("originId", OTHER)
+			.put("redirect", REDIRECT).put("subject", "subject")
 			.put("clientId", "client").put("clientHash", OTHER).put("resource", RESOURCE).put("scopes", scopes(1)).put("refresh", true);
 		if (status.equals("ACTIVE")) result.put("horizon", NOW.plusSeconds(900).getEpochSecond())
 			.put("maximumAccessSeconds", 30L).put("maximumAccessNanos", maximumAccessNanos).put("refreshId", OTHER);
@@ -205,7 +206,7 @@ final class OAuthStoreGrammarBoundaryTests {
 		assertThrows(IllegalArgumentException.class, () -> OAuthAuthorizationRecord.equalDigest(NONCE, "x"));
 	}
 
-	@Test void confidentialAuthenticationIsPartOfTheClientFingerprint() {
+	@Test void confidentialAuthenticationIsPartOfTheClientHash() {
 		OAuthServerClientRegistration publicClient = OAuthServerClientRegistration.withClientId("client")
 			.configurationVersion("v1").redirectUris(List.of(URI.create(REDIRECT)))
 			.allowedScopesByResource(Map.of(RESOURCE, Set.of("s0"))).build();
@@ -213,9 +214,9 @@ final class OAuthStoreGrammarBoundaryTests {
 			.configurationVersion("v1").redirectUris(List.of(URI.create(REDIRECT)))
 			.allowedScopesByResource(Map.of(RESOURCE, Set.of("s0")))
 			.authentication(OAuthServerClientAuthentication.fromClientSecretVerifier((id, secret, budget) -> true)).build();
-		assertEquals("kCnz7gECCKUYbZXqi4I4aIhbtKtvkSOtXfbUZjy88WU",
-			OAuthAuthorizationRecord.clientFingerprint(publicClient));
-		assertEquals("XnYYLianXCXYWM8FH5wkHBePfXUdINyDDuytA7s-1EQ",
-			OAuthAuthorizationRecord.clientFingerprint(confidentialClient));
+		// SHA-256 of {"source":"REGISTRY","clientId":"client","version":"v1","auth":"none"} and of the same object with
+		// "client_secret", calculated outside this library.
+		assertEquals("P0S_gx-W-S7WaAHlrvSGH_PbHzzvcOgjLTCmueF_Iik", OAuthServerClientSelection.registered(publicClient).clientHash());
+		assertEquals("GzzuBNljYaKyrIJ6CoaIB9K5VD3lXLwBgV8L-7PBqM8", OAuthServerClientSelection.registered(confidentialClient).clientHash());
 	}
 }

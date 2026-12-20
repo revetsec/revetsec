@@ -133,10 +133,28 @@ final class WebAuthnAssertionSignatureTests {
         assertThrows(WebAuthnCborException.class, () -> verify(new byte[] {(byte) 0xa0}, auth, CLIENT_JSON, signature));
     }
 
+    @Test void theSignatureCheckAppliesItsOwnPresenceAndVerificationRule() throws Exception {
+        KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        byte[] spki = pair.getPublic().getEncoded();
+        byte[] cose = edKey(Arrays.copyOfRange(spki, spki.length - 32, spki.length));
+        for (int flags : new int[] {0x00, 0x01, 0x04, 0x05}) {
+            byte[] auth = assertion(flags);
+            byte[] signature = sign("Ed25519", pair.getPrivate(), auth, CLIENT_JSON);
+            for (boolean required : new boolean[] {true, false}) {
+                if ((flags & 1) != 0 && ((flags & 4) != 0 || !required))
+                    assertEquals(VALID_SIGNATURE, WebAuthnAssertionSignature.verify(cose, auth, CLIENT_JSON, signature,
+                            RP_HASH, required));
+                else
+                    assertThrows(WebAuthnCborException.class, () -> WebAuthnAssertionSignature.verify(cose, auth,
+                            CLIENT_JSON, signature, RP_HASH, required), flags + " " + required);
+            }
+        }
+    }
+
     private static @NonNull Check verify(byte @NonNull [] key, byte @NonNull [] auth,
                                                                       byte @NonNull [] client, byte @NonNull [] signature)
         throws WebAuthnCborException {
-        return WebAuthnAssertionSignature.verify(key, auth, client, signature, RP_HASH);
+        return WebAuthnAssertionSignature.verify(key, auth, client, signature, RP_HASH, true);
     }
 
     private static byte @NonNull [] sign(@NonNull String algorithm, @NonNull PrivateKey key,

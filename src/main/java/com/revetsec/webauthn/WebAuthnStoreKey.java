@@ -18,6 +18,7 @@ package com.revetsec.webauthn;
 
 import com.revetsec.internal.encoding.Base64Url;
 import com.revetsec.internal.encoding.EncodingException;
+import com.revetsec.internal.webauthn.WebAuthnOrigins;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -197,6 +198,8 @@ public final class WebAuthnStoreKey {
  }
 
  private static void validateRelyingPartyId(@NonNull String relyingPartyId) {
+  // The development RP ID. Its addresses never equal those of a real RP ID.
+  if (WebAuthnOrigins.LOCALHOST.equals(relyingPartyId)) return;
   if (relyingPartyId.length() < 3 || relyingPartyId.length() > 253)
    throw new IllegalArgumentException("Invalid RP ID");
   String[] labels = relyingPartyId.split("\\.", -1);

@@ -1,0 +1,31 @@
+{
+  "googleDeviceAuthorizationCompatibility": true,
+  "start": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "device_code": "sample-device-code",
+      "expires_in": 1800,
+      "interval": 5,
+      "user_code": "ABCD-EFGH",
+      "verification_url": "https://verify.example/device"
+    }
+  },
+  "polls": [
+    {"status": 428, "contentType": "application/json", "body": {"error": "authorization_pending"}},
+    {"status": 403, "contentType": "application/json", "body": {"error": "slow_down"}},
+    {
+      "status": 200,
+      "contentType": "application/json",
+      "body": {
+        "access_token": "sample-access-token",
+        "expires_in": 3599,
+        "scope": "read",
+        "token_type": "Bearer",
+        "refresh_token": "sample-refresh-token"
+      }
+    }
+  ],
+  "answers": ["AUTHORIZATION_PENDING", "SLOW_DOWN"],
+  "grantedScopes": ["read"]
+}

@@ -35,7 +35,7 @@ import java.util.List;
  */
 final class OAuthClientMetadataDocumentAkpTests {
 	private static final String ID = "https://client.example.com/metadata";
-	private static final OAuthClientMetadataAddressResolver RESOLVER = (host, budget) -> {
+	private static final OAuthServerAddressResolver RESOLVER = (host, budget) -> {
 		throw new AssertionError("No resolution during parsing");
 	};
 	private static final String RSA_KEY = "{\"kty\":\"RSA\",\"n\":\"AQ\",\"e\":\"Aw\"}";

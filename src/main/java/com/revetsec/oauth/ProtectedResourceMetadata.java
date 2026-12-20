@@ -21,6 +21,7 @@ import com.revetsec.OutboundUriPolicy;
 import com.revetsec.internal.http.UriChecks;
 import com.revetsec.internal.HostClassifier;
 import com.revetsec.internal.Limits;
+import com.revetsec.jose.JwsAlgorithm;
 import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
@@ -33,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import static java.util.Objects.requireNonNull;
 
 /**
@@ -95,7 +97,8 @@ public final class ProtectedResourceMetadata {
 				+ path + (query == null ? "" : "?" + query));
 	}
 	/**
-	 * Returns bounded compact JSON advertising only header bearer presentation. Empty optional arrays are omitted.
+	 * Returns bounded compact JSON. It advertises bearer tokens in the Authorization header only, unless the resource
+	 * requires DPoP-bound access tokens, which are not presented as bearer tokens. Empty optional arrays are omitted.
 	 * @return the JSON text, at most 256 KiB in UTF-8
 	 * @since 1.0.0
 	 */
@@ -153,6 +156,8 @@ public final class ProtectedResourceMetadata {
 		private final @NonNull URI resource;
 		private @NonNull List<@NonNull String> authorizationServers = List.of();
 		private @NonNull List<@NonNull String> scopesSupported = List.of();
+		private @NonNull Set<@NonNull JwsAlgorithm> dpopSigningAlgorithmsSupported = Set.of();
+		private boolean dpopBoundAccessTokensRequired;
 		private boolean allowInsecureLoopback;
 		private Builder(@NonNull URI resource) { this.resource = requireNonNull(resource); }
 		/**
@@ -183,6 +188,31 @@ public final class ProtectedResourceMetadata {
 			this.scopesSupported = checkedScopes(value, MAXIMUM_JSON_LENGTH); return this;
 		}
 		/**
+		 * Sets dpop_signing_alg_values_supported: the algorithms the resource accepts for DPoP proofs. Use
+		 * {@link DpopAccessTokenValidator#getAllowedAlgorithms()}, so that the document matches what the API checks.
+		 * @param value asymmetric algorithms, or null/empty to omit
+		 * @return this builder
+		 * @throws IllegalArgumentException if the set holds an HMAC algorithm
+		 * @since 1.2.0
+		 */
+		public @NonNull Builder dpopSigningAlgorithmsSupported(@Nullable Set<@NonNull JwsAlgorithm> value) {
+			this.dpopSigningAlgorithmsSupported = value == null || value.isEmpty() ? Set.of() : DpopProof.requireAlgorithms(value);
+			return this;
+		}
+		/**
+		 * Sets dpop_bound_access_tokens_required, and then omits bearer_methods_supported.
+		 * <p>
+		 * <strong>This only describes the resource; it enforces nothing.</strong> To accept only bound tokens, the
+		 * application must validate every request with {@link DpopAccessTokenValidator}, answer
+		 * {@link DpopAccessTokenResult.NotPresented} with a 401 DPoP challenge, and never fall back to a bearer validator.
+		 * @param value whether bound tokens are always required, or null to restore false
+		 * @return this builder
+		 * @since 1.2.0
+		 */
+		public @NonNull Builder dpopBoundAccessTokensRequired(@Nullable Boolean value) {
+			this.dpopBoundAccessTokensRequired = Boolean.TRUE.equals(value); return this;
+		}
+		/**
 		 * Permits plain HTTP only to a recognized loopback literal or exactly localhost for local tests.
 		 * @param value whether to allow loopback HTTP, or null to restore false
 		 * @return this builder
@@ -195,13 +225,17 @@ public final class ProtectedResourceMetadata {
 		 * Checks URI policy and renders bounded metadata without I/O. Builders can be reused.
 		 * @return immutable metadata
 		 * @throws IllegalArgumentException if configuration is unsafe or serialized JSON exceeds 256 KiB
+		 * @throws IllegalStateException if DPoP-bound access tokens are required without any DPoP signing algorithm
 		 * @since 1.0.0
 		 */
 		public @NonNull ProtectedResourceMetadata build() {
 			requireResourceUri(this.resource, this.allowInsecureLoopback);
-			long length = 51L + jsonStringLength(this.resource.toString());
-			JsonObject.Builder json = JsonObject.builder().put("resource", this.resource.toString())
-					.put("bearer_methods_supported", JsonArray.fromElements(List.of(JsonString.fromValue("header"))));
+			if (this.dpopBoundAccessTokensRequired && this.dpopSigningAlgorithmsSupported.isEmpty())
+				throw new IllegalStateException("Requiring DPoP-bound access tokens needs DPoP signing algorithms.");
+			long length = (this.dpopBoundAccessTokensRequired ? 13L : 51L) + jsonStringLength(this.resource.toString());
+			JsonObject.Builder json = JsonObject.builder().put("resource", this.resource.toString());
+			if (!this.dpopBoundAccessTokensRequired)
+				json.put("bearer_methods_supported", JsonArray.fromElements(List.of(JsonString.fromValue("header"))));
 			if (!this.authorizationServers.isEmpty()) length += 26;
 			if (!this.scopesSupported.isEmpty()) length += 21;
 			for (String issuer : this.authorizationServers) {
@@ -219,6 +253,9 @@ public final class ProtectedResourceMetadata {
 					this.authorizationServers.stream().map(JsonString::fromValue).toList()));
 			if (!this.scopesSupported.isEmpty()) json.put("scopes_supported", JsonArray.fromElements(
 					this.scopesSupported.stream().map(JsonString::fromValue).toList()));
+			if (!this.dpopSigningAlgorithmsSupported.isEmpty()) json.put("dpop_signing_alg_values_supported", JsonArray.fromElements(
+					this.dpopSigningAlgorithmsSupported.stream().map(algorithm -> JsonString.fromValue(algorithm.getWireValue())).toList()));
+			if (this.dpopBoundAccessTokensRequired) json.put("dpop_bound_access_tokens_required", true);
 			String text = json.build().toJson();
 			if (text.getBytes(StandardCharsets.UTF_8).length > MAXIMUM_JSON_LENGTH)
 				throw new IllegalArgumentException("Resource metadata is too large.");

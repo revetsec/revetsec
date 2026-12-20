@@ -113,7 +113,7 @@ final class WebAuthnCloseoutBoundaryTests {
                 state(altered, RANDOM, RANDOM, Set.of(ORIGIN), HANDLE, null, NOW, EXPIRY, false),
                 state(RANDOM, altered, RANDOM, Set.of(ORIGIN), HANDLE, null, NOW, EXPIRY, false),
                 state(RANDOM, RANDOM, altered, Set.of(ORIGIN), HANDLE, null, NOW, EXPIRY, false),
-                state(RANDOM, RANDOM, RANDOM, Set.of(ORIGIN + ":443"), HANDLE, null, NOW, EXPIRY, false),
+                state(RANDOM, RANDOM, RANDOM, Set.of(ORIGIN + ":8443"), HANDLE, null, NOW, EXPIRY, false),
                 state(RANDOM, RANDOM, RANDOM, Set.of(ORIGIN), new byte[] {9}, null, NOW, EXPIRY, false),
                 state(RANDOM, RANDOM, RANDOM, Set.of(ORIGIN), HANDLE, null, NOW.plusSeconds(1), EXPIRY, false),
                 state(RANDOM, RANDOM, RANDOM, Set.of(ORIGIN), HANDLE, null, NOW, EXPIRY.plusSeconds(1), false),
@@ -142,19 +142,19 @@ final class WebAuthnCloseoutBoundaryTests {
 
     @Test void credentialIndexRejectsAuthenticatedBadLengthsOrderingAndAddresses() throws Exception {
         var records = records(); var codec = new WebAuthnCredentialIndex("tenant", RP, records);
-        var state = codec.empty(HANDLE).withAdded(ID).withAdded(new byte[] {9});
+        var state = codec.empty(HANDLE).withAdded(ID, 0).withAdded(new byte[] {9}, 0);
         assertTrue(state.contains(ID)); assertFalse(state.contains(new byte[] {8}));
         assertEquals(2, codec.decode(codec.encode(state, NOW).key(), codec.encode(state, NOW).sealedBytes(), CLOCK).size());
         assertThrows(IllegalArgumentException.class, () -> codec.empty(new byte[0]));
         assertThrows(IllegalArgumentException.class, () -> codec.empty(new byte[65]));
-        assertThrows(IllegalArgumentException.class, () -> state.withAdded(ID));
-        assertThrows(IllegalArgumentException.class, () -> state.withAdded(new byte[0]));
-        assertThrows(IllegalArgumentException.class, () -> state.withAdded(new byte[1024]));
+        assertThrows(IllegalArgumentException.class, () -> state.withAdded(ID, 0));
+        assertThrows(IllegalArgumentException.class, () -> state.withAdded(new byte[0], 0));
+        assertThrows(IllegalArgumentException.class, () -> state.withAdded(new byte[1024], 0));
         assertThrows(IllegalArgumentException.class, () -> state.without(new byte[] {8}));
         var full = codec.empty(HANDLE);
-        for (int i = 0; i < 64; i++) full = full.withAdded(new byte[] {(byte) i});
+        for (int i = 0; i < 64; i++) full = full.withAdded(new byte[] {(byte) i}, 0);
         var saturated = full;
-        assertThrows(IllegalArgumentException.class, () -> saturated.withAdded(new byte[] {99}));
+        assertThrows(IllegalArgumentException.class, () -> saturated.withAdded(new byte[] {99}, 0));
         var key = WebAuthnStoreKey.forAccountCredentialIndex("tenant", RP, HANDLE);
         byte[] valid = indexPayload(HANDLE, ID, new byte[] {9});
         for (byte[] bad : new byte[][] {new byte[3], new byte[65700], change(valid, 0, 2), change(valid, 1, 0),
@@ -202,18 +202,18 @@ final class WebAuthnCloseoutBoundaryTests {
     @Test void ceremonyPayloadRejectsEveryCountLengthAndCanonicalOrderViolation() throws Exception {
         var records = records(); var codec = new WebAuthnCeremonyRecordCodec("tenant", RP, records);
         var key = WebAuthnStoreKey.forCeremony("tenant", RP, RANDOM);
-        byte[] valid = ceremonyPayload(ORIGIN, ORIGIN + ":443");
-        assertEquals(Set.of(ORIGIN, ORIGIN + ":443"), codec.decode(key, malformed(key, valid, EXPIRY), CLOCK).allowedOrigins());
+        byte[] valid = ceremonyPayload(ORIGIN, ORIGIN + ":8443");
+        assertEquals(Set.of(ORIGIN, ORIGIN + ":8443"), codec.decode(key, malformed(key, valid, EXPIRY), CLOCK).allowedOrigins());
         byte[] originControl = valid.clone(); originControl[131] = 0x20;
         byte[] originHigh = valid.clone(); originHigh[131] = 0x7f;
         byte[] nanosNegative = valid.clone(); ByteBuffer.wrap(nanosNegative).putInt(107, -1);
         byte[] expired = valid.clone(); ByteBuffer.wrap(expired).putLong(111, NOW.getEpochSecond());
         byte[] hugeSeconds = valid.clone(); ByteBuffer.wrap(hugeSeconds).putLong(99, Long.MAX_VALUE);
         byte[] shortSecond = Arrays.copyOf(ceremonyPayload(ORIGIN), ceremonyPayload(ORIGIN).length + 1); shortSecond[125] = 2;
-        for (byte[] bad : new byte[][] {new byte[125], new byte[2401], change(valid, 2, 4), change(valid, 123, 65),
+        for (byte[] bad : new byte[][] {new byte[125], new byte[2401], change(valid, 2, 8), change(valid, 123, 65),
                 change(valid, 124, 129), change(valid, 125, 0), change(valid, 125, 9), change(valid, 125, 8),
                 change(valid, 129, 1), change(valid, 130, 0), change(valid, 130, 255),
-                ceremonyPayload(ORIGIN, ORIGIN), ceremonyPayload(ORIGIN + ":443", ORIGIN), originControl, originHigh,
+                ceremonyPayload(ORIGIN, ORIGIN), ceremonyPayload(ORIGIN + ":8443", ORIGIN), originControl, originHigh,
                 nanosNegative, expired, hugeSeconds, shortSecond}) {
             byte[] sealed = malformed(key, bad, EXPIRY);
             assertThrows(WebAuthnRecordException.class, () -> codec.decode(key, sealed, CLOCK));
@@ -239,8 +239,8 @@ final class WebAuthnCloseoutBoundaryTests {
                 rsaKey(new byte[256], new byte[] {1,0,1}),
                 { (byte)0xa5, 1, 2, 3, 0x26, 0x20, 2, 0x21, 0x40, 0x22, 0x40 }})
             assertThrows(WebAuthnCborException.class, () -> WebAuthnCoseKey.parse(invalid));
-        assertThrows(WebAuthnCborException.class, () -> WebAuthnCredentialState.checked(ID,HANDLE, new byte[16],key,-8,-1,false,false, true));
-        var state = WebAuthnCredentialState.checked(ID,HANDLE, new byte[16],key,-8,0,false,false, true);
+        assertThrows(WebAuthnCborException.class, () -> WebAuthnCredentialState.checked(ID,HANDLE, new byte[16],key,-8,-1,false,false, true, false));
+        var state = WebAuthnCredentialState.checked(ID,HANDLE, new byte[16],key,-8,0,false,false, true, false);
         assertEquals(0, state.counter());
     }
 

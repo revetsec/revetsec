@@ -17,18 +17,16 @@
 package com.revetsec.oauth.server;
 
 import com.revetsec.internal.encoding.EncodingException;
+import com.revetsec.internal.encoding.FormUrlEncoding;
 import com.revetsec.internal.encoding.StandardBase64;
 import com.revetsec.internal.encoding.StrictUtf8;
 import com.revetsec.internal.http.Deadline;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
-import java.nio.ByteBuffer;
-import java.nio.CharBuffer;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.function.Function;
 import static java.util.Objects.requireNonNull;
 import static com.revetsec.oauth.server.OAuthServerAdmissionFailure.Reason.*;
 
@@ -37,7 +35,7 @@ final class OAuthServerClientAdmission {
 	private OAuthServerClientAdmission() {}
 	static @NonNull OAuthServerClientRegistration registered(@NonNull String id,
 			@NonNull OAuthServerClientRepository repository, @NonNull Deadline deadline, @NonNull OAuthServerIngressLimits limits) {
-		return findRegistered(id, repository, deadline, limits).orElseThrow(() -> failure(INVALID_CLIENT));
+		return findRegistered(id, repository, deadline, limits).orElseThrow(() -> failure(UNKNOWN_CLIENT));
 	}
 	static @NonNull Optional<@NonNull OAuthServerClientRegistration> findRegistered(@NonNull String id,
 			@NonNull OAuthServerClientRepository repository, @NonNull Deadline deadline, @NonNull OAuthServerIngressLimits limits) {
@@ -60,47 +58,60 @@ final class OAuthServerClientAdmission {
 		}
 		return Optional.of(client);
 	}
+	/** The registration that this request proves to be, in the way that the registration requires. */
 	static @NonNull OAuthServerClientRegistration authenticate(@NonNull OAuthServerRequest request,
 			@NonNull OAuthServerClientRepository repository, @NonNull Deadline deadline, @NonNull OAuthServerIngressLimits limits) {
 		requireNonNull(request);
 		if (request.endpoint() == OAuthServerRequest.Endpoint.AUTHORIZATION) throw OAuthServerRequest.invalid();
-		if (request.clientAssertion()) throw failure(INVALID_CLIENT);
+		// OAuthServerClientSelection checks an assertion. It must never count as no authentication here.
+		if (request.clientMethod() == OAuthServerClientIdentity.Method.PRIVATE_KEY_JWT) throw failure(INVALID_CLIENT);
 		String header = request.authorization();
-		if (header == null) {
-			String id = request.value("client_id"); if (id == null || id.isEmpty()) throw failure(INVALID_CLIENT);
-			OAuthServerClientRegistration client = registered(id, repository, deadline, limits);
-			if (client.getAuthentication().isConfidential() || request.endpoint() == OAuthServerRequest.Endpoint.INTROSPECTION)
-				throw failure(INVALID_CLIENT);
-			return client;
+		if (header != null) return basic(header, request, repository, deadline, limits);
+		String id = request.value("client_id"); if (id == null || id.isEmpty()) throw failure(INVALID_CLIENT);
+		byte[] secret = request.clientSecret();
+		if (secret != null) {
+			try { return verified(id, secret, repository, deadline, limits); } finally { Arrays.fill(secret, (byte) 0); }
 		}
+		OAuthServerClientRegistration client = registered(id, repository, deadline, limits);
+		if (client.getAuthentication().isConfidential() || request.endpoint() == OAuthServerRequest.Endpoint.INTROSPECTION)
+			throw failure(INVALID_CLIENT);
+		return client;
+	}
+	private static @NonNull OAuthServerClientRegistration basic(@NonNull String header, @NonNull OAuthServerRequest request,
+			@NonNull OAuthServerClientRepository repository, @NonNull Deadline deadline, @NonNull OAuthServerIngressLimits limits) {
 		byte[] decoded = basic(header);
 		byte @Nullable [] secret = null;
 		try {
 			int colon = 0; while (colon < decoded.length && decoded[colon] != ':') colon++;
 			if (colon == decoded.length || colon > limits.clientIdLength) throw failure(INVALID_CLIENT);
-			byte[] idBytes = component(decoded, 0, colon);
+			byte[] idBytes = FormUrlEncoding.decodeSecret(decoded, 0, colon);
 			String id;
 			try { id = StrictUtf8.decode(idBytes); } finally { Arrays.fill(idBytes, (byte) 0); }
-			secret = component(decoded, colon + 1, decoded.length);
+			secret = FormUrlEncoding.decodeSecret(decoded, colon + 1, decoded.length);
 			// Any defect in the header itself is reported first, as a failed authentication.
 			requireClientId(id, limits);
 			// RFC 6749 section 3.2.1 lets the body name the client that Basic authenticates. It carries no
 			// credential, so only an exact copy of the decoded ID passes, before any lookup or secret check.
 			String named = request.value("client_id");
 			if (named != null && !named.equals(id)) throw OAuthServerRequest.invalid();
-			OAuthServerClientRegistration client = registered(id, repository, deadline, limits);
-			OAuthClientSecretVerifier verifier = client.getAuthentication().verifier();
-			if (verifier == null) throw failure(INVALID_CLIENT);
-			Boolean accepted;
-			try { accepted = verifier.verifiesClientSecret(id, secret, remaining(deadline)); }
-			catch (VirtualMachineError fatal) { throw fatal; }
-			catch (Throwable exception) { throw infrastructure(exception); }
-			remaining(deadline);
-			if (accepted == null) throw failure(INFRASTRUCTURE);
-			if (!accepted) throw failure(INVALID_CLIENT);
-			return client;
+			return verified(id, secret, repository, deadline, limits);
 		} catch (EncodingException exception) { throw failure(INVALID_CLIENT); }
 		finally { Arrays.fill(decoded, (byte) 0); if (secret != null) Arrays.fill(secret, (byte) 0); }
+	}
+	/** The one secret check, wherever the request carried the secret. */
+	private static @NonNull OAuthServerClientRegistration verified(@NonNull String id, byte @NonNull [] secret,
+			@NonNull OAuthServerClientRepository repository, @NonNull Deadline deadline, @NonNull OAuthServerIngressLimits limits) {
+		OAuthServerClientRegistration client = registered(id, repository, deadline, limits);
+		OAuthClientSecretVerifier verifier = client.getAuthentication().verifier();
+		if (verifier == null) throw failure(INVALID_CLIENT);
+		Boolean accepted;
+		try { accepted = verifier.verifiesClientSecret(id, secret, remaining(deadline)); }
+		catch (VirtualMachineError fatal) { throw fatal; }
+		catch (Throwable exception) { throw infrastructure(exception); }
+		remaining(deadline);
+		if (accepted == null) throw failure(INFRASTRUCTURE);
+		if (!accepted) throw failure(INVALID_CLIENT);
+		return client;
 	}
 	private static void requireClientId(@NonNull String id, @NonNull OAuthServerIngressLimits limits) {
 		try { OAuthServerConfiguration.text(id, limits.clientIdLength); }
@@ -112,35 +123,15 @@ final class OAuthServerClientAdmission {
 		try { return StandardBase64.decode(header.substring(6)); }
 		catch (EncodingException exception) { throw failure(INVALID_CLIENT); }
 	}
-	private static byte @NonNull [] component(byte @NonNull [] raw, int start, int end) {
-		byte[] result = new byte[end - start]; int used = 0;
-		try {
-			for (int i = start; i < end; i++) {
-				int c = raw[i] & 255;
-				if (c > 127) throw failure(INVALID_CLIENT);
-				if (c == '%') {
-					if (i + 2 >= end) throw failure(INVALID_CLIENT);
-					int high = hex(raw[++i] & 255), low = hex(raw[++i] & 255);
-					if (high < 0 || low < 0) throw failure(INVALID_CLIENT);
-					result[used++] = (byte) ((high << 4) | low);
-				} else result[used++] = (byte) (c == '+' ? ' ' : c);
-			}
-			// Validate without ever constructing an immutable String containing the decoded secret.
-			char[] characters = new char[used];
-			try {
-				var decoder = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-						.onUnmappableCharacter(CodingErrorAction.REPORT);
-				CharBuffer output = CharBuffer.wrap(characters);
-				if (!decoder.decode(ByteBuffer.wrap(result, 0, used), output, true).isUnderflow()
-						|| !decoder.flush(output).isUnderflow()) throw failure(INVALID_CLIENT);
-			} finally { Arrays.fill(characters, '\0'); }
-			return Arrays.copyOf(result, used);
-		} finally { Arrays.fill(result, (byte) 0); }
-	}
-	private static int hex(int c) {
-		if (c >= '0' && c <= '9') return c - '0';
-		if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-		return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+	/** Asks the application. A null answer, an exception or a used-up deadline is a fault of this issuer, not of the request. */
+	static <T> @NonNull T callback(@NonNull Deadline deadline, @NonNull Function<@NonNull Duration, @Nullable T> question) {
+		T answer;
+		try { answer = question.apply(remaining(deadline)); }
+		catch (VirtualMachineError fatal) { throw fatal; }
+		catch (Throwable exception) { throw infrastructure(exception); }
+		remaining(deadline);
+		if (answer == null) throw failure(INFRASTRUCTURE);
+		return answer;
 	}
 	private static @NonNull OAuthServerAdmissionFailure infrastructure(@NonNull Throwable exception) {
 		if (exception instanceof InterruptedException) Thread.currentThread().interrupt();

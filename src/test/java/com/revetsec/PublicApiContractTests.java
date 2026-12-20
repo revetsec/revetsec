@@ -124,7 +124,9 @@ final class PublicApiContractTests {
 			"com.revetsec.jose.JwtValidationResult$Succeeded",
 			"com.revetsec.oauth.VerifiedAccessToken",
 			"com.revetsec.oauth.AccessTokenValidationResult$Succeeded",
+			"com.revetsec.oauth.DpopAccessTokenResult$Succeeded",
             "com.revetsec.oauth.server.OAuthIssuerAccessTokenResult$Succeeded",
+			"com.revetsec.oauth.server.OAuthIdentityAssertionContext",
 			"com.revetsec.oidc.IdToken",
 			"com.revetsec.oidc.OidcAuthentication",
 			"com.revetsec.oidc.OidcAuthenticationResult$Succeeded",
@@ -145,7 +147,11 @@ final class PublicApiContractTests {
 			"com.revetsec.webauthn.WebAuthnAuthentication",
 			"com.revetsec.webauthn.WebAuthnRegistration",
 			"com.revetsec.webauthn.WebAuthnAuthenticationResult$Succeeded",
-			"com.revetsec.webauthn.WebAuthnRegistrationResult$Succeeded");
+			"com.revetsec.webauthn.WebAuthnRegistrationResult$Succeeded",
+			"com.revetsec.webauthn.WebAuthnReauthentication",
+			"com.revetsec.webauthn.WebAuthnReauthenticationResult$Succeeded",
+			"com.revetsec.webauthn.WebAuthnSecondFactor",
+			"com.revetsec.webauthn.WebAuthnSecondFactorResult$Succeeded");
 
 	/**
 	 * Binary names of the accessible classes whose public or protected instance methods and fields may return or hold
@@ -158,7 +164,9 @@ final class PublicApiContractTests {
             "com.revetsec.oauth.JwtAccessTokenValidator",
             "com.revetsec.oauth.TokenIntrospectionClient",
             "com.revetsec.oauth.AccessTokenValidationResult$Succeeded",
+            "com.revetsec.oauth.DpopAccessTokenResult$Succeeded",
             "com.revetsec.oauth.server.OAuthIssuerAccessTokenResult$Succeeded",
+			"com.revetsec.oauth.server.OAuthIdentityAssertionContext",
 			"com.revetsec.jose.JwtValidator",
 			"com.revetsec.jose.JwtValidationResult$Succeeded",
 			"com.revetsec.jose.Jwt",
@@ -179,6 +187,8 @@ final class PublicApiContractTests {
 			"com.revetsec.webauthn.WebAuthnRelyingParty",
 			"com.revetsec.webauthn.WebAuthnAuthenticationResult$Succeeded",
 			"com.revetsec.webauthn.WebAuthnRegistrationResult$Succeeded",
+			"com.revetsec.webauthn.WebAuthnReauthenticationResult$Succeeded",
+			"com.revetsec.webauthn.WebAuthnSecondFactorResult$Succeeded",
 			"com.revetsec.internal.jose.JwtValidationAccess$Operations",
 			"com.revetsec.internal.oauth.OidcTransactionAccess$Operations");
 
@@ -286,6 +296,17 @@ final class PublicApiContractTests {
 	}
 
 	@Test
+	void publishedTestKitMeetsSourceContracts() throws IOException {
+		Path sources = ContractSupport.repositoryRoot().resolve(ContractSupport.TEST_KIT_SOURCES);
+		ContractSupport.assertNoViolations("Test kit API contract violations", ContractSupport.analyzeKit(sources,
+				analysis -> {
+					List<TypeElement> types = ContractSupport.exportedTypes(analysis, Set.of(ContractSupport.TEST_KIT_PACKAGE));
+					Assertions.assertFalse(types.isEmpty(), "No exported test kit types were audited");
+					return findViolations(analysis, types, Set.of(), Set.of(), Set.of(), Set.of(), Set.of());
+				}));
+	}
+
+	@Test
 	void selectedApplicationSecurityAndWebAuthnPackagesStayInExportedApiAudit() {
 		Assertions.assertTrue(ContractSupport.EXPORTED_PACKAGES.containsAll(Set.of(
 				"com.revetsec.password", "com.revetsec.totp", "com.revetsec.webauthn")),
@@ -294,7 +315,11 @@ final class PublicApiContractTests {
 				"com.revetsec.webauthn.WebAuthnAuthentication",
 				"com.revetsec.webauthn.WebAuthnRegistration",
 				"com.revetsec.webauthn.WebAuthnAuthenticationResult$Succeeded",
-				"com.revetsec.webauthn.WebAuthnRegistrationResult$Succeeded")),
+				"com.revetsec.webauthn.WebAuthnRegistrationResult$Succeeded",
+				"com.revetsec.webauthn.WebAuthnReauthentication",
+				"com.revetsec.webauthn.WebAuthnReauthenticationResult$Succeeded",
+				"com.revetsec.webauthn.WebAuthnSecondFactor",
+				"com.revetsec.webauthn.WebAuthnSecondFactorResult$Succeeded")),
 				"Committed WebAuthn proofs must remain in the R17 verified-type audit");
 	}
 
@@ -324,8 +349,15 @@ final class PublicApiContractTests {
 	private static @NonNull List<@NonNull String> findViolations(@NonNull SourceAnalysis analysis, @NonNull Set<@NonNull String> verifiedTypeNames,
 			@NonNull Set<@NonNull String> verifiedTypeSources,
 			@NonNull Set<@NonNull String> r1Exceptions, @NonNull Set<@NonNull String> openAbstractTypes, @NonNull Set<@NonNull String> appConstructibleExceptionFactories) {
+		return findViolations(analysis, ContractSupport.exportedTypes(analysis), verifiedTypeNames, verifiedTypeSources,
+				r1Exceptions, openAbstractTypes, appConstructibleExceptionFactories);
+	}
+
+	private static @NonNull List<@NonNull String> findViolations(@NonNull SourceAnalysis analysis,
+			@NonNull List<@NonNull TypeElement> exportedTypes, @NonNull Set<@NonNull String> verifiedTypeNames,
+			@NonNull Set<@NonNull String> verifiedTypeSources,
+			@NonNull Set<@NonNull String> r1Exceptions, @NonNull Set<@NonNull String> openAbstractTypes, @NonNull Set<@NonNull String> appConstructibleExceptionFactories) {
 		List<String> violations = new ArrayList<>();
-		List<TypeElement> exportedTypes = ContractSupport.exportedTypes(analysis);
 		Set<TypeElement> exported = new HashSet<>(exportedTypes);
 		for (TypeElement type : exportedTypes)
 			checkExportedType(type, exported, r1Exceptions, analysis, violations);

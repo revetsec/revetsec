@@ -68,7 +68,8 @@ import static java.util.Objects.requireNonNull;
  *   {@link JoseException.Reason#MISSING_CLAIM}.</li>
  *   <li><strong>Confirmation</strong> (step 14): a {@code cnf} member (RFC 7800) is
  *   {@link JoseException.Reason#CONFIRMATION_NOT_VERIFIED}, because this policy proves no possession of a key, so a
- *   proof-of-possession token is never accepted as a bearer token (INV-G6).</li>
+ *   proof-of-possession token is never accepted as a bearer token (INV-G6). Only {@link #forDpopBinding()} leaves the
+ *   member to its caller, which compares it with the key that signed a DPoP proof (INV-O13).</li>
  * </ol>
  * An unexpected {@link RuntimeException} in a step is that step's first reason (INV-G1).
  *
@@ -105,6 +106,7 @@ public final class JwtClaimsPolicy {
 	private final Duration clockSkew;
 	private final boolean expirationRequired;
 	private final boolean timeAdmission;
+	private final boolean confirmationReturned;
 	private final boolean microsoftEntra;
 	private final @Nullable String boundTenantIssuer;
 
@@ -122,6 +124,13 @@ public final class JwtClaimsPolicy {
 	private JwtClaimsPolicy(@NonNull String issuer, @Nullable Set<@NonNull String> expectedAudiences,
 			@NonNull Set<@NonNull String> requiredClaims, @NonNull Duration clockSkew, boolean expirationRequired,
 			boolean microsoftEntra, @Nullable String boundTenantIssuer, boolean timeAdmission) {
+		this(issuer, expectedAudiences, requiredClaims, clockSkew, expirationRequired, microsoftEntra, boundTenantIssuer,
+			timeAdmission, false);
+	}
+	private JwtClaimsPolicy(@NonNull String issuer, @Nullable Set<@NonNull String> expectedAudiences,
+			@NonNull Set<@NonNull String> requiredClaims, @NonNull Duration clockSkew, boolean expirationRequired,
+			boolean microsoftEntra, @Nullable String boundTenantIssuer, boolean timeAdmission, boolean confirmationReturned) {
+		this.confirmationReturned = confirmationReturned;
 		this.timeAdmission = timeAdmission;
 		this.microsoftEntra = microsoftEntra; this.boundTenantIssuer = boundTenantIssuer;
 		this.expirationRequired = expirationRequired;
@@ -190,6 +199,17 @@ public final class JwtClaimsPolicy {
 	}
 
 	/**
+	 * DPoP only: every check of this policy except the refusal of {@code cnf}, which the caller must compare with the
+	 * key that signed the request's proof before it releases anything. The {@code dpop-confirmation-release} source
+	 * rule confines this method to the JWT validation bridge.
+	 * @return the same policy, leaving a {@code cnf} member to the caller
+	 */
+	public @NonNull JwtClaimsPolicy forDpopBinding() {
+		return new JwtClaimsPolicy(this.issuer, this.expectedAudiences, this.requiredClaims, this.clockSkew,
+			this.expirationRequired, this.microsoftEntra, this.boundTenantIssuer, this.timeAdmission, true);
+	}
+
+	/**
 	 * Checks a verified token's claims (steps 10 to 14 in the class documentation).
 	 *
 	 * @param claims the claims, with their registered claims read
@@ -216,7 +236,7 @@ public final class JwtClaimsPolicy {
 			step = JoseException.Reason.MISSING_CLAIM;
 			checkRequiredClaims(claims);
 			step = JoseException.Reason.CONFIRMATION_NOT_VERIFIED;
-			if (claims.claims().getMembers().containsKey(CONFIRMATION_CLAIM))
+			if (!this.confirmationReturned && claims.claims().getMembers().containsKey(CONFIRMATION_CLAIM))
 				throw new JoseFailure(JoseException.Reason.CONFIRMATION_NOT_VERIFIED);
 		} catch (RuntimeException e) {
 			throw new JoseFailure(step);

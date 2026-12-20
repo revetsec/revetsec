@@ -173,27 +173,30 @@ final class JwtValidatorHeaderTests {
 	}
 
 	// RFC 8725 section 3.10 and CVE-2018-0114 (exit criterion 5, static half): an embedded jwk carrying the attacker's
-	// own key, validly self-signed and naming the trusted key's kid, is UNTRUSTED_KEY_REFERENCE, as are jku (even one
-	// equal to a trusted key set's URI) and x5u. Without the header, the same forgery fails only on its signature.
+	// own key, validly self-signed and naming the trusted key's kid, is UNTRUSTED_KEY_REFERENCE. A jku, x5u or
+	// certificate member changes nothing: the forgery fails on its signature, as it does without one, and a token from
+	// the trusted key is accepted.
 	@Test
 	void keysAndKeyLocationsInTheHeaderAreNeverTrusted() {
 		Fixture attacker = Fixture.NEGATIVE_ATTACKER_RSA_2048;
 		String attackerJwk = TestJwk.withFixture(attacker).kid(JwtFixtures.KID).toJson();
 
-		for (Map.Entry<String, String> member : List.of(Map.entry("jwk", attackerJwk),
-				Map.entry("jku", "\"https://idp.example.com/.well-known/jwks.json\""),
-				Map.entry("jku", "\"https://attacker.example.com/jwks\""),
-				Map.entry("x5u", "\"https://attacker.example.com/cert.pem\"")))
-			JwtFixtures.assertRejected(JoseException.Reason.UNTRUSTED_KEY_REFERENCE, VALIDATOR,
-					JwtFixtures.token(Algorithm.RS256).headerMember(member.getKey(), member.getValue()).sign(
-							attacker.getPrivateKey()));
+		JwtFixtures.assertRejected(JoseException.Reason.UNTRUSTED_KEY_REFERENCE, VALIDATOR,
+				JwtFixtures.token(Algorithm.RS256).headerMember("jwk", attackerJwk).sign(attacker.getPrivateKey()));
 
 		JwtFixtures.assertRejected(JoseException.Reason.SIGNATURE_MISMATCH, VALIDATOR, JwtFixtures.token(Algorithm.RS256)
 				.sign(attacker.getPrivateKey()));
-		// x5c, x5t and x5t#S256 are ignored: the trusted key still decides.
-		JwtFixtures.assertAccepted(VALIDATOR, JwtFixtures.token(Algorithm.RS256).headerMember("x5c", "[\"MIIB\"]")
-				.headerMember("x5t", "\"abc\"").headerMember("x5t#S256", "\"def\"").sign(
-						Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()));
+		for (Map.Entry<String, String> member : List.of(
+				Map.entry("jku", "\"https://idp.example.com/.well-known/jwks.json\""),
+				Map.entry("jku", "\"https://attacker.example.com/jwks\""), Map.entry("jku", "1"),
+				Map.entry("x5u", "\"https://attacker.example.com/cert.pem\""), Map.entry("x5c", "[\"MIIB\"]"),
+				Map.entry("x5t", "\"abc\""), Map.entry("x5t#S256", "\"def\""))) {
+			JwtFixtures.assertRejected(JoseException.Reason.SIGNATURE_MISMATCH, VALIDATOR,
+					JwtFixtures.token(Algorithm.RS256).headerMember(member.getKey(), member.getValue()).sign(
+							attacker.getPrivateKey()));
+			JwtFixtures.assertAccepted(VALIDATOR, JwtFixtures.token(Algorithm.RS256).headerMember(member.getKey(),
+					member.getValue()).sign(Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()));
+		}
 	}
 
 	// RFC 7519 section 7.2 step 8: a cty header marks a nested token, which is not processed.
@@ -205,20 +208,20 @@ final class JwtValidatorHeaderTests {
 	}
 
 	// Plan "JOSE semantics" step 4: the header checks run in a fixed order, alg (P4), then crit, b64 and zip (P5), then
-	// jwk, jku and x5u (P6), then typ (P7), then cty (P8), then the kid's form, and the first one that fails names the
-	// reason, through its leaf exception.
+	// jwk (P6), then typ (P7), then cty (P8), then the kid's form, and the first one that fails names the reason, through
+	// its leaf exception.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> theFirstFailingHeaderCheckNamesTheReason() {
-		String jku = "\"https://attacker.example.com/jwks\"";
+		String jwk = TestJwk.withFixture(Fixture.NEGATIVE_ATTACKER_RSA_2048).toJson();
 		List<Map.Entry<String, Map.Entry<JoseException.Reason, TestJws.Builder>>> rows = List.of(
 				row("an algorithm not allowed, and crit", JoseException.Reason.ALGORITHM_NOT_ALLOWED,
 						JwtFixtures.token(Algorithm.PS256).headerMember("crit", "[\"exp\"]")),
-				row("zip and jku", JoseException.Reason.COMPRESSED_PAYLOAD, JwtFixtures.token(Algorithm.RS256)
-						.headerMember("zip", "\"DEF\"").headerMember("jku", jku)),
-				row("jku and a type not allowed", JoseException.Reason.UNTRUSTED_KEY_REFERENCE,
-						JwtFixtures.token(Algorithm.RS256).typ("at+jwt").headerMember("jku", jku)),
-				row("cty and jku", JoseException.Reason.UNTRUSTED_KEY_REFERENCE, JwtFixtures.token(Algorithm.RS256)
-						.headerMember("cty", "\"JWT\"").headerMember("jku", jku)),
+				row("zip and jwk", JoseException.Reason.COMPRESSED_PAYLOAD, JwtFixtures.token(Algorithm.RS256)
+						.headerMember("zip", "\"DEF\"").headerMember("jwk", jwk)),
+				row("jwk and a type not allowed", JoseException.Reason.UNTRUSTED_KEY_REFERENCE,
+						JwtFixtures.token(Algorithm.RS256).typ("at+jwt").headerMember("jwk", jwk)),
+				row("cty and jwk", JoseException.Reason.UNTRUSTED_KEY_REFERENCE, JwtFixtures.token(Algorithm.RS256)
+						.headerMember("cty", "\"JWT\"").headerMember("jwk", jwk)),
 				row("cty and a type not allowed", JoseException.Reason.INVALID_TYPE, JwtFixtures.token(Algorithm.RS256)
 						.typ("at+jwt").headerMember("cty", "\"JWT\"")),
 				row("cty and an empty kid", JoseException.Reason.NESTED_TOKEN, JwtFixtures.token(Algorithm.RS256).kid("")

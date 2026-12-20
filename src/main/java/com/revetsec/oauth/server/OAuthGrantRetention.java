@@ -16,11 +16,14 @@
 
 package com.revetsec.oauth.server;
 
+import com.revetsec.internal.Limit;
+import com.revetsec.internal.Limits;
 import org.jspecify.annotations.NonNull;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import static java.util.Objects.requireNonNull;
 
 /**
@@ -30,9 +33,19 @@ import static java.util.Objects.requireNonNull;
 final class OAuthGrantRetention {
 	private final @NonNull Duration maximumAccessLifetime;
 	private final @NonNull Duration margin;
+	/** For access tokens that act for a user. */
 	OAuthGrantRetention(@NonNull Duration maximumAccessLifetime, @NonNull Duration skew,
 			@NonNull Duration totalDeadline, @NonNull Duration publicMetadataHttpCacheMaxAge) {
-		this.maximumAccessLifetime = duration(maximumAccessLifetime, Duration.ofSeconds(30), Duration.ofMinutes(15));
+		this(maximumAccessLifetime, Limits.AS_ACCESS_TOKEN_LIFETIME, skew, totalDeadline, publicMetadataHttpCacheMaxAge);
+	}
+	/** For access tokens that clients get for themselves. They may live longer, but are kept past their end by the same margin. */
+	static @NonNull OAuthGrantRetention forClientTokens(@NonNull Duration maximumAccessLifetime, @NonNull Duration skew,
+			@NonNull Duration totalDeadline, @NonNull Duration publicMetadataHttpCacheMaxAge) {
+		return new OAuthGrantRetention(maximumAccessLifetime, Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME, skew, totalDeadline, publicMetadataHttpCacheMaxAge);
+	}
+	private OAuthGrantRetention(@NonNull Duration maximumAccessLifetime, @NonNull Limit range, @NonNull Duration skew,
+			@NonNull Duration totalDeadline, @NonNull Duration publicMetadataHttpCacheMaxAge) {
+		this.maximumAccessLifetime = duration(maximumAccessLifetime, range.getFloorDuration(), range.getCapDuration());
 		duration(skew, Duration.ZERO, Duration.ofSeconds(60));
 		duration(totalDeadline, Duration.ofSeconds(1), Duration.ofSeconds(60));
 		duration(publicMetadataHttpCacheMaxAge, Duration.ZERO, Duration.ofMinutes(5));
@@ -44,6 +57,19 @@ final class OAuthGrantRetention {
 		return add(lastFamilyOrFirstTokenExpiry, this.maximumAccessLifetime.plus(this.margin), true);
 	}
 	@NonNull Instant accessRetention(@NonNull Instant accessExpiry) { return add(accessExpiry, this.margin, true); }
+	/**
+	 * Expiry for another access token of an existing grant. The grant stored its maximum access lifetime and horizon at
+	 * first redemption, possibly under other settings; current settings can only shorten the token. Its retention under the
+	 * current margin ends by that horizon, so the grant's revocation and replay records outlive it. Absent when less than
+	 * the shortest configurable lifetime is left.
+	 */
+	@NonNull Optional<@NonNull Instant> continuedAccessExpiry(@NonNull Instant issued, @NonNull Duration configuredLifetime,
+			@NonNull Duration storedMaximumLifetime, @NonNull Instant storedHorizon) {
+		Duration lifetime = configuredLifetime.compareTo(storedMaximumLifetime) < 0 ? configuredLifetime : storedMaximumLifetime;
+		Instant byLifetime = expiry(issued, lifetime), byHorizon = add(storedHorizon, this.margin.negated(), false);
+		Instant expiry = byHorizon.isBefore(byLifetime) ? byHorizon : byLifetime;
+		return expiry.isBefore(expiry(issued, Limits.AS_ACCESS_TOKEN_LIFETIME.getFloorDuration())) ? Optional.empty() : Optional.of(expiry);
+	}
 	@NonNull Duration maximumAccessLifetime() { return this.maximumAccessLifetime; }
 	void requireAccessLifetime(@NonNull Duration value) {
 		if (requireNonNull(value).isZero() || value.isNegative() || value.compareTo(this.maximumAccessLifetime) > 0)

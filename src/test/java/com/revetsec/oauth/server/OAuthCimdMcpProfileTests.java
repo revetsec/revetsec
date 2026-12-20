@@ -175,16 +175,16 @@ final class OAuthCimdMcpProfileTests {
  @TestFactory @NonNull Stream<@NonNull DynamicTest> authorizationMatchesOnlyPermittedHostPathQuerySchemeAndLocalhostPort(){
   return Stream.of("http://127.0.0.2:49152/callback","http://127.0.0.1:49152/other","http://127.0.0.1:49152/callback?other=1","https://127.0.0.1:49152/callback","http://localhost:49152/callback")
     .map(redirect->DynamicTest.dynamicTest(redirect,()->{
-     Fixture f=new Fixture(reference(),true,true);var rows=Map.copyOf(f.store.rows);var rejected=assertInstanceOf(OAuthAuthorizationResult.Rejected.class,f.begin(redirect,CHALLENGE));assertEquals(OAuthServerException.Reason.MALFORMED_REQUEST,rejected.getReason());assertTrue(rejected.getResponse().getLocationWithCredentials().isEmpty());assertEquals(rows,f.store.rows);
+     Fixture f=new Fixture(reference(),true,true);var rows=Map.copyOf(f.store.rows);var rejected=assertInstanceOf(OAuthAuthorizationResult.Rejected.class,f.begin(redirect,CHALLENGE));assertEquals(OAuthServerException.Reason.REDIRECT_NOT_TRUSTED,rejected.getReason());assertEquals("{\"error\":\"invalid_request\"}",new String(rejected.getResponse().toHttpBodyWithCredentials(),StandardCharsets.US_ASCII));assertTrue(rejected.getResponse().getLocationWithCredentials().isEmpty());assertEquals(rows,f.store.rows);
     }));
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> pkceAndActualRedirectStillGateRedemptionWithoutConsumingTheCode(){
   return Stream.of("registered-port","wrong-verifier").map(fault->DynamicTest.dynamicTest(fault,()->{
    Fixture f=new Fixture(reference(),true,true);String actual="http://127.0.0.1:49152/callback",code=f.code(actual);int before=f.fetches.get();var rows=Map.copyOf(f.store.rows);
-   var rejected=assertInstanceOf(OAuthTokenResult.Rejected.class,f.redeem(code,fault.equals("registered-port")?"http://127.0.0.1:3000/callback":actual,fault.equals("wrong-verifier")?"Z".repeat(43):VERIFIER));assertEquals(OAuthServerException.Reason.INVALID_GRANT,rejected.getReason());assertEquals(rows,f.store.rows);assertEquals(before,f.fetches.get());success(f.redeem(code,actual,VERIFIER));
+   var rejected=assertInstanceOf(OAuthTokenResult.Rejected.class,f.redeem(code,fault.equals("registered-port")?"http://127.0.0.1:3000/callback":actual,fault.equals("wrong-verifier")?"Z".repeat(43):VERIFIER));assertEquals(fault.equals("wrong-verifier")?OAuthServerException.Reason.PKCE_MISMATCH:OAuthServerException.Reason.INVALID_GRANT,rejected.getReason());assertEquals(rows,f.store.rows);assertEquals(before,f.fetches.get());success(f.redeem(code,actual,VERIFIER));
   }));
  }
- @Test void freshFingerprintChangeCannotReleaseCredentialsOrUseTheCachedReference() throws Exception {
+ @Test void freshDocumentWithoutTheRedirectCannotReleaseCredentialsOrUseTheCachedReference() throws Exception {
   Fixture f=new Fixture(reference(),true,true);String actual="http://127.0.0.1:49152/callback",code=f.code(actual);var rows=Map.copyOf(f.store.rows);int before=f.fetches.get();
   f.body=bytes(change(reference(),"redirect_uris",strings("http://127.0.0.1:3000/changed","http://localhost:3000/callback")));
   var rejected=assertInstanceOf(OAuthTokenResult.Rejected.class,f.redeem(code,actual,VERIFIER));assertEquals(OAuthServerException.Reason.INVALID_GRANT,rejected.getReason());assertEquals(rows,f.store.rows);assertEquals(before+1,f.fetches.get());f.body=resource("mcp-reference.json");success(f.redeem(code,actual,VERIFIER));

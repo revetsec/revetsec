@@ -15,10 +15,12 @@
  */
 package com.revetsec.saml;
 
+import com.revetsec.internal.Limits;
 import com.revetsec.internal.xml.SecureXmlParser;
 import com.revetsec.internal.xml.EnvelopedSignatureVerifier;
 import com.revetsec.internal.pem.Pem;
 import com.revetsec.internal.pem.PemException;
+import com.revetsec.saml.SamlIdentityProviderMetadataResult.Reason;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.w3c.dom.Element;
@@ -40,13 +42,18 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
  * One bounded, application-supplied SAML IdP metadata descriptor. No network fetch occurs and
  * parsing does not approve the entity as an application connection.
+ * A document holds one entity, or a group ({@code EntitiesDescriptor}) whose entities can sit in nested groups.
+ * A sign-on or logout endpoint with an unusable address is never used; {@link #getDroppedEndpoints()} reports it.
  * A verified signature authenticates content, not its age. The application owns retrieval,
  * refresh and the acquisition-age policy. {@link SamlIdentityProviderRollover} enforces expiry for managed connections.
  *
@@ -61,31 +68,26 @@ public final class SamlIdentityProviderMetadata {
     private static final String POST = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
 
     private final @NonNull String entityId;
-    private final @Nullable URI redirectSso;
-    private final @Nullable URI postSso;
-    private final @Nullable URI redirectSlo;
-    private final @Nullable URI postSlo;
-    private final @Nullable URI redirectSloResponse;
-    private final @Nullable URI postSloResponse;
+    private final @NonNull Map<@NonNull Endpoint, @NonNull URI> locations;
+    private final @NonNull Map<@NonNull Endpoint, @NonNull URI> responseLocations;
+    private final @NonNull Map<@NonNull Endpoint, @NonNull EndpointProblem> droppedEndpoints;
     private final @NonNull List<@NonNull X509Certificate> signingCertificates;
     private final boolean wantAuthnRequestsSigned;
     private final @Nullable Instant validUntil;
     private final @NonNull List<@NonNull CacheDuration> cacheDurations;
     private final @NonNull List<@NonNull String> authorizedScopes;
 
-    private SamlIdentityProviderMetadata(@NonNull String entityId, @Nullable URI redirectSso,
-            @Nullable URI postSso, @Nullable URI redirectSlo, @Nullable URI postSlo,
-            @Nullable URI redirectSloResponse, @Nullable URI postSloResponse,
+    private SamlIdentityProviderMetadata(@NonNull String entityId,
+            @NonNull Map<@NonNull Endpoint, @NonNull URI> locations,
+            @NonNull Map<@NonNull Endpoint, @NonNull URI> responseLocations,
+            @NonNull Map<@NonNull Endpoint, @NonNull EndpointProblem> droppedEndpoints,
             @NonNull List<@NonNull X509Certificate> signingCertificates,
             boolean wantAuthnRequestsSigned, @Nullable Instant validUntil,
             @NonNull List<@NonNull CacheDuration> cacheDurations, @NonNull List<@NonNull String> authorizedScopes) {
         this.entityId = entityId;
-        this.redirectSso = redirectSso;
-        this.postSso = postSso;
-        this.redirectSlo = redirectSlo;
-        this.postSlo = postSlo;
-        this.redirectSloResponse = redirectSloResponse;
-        this.postSloResponse = postSloResponse;
+        this.locations = Map.copyOf(locations);
+        this.responseLocations = Map.copyOf(responseLocations);
+        this.droppedEndpoints = Collections.unmodifiableMap(droppedEndpoints);
         this.signingCertificates = List.copyOf(signingCertificates);
         this.wantAuthnRequestsSigned = wantAuthnRequestsSigned;
         this.validUntil = validUntil;
@@ -97,7 +99,7 @@ public final class SamlIdentityProviderMetadata {
      * Parses a single EntityDescriptor using the system UTC clock.
      *
      * @param xml application-supplied metadata bytes
-     * @return parsed metadata or a fixed failure
+     * @return parsed metadata, a rejection with a fixed reason, or unavailability
      * @since 1.0.0
      */
     public static @NonNull SamlIdentityProviderMetadataResult fromXmlResult(byte @NonNull [] xml) {
@@ -106,10 +108,11 @@ public final class SamlIdentityProviderMetadata {
 
     /**
      * Selects one entity from a single or aggregate descriptor using the system UTC clock.
+     * The entity ID must match exactly one entity across every nested group.
      *
      * @param xml application-supplied metadata bytes
      * @param expectedEntityId exact entity ID to select
-     * @return parsed metadata or a fixed failure
+     * @return parsed metadata, a rejection with a fixed reason, or unavailability
      * @since 1.0.0
      */
     public static @NonNull SamlIdentityProviderMetadataResult fromXmlResult(byte @NonNull [] xml,
@@ -123,7 +126,7 @@ public final class SamlIdentityProviderMetadata {
      * @param xml application-supplied metadata bytes
      * @param expectedEntityId exact entity ID for aggregate selection, or null for a single descriptor
      * @param clock validation clock
-     * @return parsed metadata or a fixed failure
+     * @return parsed metadata, a rejection with a fixed reason, or unavailability
      * @since 1.0.0
      */
     public static @NonNull SamlIdentityProviderMetadataResult fromXmlResult(byte @NonNull [] xml,
@@ -133,7 +136,10 @@ public final class SamlIdentityProviderMetadata {
 
     /**
      * Parses metadata only when a pinned trusted key verifies a signature covering the selected
-     * entity or its containing aggregate. Embedded KeyInfo is never a trust anchor.
+     * entity or a group that contains it. Embedded KeyInfo is never a trust anchor.
+     * When several of these elements are signed, the outermost signature must verify. It covers
+     * that element and everything inside it, including nested groups. Unsigned groups around it
+     * add no trust, and their {@code validUntil} and {@code cacheDuration} are ignored.
      * A missing {@code validUntil} is accepted for application-managed freshness; a signature
      * alone is not evidence of recency. Use {@link #fromXmlRequiringValidUntilResult(byte[], String,
      * Clock, List)} when a signed deadline is required. Any present covered deadline must still
@@ -143,7 +149,7 @@ public final class SamlIdentityProviderMetadata {
      * @param expectedEntityId exact entity ID for aggregate selection, or null for a single descriptor
      * @param clock validation clock
      * @param trustedMetadataKeys one to four application-pinned verification keys
-     * @return parsed metadata or a fixed failure
+     * @return parsed metadata, a rejection with a fixed reason, or unavailability
      * @since 1.0.0
      */
     public static @NonNull SamlIdentityProviderMetadataResult fromXmlResult(byte @NonNull [] xml,
@@ -155,8 +161,8 @@ public final class SamlIdentityProviderMetadata {
 
     /**
      * Requires a pinned signature and a future, signature-covered {@code validUntil} on the
-     * selected entity, its IdP role, or a verified containing aggregate. The earliest covered
-     * deadline wins. An unsigned parent's deadline cannot satisfy this policy.
+     * selected entity, its IdP role, or a containing group at or inside the verified element. The
+     * earliest covered deadline wins. An unsigned parent's deadline cannot satisfy this policy.
      * This checks expiry at parse completion, not publication age or freshness of the retrieval.
      * Use trusted acquisition time when installing into {@link SamlIdentityProviderRollover};
      * reparsing the same bytes must not reset that acquisition time.
@@ -187,142 +193,107 @@ public final class SamlIdentityProviderMetadata {
             @Nullable List<@NonNull PublicKey> trustedMetadataKeys, boolean requireValidUntil) {
         Objects.requireNonNull(xml);
         Objects.requireNonNull(clock);
+        if (xml.length == 0) return rejected(Reason.MALFORMED);
         SecureXmlParser.Result parsed = SecureXmlParser.parseMetadata(xml);
-        if (parsed instanceof SecureXmlParser.Result.Rejected)
-            return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-        if (parsed instanceof SecureXmlParser.Result.Unavailable)
+        if (parsed instanceof SecureXmlParser.Result.Rejected refused)
+            return rejected(refused.getReason() == SecureXmlParser.Reason.MALFORMED
+                    ? Reason.MALFORMED : Reason.LIMIT_EXCEEDED);
+        if (!(parsed instanceof SecureXmlParser.Result.Accepted accepted))
             return SamlIdentityProviderMetadataResult.Unavailable.INSTANCE;
         Instant now;
         try { now = clock.instant(); }
         catch (RuntimeException exception) { return SamlIdentityProviderMetadataResult.Unavailable.INSTANCE; }
-        Element root = ((SecureXmlParser.Result.Accepted) parsed).getDocument().getDocumentElement();
-        if (root == null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+        Element root = accepted.getDocument().getDocumentElement();
+        if (root == null) return rejected(Reason.MALFORMED);
         Element entity = root;
-        Instant aggregateLimit = null;
-        boolean aggregate = is(root, MD, "EntitiesDescriptor");
-        if (aggregate) {
-            if (expectedEntityId == null || expectedEntityId.isEmpty())
-                return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-            entity = null;
-            boolean aggregateSignature = false;
-            boolean sawEntity = false;
-            for (Node child = root.getFirstChild(); child != null; child = child.getNextSibling()) {
-                if (!(child instanceof Element candidate)) continue;
-                if (is(candidate, DS, "Signature")) {
-                    if (aggregateSignature || sawEntity)
-                        return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                    aggregateSignature = true;
-                    continue;
-                }
-                if (!is(candidate, MD, "EntityDescriptor"))
-                    return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                sawEntity = true;
-                if (expectedEntityId.equals(candidate.getAttributeNS(null, "entityID"))) {
-                    if (entity != null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                    entity = candidate;
-                }
-            }
-        }
-        if (entity == null || !is(entity, MD, "EntityDescriptor"))
-            return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+        if (is(root, MD, "EntitiesDescriptor")) {
+            List<Element> matches = new ArrayList<>();
+            if (!collectEntities(root, expectedEntityId, matches)) return rejected(Reason.MALFORMED);
+            if (matches.isEmpty()) return rejected(Reason.ENTITY_NOT_FOUND);
+            if (matches.size() > 1) return rejected(Reason.DUPLICATE_ENTITY);
+            entity = matches.get(0);
+        } else if (!is(root, MD, "EntityDescriptor")) return rejected(Reason.MALFORMED);
         String entityId = entity.getAttributeNS(null, "entityID");
-        if (entityId.isEmpty() || entityId.length() > 2048
-                || (expectedEntityId != null && !expectedEntityId.equals(entityId)))
-            return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-        boolean aggregateCovered = trustedMetadataKeys == null;
+        if (entityId.isEmpty()) return rejected(Reason.MALFORMED);
+        if (entityId.length() > 2048) return rejected(Reason.LIMIT_EXCEEDED);
+        if (expectedEntityId != null && !expectedEntityId.equals(entityId)) return rejected(Reason.ENTITY_NOT_FOUND);
+
+        // Outermost group first. A pinned signature covers its own element and everything inside it, so
+        // groups outside the signed element are dropped here: they can neither add trust nor set a deadline.
+        List<Element> levels = new ArrayList<>(List.of(entity));
+        for (Node parent = entity.getParentNode(); parent instanceof Element group; parent = parent.getParentNode())
+            levels.add(0, group);
         if (trustedMetadataKeys != null) {
-            Element signed = !root.isSameNode(entity) && directSignature(root) ? root : entity;
+            while (levels.size() > 1 && !directSignature(levels.get(0))) levels.remove(0);
             EnvelopedSignatureVerifier.Result proof = EnvelopedSignatureVerifier.verifyMetadata(
-                    (SecureXmlParser.Result.Accepted) parsed, signed, trustedMetadataKeys);
+                    accepted, levels.get(0), trustedMetadataKeys);
             if (proof instanceof EnvelopedSignatureVerifier.Unavailable)
                 return SamlIdentityProviderMetadataResult.Unavailable.INSTANCE;
-            if (!(proof instanceof EnvelopedSignatureVerifier.Verified))
-                return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-            aggregateCovered = signed.isSameNode(root);
+            if (!(proof instanceof EnvelopedSignatureVerifier.Verified)) return rejected(Reason.SIGNATURE_REFUSED);
         }
-        if (aggregate && aggregateCovered) {
-            // An entity signature does not authenticate validity on its enclosing aggregate.
-            aggregateLimit = validity(root, now);
-            if (root.hasAttributeNS(null, "validUntil") && aggregateLimit == null)
-                return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-        }
-        Instant entityLimit = validity(entity, now);
-        if (entity.hasAttributeNS(null, "validUntil") && entityLimit == null)
-            return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-        Instant validUntil = entityLimit == null ? aggregateLimit
-                : aggregateLimit == null || entityLimit.isBefore(aggregateLimit) ? entityLimit : aggregateLimit;
         Element descriptor = null;
         for (Node child = entity.getFirstChild(); child != null; child = child.getNextSibling()) {
             if (!(child instanceof Element candidate)) continue;
             if (is(candidate, MD, "IDPSSODescriptor") && List.of(
                     candidate.getAttributeNS(null, "protocolSupportEnumeration").trim().split("\\s+", -1))
                     .contains("urn:oasis:names:tc:SAML:2.0:protocol")) {
-                if (descriptor != null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+                if (descriptor != null) return rejected(Reason.IDENTITY_PROVIDER_ROLE);
                 descriptor = candidate;
             }
         }
-        if (descriptor == null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-        Instant roleLimit = validity(descriptor, now);
-        if (descriptor.hasAttributeNS(null, "validUntil") && roleLimit == null)
-            return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-        if (roleLimit != null && (validUntil == null || roleLimit.isBefore(validUntil)))
-            validUntil = roleLimit;
-        List<CacheDuration> cacheDurations = new ArrayList<>(3);
-        for (Element level : aggregate && aggregateCovered ? List.of(root, entity, descriptor) : List.of(entity, descriptor)) {
+        if (descriptor == null) return rejected(Reason.IDENTITY_PROVIDER_ROLE);
+        levels.add(descriptor);
+        Instant validUntil = null;
+        List<CacheDuration> cacheDurations = new ArrayList<>();
+        for (Element level : levels) {
+            if (level.hasAttributeNS(null, "validUntil")) {
+                Instant until = SamlDateTime.parse(level.getAttributeNS(null, "validUntil"));
+                if (until == null) return rejected(Reason.MALFORMED);
+                if (!now.isBefore(until)) return rejected(Reason.EXPIRED);
+                if (validUntil == null || until.isBefore(validUntil)) validUntil = until;
+            }
             if (level.hasAttributeNS(null, "cacheDuration")) {
                 CacheDuration duration = CacheDuration.parse(level.getAttributeNS(null, "cacheDuration"));
-                if (duration == null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+                if (duration == null) return rejected(Reason.MALFORMED);
                 cacheDurations.add(duration);
             }
         }
-        URI redirect = null;
-        URI post = null;
-        URI logout = null;
-        URI postLogout = null;
-        URI logoutResponse = null;
-        URI postLogoutResponse = null;
+        Map<Endpoint, URI> locations = new EnumMap<>(Endpoint.class);
+        Map<Endpoint, URI> responseLocations = new EnumMap<>(Endpoint.class);
+        Map<Endpoint, EndpointProblem> droppedEndpoints = new EnumMap<>(Endpoint.class);
         List<X509Certificate> certificates = new ArrayList<>();
         List<String> scopes = new ArrayList<>();
         for (Node child = descriptor.getFirstChild(); child != null; child = child.getNextSibling()) {
             if (!(child instanceof Element element)) continue;
-            if (is(element, MD, "SingleSignOnService")) {
-                String binding = element.getAttributeNS(null, "Binding");
-                if (!REDIRECT.equals(binding) && !POST.equals(binding)) continue;
-                URI location = endpoint(element.getAttributeNS(null, "Location"));
-                if (location == null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                if (REDIRECT.equals(binding)) {
-                    if (redirect != null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                    redirect = location;
-                } else if (POST.equals(binding)) {
-                    if (post != null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                    post = location;
+            if (is(element, MD, "SingleSignOnService") || is(element, MD, "SingleLogoutService")) {
+                // The schema gives neither element an index or isDefault attribute, so document order
+                // decides: the first usable entry for a binding wins.
+                boolean logout = is(element, MD, "SingleLogoutService");
+                Endpoint endpoint = switch (element.getAttributeNS(null, "Binding")) {
+                    case REDIRECT -> logout ? Endpoint.REDIRECT_SINGLE_LOGOUT : Endpoint.REDIRECT_SINGLE_SIGN_ON;
+                    case POST -> logout ? Endpoint.POST_SINGLE_LOGOUT : Endpoint.POST_SINGLE_SIGN_ON;
+                    default -> null;
+                };
+                if (endpoint == null || locations.containsKey(endpoint)) continue;
+                String location = element.getAttributeNS(null, "Location");
+                String responseLocation = logout && element.hasAttributeNS(null, "ResponseLocation")
+                        ? element.getAttributeNS(null, "ResponseLocation") : null;
+                EndpointProblem problem = endpointProblem(location);
+                if (problem == null && responseLocation != null) problem = endpointProblem(responseLocation);
+                if (problem != null) {
+                    droppedEndpoints.putIfAbsent(endpoint, problem);
+                    continue;
                 }
-            } else if (is(element, MD, "SingleLogoutService")) {
-                String binding = element.getAttributeNS(null, "Binding");
-                if (!REDIRECT.equals(binding) && !POST.equals(binding)) continue;
-                URI location = endpoint(element.getAttributeNS(null, "Location"));
-                if (location == null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                URI responseLocation = element.hasAttributeNS(null, "ResponseLocation")
-                        ? endpoint(element.getAttributeNS(null, "ResponseLocation")) : null;
-                if (element.hasAttributeNS(null, "ResponseLocation") && responseLocation == null)
-                    return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                if (REDIRECT.equals(binding)) {
-                    if (logout != null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                    logout = location;
-                    logoutResponse = responseLocation;
-                } else {
-                    if (postLogout != null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
-                    postLogout = location;
-                    postLogoutResponse = responseLocation;
-                }
+                locations.put(endpoint, URI.create(location));
+                if (responseLocation != null) responseLocations.put(endpoint, URI.create(responseLocation));
             } else if (is(element, MD, "KeyDescriptor")) {
                 String use = element.getAttributeNS(null, "use");
                 if (!use.isEmpty() && !"signing".equals(use) && !"encryption".equals(use))
-                    return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+                    return rejected(Reason.MALFORMED);
                 if (!"encryption".equals(use)) {
+                    if (certificates.size() >= 8) return rejected(Reason.LIMIT_EXCEEDED);
                     X509Certificate certificate = certificate(element);
-                    if (certificate == null || certificates.size() >= 8)
-                        return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+                    if (certificate == null) return rejected(Reason.SIGNING_CERTIFICATE);
                     certificates.add(certificate);
                 }
             } else if (is(element, MD, "Extensions")) {
@@ -330,32 +301,62 @@ public final class SamlIdentityProviderMetadata {
                         extension = extension.getNextSibling()) {
                     if (!(extension instanceof Element scope) || !is(scope, SHIBMD, "Scope")) continue;
                     Boolean regexp = booleanAttribute(scope, "regexp");
-                    if (regexp == null) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+                    if (regexp == null) return rejected(Reason.IDENTIFIER_SCOPE);
                     if (regexp) continue;
                     String literal = textOnly(scope);
-                    if (literal == null || literal.isEmpty() || literal.length() > 255
-                            || literal.contains("@") || literal.contains("*") || literal.contains(" ")
-                            || scopes.size() >= 32) return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+                    if (literal == null || !SamlIdentityProvider.validIdentifierScope(literal))
+                        return rejected(Reason.IDENTIFIER_SCOPE);
+                    if (scopes.size() >= Limits.SAML_IDENTIFIER_SCOPES.getCap()) return rejected(Reason.LIMIT_EXCEEDED);
                     scopes.add(literal);
                 }
             }
         }
-        if ((redirect == null && post == null) || certificates.isEmpty())
-            return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+        if (certificates.isEmpty()) return rejected(Reason.SIGNING_CERTIFICATE);
+        if (!locations.containsKey(Endpoint.REDIRECT_SINGLE_SIGN_ON)
+                && !locations.containsKey(Endpoint.POST_SINGLE_SIGN_ON))
+            return rejected(Reason.SINGLE_SIGN_ON_ENDPOINT);
         Boolean wants = booleanAttribute(descriptor, "WantAuthnRequestsSigned");
-        if (wants == null)
-            return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+        if (wants == null) return rejected(Reason.MALFORMED);
         if (trustedMetadataKeys != null) {
             Instant completed;
             try { completed = clock.instant(); }
             catch (RuntimeException exception) { return SamlIdentityProviderMetadataResult.Unavailable.INSTANCE; }
             if (completed.isBefore(now)) return SamlIdentityProviderMetadataResult.Unavailable.INSTANCE;
-            if (!freshnessAllows(validUntil, completed, requireValidUntil))
-                return SamlIdentityProviderMetadataResult.Rejected.INSTANCE;
+            if (validUntil == null && requireValidUntil) return rejected(Reason.VALID_UNTIL_MISSING);
+            if (validUntil != null && !completed.isBefore(validUntil)) return rejected(Reason.EXPIRED);
         }
         return new SamlIdentityProviderMetadataResult.Parsed(new SamlIdentityProviderMetadata(entityId,
-                redirect, post, logout, postLogout, logoutResponse, postLogoutResponse,
-                certificates, wants, validUntil, cacheDurations, scopes));
+                locations, responseLocations, droppedEndpoints, certificates, wants, validUntil, cacheDurations, scopes));
+    }
+
+    private static SamlIdentityProviderMetadataResult.@NonNull Rejected rejected(@NonNull Reason reason) {
+        return new SamlIdentityProviderMetadataResult.Rejected(reason);
+    }
+
+    /**
+     * Collects every entity with the expected ID from a group and its nested groups. Each group must
+     * hold an optional Signature, an optional Extensions, then only entities and groups. Nothing inside
+     * Extensions is searched. Returns false for any other shape. The parser's depth limit bounds recursion.
+     */
+    private static boolean collectEntities(@NonNull Element group, @Nullable String expectedEntityId,
+            @NonNull List<@NonNull Element> matches) {
+        Element previous = null;
+        for (Node child = group.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (!(child instanceof Element element)) continue;
+            if (is(element, DS, "Signature")) {
+                if (previous != null) return false;
+            } else if (is(element, MD, "Extensions")) {
+                if (previous != null && !is(previous, DS, "Signature")) return false;
+            } else if (is(element, MD, "EntitiesDescriptor")) {
+                if (!collectEntities(element, expectedEntityId, matches)) return false;
+            } else if (!is(element, MD, "EntityDescriptor")) {
+                return false;
+            } else if (element.getAttributeNS(null, "entityID").equals(expectedEntityId)) {
+                matches.add(element);
+            }
+            previous = element;
+        }
+        return true;
     }
 
     // Both optional metadata attributes have a default of false.
@@ -368,28 +369,19 @@ public final class SamlIdentityProviderMetadata {
         };
     }
 
-    private static boolean freshnessAllows(@Nullable Instant validUntil, @NonNull Instant now,
-            boolean requireValidUntil) {
-        return validUntil == null ? !requireValidUntil : now.isBefore(validUntil);
-    }
-
-    private static @Nullable Instant validity(@NonNull Element element, @NonNull Instant now) {
-        if (!element.hasAttributeNS(null, "validUntil")) return null;
-        Instant until = SamlDateTime.parse(element.getAttributeNS(null, "validUntil"));
-        return until != null && now.isBefore(until) ? until : null;
-    }
-
     private static boolean directSignature(@NonNull Element element) {
         for (Node child = element.getFirstChild(); child != null; child = child.getNextSibling())
             if (child instanceof Element candidate && is(candidate, DS, "Signature")) return true;
         return false;
     }
 
-    private static @Nullable URI endpoint(@NonNull String text) {
-        try {
-            URI value = URI.create(text);
-            return isHttpsEndpoint(value) ? value : null;
-        } catch (IllegalArgumentException exception) { return null; }
+    private static @Nullable EndpointProblem endpointProblem(@NonNull String location) {
+        URI value;
+        try { value = URI.create(location); }
+        catch (IllegalArgumentException exception) { return EndpointProblem.INVALID_LOCATION; }
+        if (value.getScheme() != null && !"https".equalsIgnoreCase(value.getScheme())) return EndpointProblem.NOT_HTTPS;
+        if (!isHttpsEndpoint(value)) return EndpointProblem.INVALID_LOCATION;
+        return SamlRedirectAuthnRequest.safeEndpointQuery(value.getRawQuery()) ? null : EndpointProblem.INVALID_QUERY;
     }
 
     static boolean isHttpsEndpoint(@NonNull URI value) {
@@ -448,50 +440,92 @@ public final class SamlIdentityProviderMetadata {
      */
     public @NonNull String getEntityId() { return entityId; }
     /**
-     * Returns the Redirect SSO endpoint when advertised.
+     * Returns the Redirect SSO endpoint when a usable one is advertised.
      *
      * @return optional endpoint
      * @since 1.0.0
      */
     public @NonNull Optional<@NonNull URI> getRedirectSingleSignOnService() {
-        return Optional.ofNullable(redirectSso);
+        return Optional.ofNullable(locations.get(Endpoint.REDIRECT_SINGLE_SIGN_ON));
     }
     /**
-     * Returns the POST SSO endpoint when advertised.
+     * Returns the POST SSO endpoint when a usable one is advertised.
      *
      * @return optional endpoint
      * @since 1.0.0
      */
-    public @NonNull Optional<@NonNull URI> getPostSingleSignOnService() { return Optional.ofNullable(postSso); }
+    public @NonNull Optional<@NonNull URI> getPostSingleSignOnService() {
+        return Optional.ofNullable(locations.get(Endpoint.POST_SINGLE_SIGN_ON));
+    }
     /**
-     * Returns the HTTP-Redirect SLO endpoint when advertised.
+     * Returns the HTTP-Redirect SLO endpoint when a usable one is advertised.
      *
      * @return optional endpoint
      * @since 1.0.0
      */
     public @NonNull Optional<@NonNull URI> getRedirectSingleLogoutService() {
-        return Optional.ofNullable(redirectSlo);
+        return Optional.ofNullable(locations.get(Endpoint.REDIRECT_SINGLE_LOGOUT));
     }
-    /** Returns the HTTP-POST logout endpoint, if advertised.
+    /** Returns the HTTP-POST logout endpoint, if a usable one is advertised.
      * @return POST logout endpoint
      * @since 1.0.0
      */
     public @NonNull Optional<@NonNull URI> getPostSingleLogoutService() {
-        return Optional.ofNullable(postSlo);
+        return Optional.ofNullable(locations.get(Endpoint.POST_SINGLE_LOGOUT));
     }
     /** Returns a distinct HTTP-Redirect SLO ResponseLocation, if advertised.
      * @return response endpoint, or empty to use the request endpoint
      * @since 1.0.0
      */
     public @NonNull Optional<@NonNull URI> getRedirectSingleLogoutResponseService() {
-        return Optional.ofNullable(redirectSloResponse);
+        return Optional.ofNullable(responseLocations.get(Endpoint.REDIRECT_SINGLE_LOGOUT));
     }
     /** Returns a distinct HTTP-POST SLO ResponseLocation, if advertised.
      * @return response endpoint, or empty to use the request endpoint
      * @since 1.0.0
      */
     public @NonNull Optional<@NonNull URI> getPostSingleLogoutResponseService() {
-        return Optional.ofNullable(postSloResponse);
+        return Optional.ofNullable(responseLocations.get(Endpoint.POST_SINGLE_LOGOUT));
+    }
+
+    /**
+     * Returns the endpoints that this metadata advertises with an address Revetsec will not use, and why.
+     * Such an entry is never used. For each kind of endpoint, Revetsec takes the first usable entry in
+     * document order and keeps the problem of the first unusable entry listed before it. Logout over a
+     * binding is unavailable because of a problem when this map has an entry for that endpoint and its
+     * accessor, such as {@link #getRedirectSingleLogoutService()}, is empty. The map never contains
+     * text from the metadata. Review it before installing metadata that replaces a working connection.
+     *
+     * @return immutable map from endpoint kind to problem, empty when nothing was dropped
+     * @since 1.2.0
+     */
+    public @NonNull Map<@NonNull Endpoint, @NonNull EndpointProblem> getDroppedEndpoints() { return droppedEndpoints; }
+
+    /**
+     * A kind of IdP endpoint that the service provider can use.
+     *
+     * @since 1.2.0
+     */
+    @Immutable
+    public enum Endpoint {
+        /** {@code SingleSignOnService} with the HTTP-Redirect binding. */ REDIRECT_SINGLE_SIGN_ON,
+        /** {@code SingleSignOnService} with the HTTP-POST binding. */ POST_SINGLE_SIGN_ON,
+        /** {@code SingleLogoutService} with the HTTP-Redirect binding. */ REDIRECT_SINGLE_LOGOUT,
+        /** {@code SingleLogoutService} with the HTTP-POST binding. */ POST_SINGLE_LOGOUT
+    }
+
+    /**
+     * Why an advertised endpoint is not used. For logout this covers {@code Location} and
+     * {@code ResponseLocation}: one unusable address drops the whole entry.
+     *
+     * @since 1.2.0
+     */
+    @Immutable
+    public enum EndpointProblem {
+        /** The address uses another scheme, such as plain HTTP. */ NOT_HTTPS,
+        /** The address is missing or malformed, has no host, or carries credentials, a fragment or an invalid port. */
+        INVALID_LOCATION,
+        /** The query is malformed or uses a SAML binding field name such as {@code RelayState}. */ INVALID_QUERY
     }
 
     /**
@@ -511,8 +545,9 @@ public final class SamlIdentityProviderMetadata {
      */
     public @NonNull Boolean wantsAuthnRequestsSigned() { return wantAuthnRequestsSigned; }
     /**
-     * Returns the earliest applicable metadata expiry when present. Pinned-signature parsing
-     * includes only deadlines covered by that proof; raw parsing does not establish trust.
+     * Returns the earliest metadata expiry on the IdP role, the entity and every group that contains
+     * it, when present. Pinned-signature parsing includes only deadlines covered by that proof;
+     * raw parsing does not establish trust.
      * The application must stop using an installed connection at its effective deadline.
      *
      * @return optional expiry
@@ -577,8 +612,8 @@ public final class SamlIdentityProviderMetadata {
         }
     }
     /**
-     * Returns literal identifier scopes advertised by this metadata. The application still
-     * approves the scopes before building a connection.
+     * Returns literal identifier scopes advertised by this metadata, at most 2,048. The application
+     * still approves the scopes before building a connection.
      *
      * @return immutable literal scopes
      * @since 1.0.0

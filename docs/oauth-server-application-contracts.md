@@ -2,7 +2,7 @@
 
 <a id="oauth-authorization-server-application-contracts"></a>
 
-`com.revetsec.oauth.server` implements an application-integrated OAuth authorization-code issuer with strict refresh rotation, revocation, resource introspection, online access-token validation, metadata/JWKS publication and opt-in client-ID metadata documents (CIMD). Core ships no issuer store. Your application implements `OAuthAuthorizationServerStore`; the stores in this repository are unpublished examples. Running several nodes on one shared store needs trusted time and recovery procedures that you test in your own deployment. See [shared-clock storage and consumer rules](shared-clock-stores.md), and use matching core, adapter and store versions.
+`com.revetsec.oauth.server` implements an application-integrated OAuth issuer. It serves applications in which users sign in, with authorization codes and strict refresh rotation, and machine clients that get tokens for themselves. It also has revocation, resource introspection, online access-token validation, metadata/JWKS publication, opt-in client-ID metadata documents (CIMD) and opt-in [enterprise-managed authorization](enterprise-managed-authorization.md) (ID-JAG). Core ships no issuer store. Your application implements `OAuthAuthorizationServerStore`; the stores in this repository are unpublished examples. Running several nodes on one shared store needs trusted time and recovery procedures that you test in your own deployment. See [shared-clock storage and consumer rules](shared-clock-stores.md), and use matching core, adapter and store versions.
 
 The application supplies users, login/session handling, CSRF defenses, permission decisions and storage. Revetsec's issuer validates the protocol, binds those decisions and manages credentials. An application decision is trusted configuration, not a Revetsec-verified authentication proof.
 
@@ -10,8 +10,11 @@ The application supplies users, login/session handling, CSRF defenses, permissio
 | --- | --- |
 | Configure shared instances, keys and bounds | [Configure the issuer](#configure-the-issuer) |
 | Register browser/resource clients or opt into CIMD | [Register and resolve clients](#register-and-resolve-clients) |
+| Let clients sign in with a key instead of a secret | [Authenticate clients with their own key](#authenticate-clients-with-their-own-key) |
 | Authenticate the browser and complete consent | [Authorize a browser](#authorize-a-browser) |
 | Exchange a code and rotate refresh credentials | [Issue and refresh tokens](#issue-and-refresh-tokens) |
+| Give machines, such as SCIM provisioning services, tokens for themselves | [Issue tokens to machine clients](#issue-tokens-to-machine-clients) |
+| Let a customer's identity provider authorize clients, without a browser | [Enterprise-managed authorization](enterprise-managed-authorization.md) |
 | Validate resources, revoke grants and emit responses | [Operate the issuer](#operate-the-issuer) |
 | Initialize a genuinely new namespace, restore or migrate | [Manage storage and recovery](#manage-storage-and-recovery) |
 | Change configuration across nodes | [Roll out configuration changes](#roll-out-configuration-changes) |
@@ -21,7 +24,7 @@ The application supplies users, login/session handling, CSRF defenses, permissio
 
 ## Configure the issuer
 
-Use one shared `OAuthAuthorizationServer` per exact issuer and application store/key/admission/policy configuration. Configure its builder during application startup, not for each request. The builder snapshots values; repositories, stores, key providers, clocks and callbacks remain application-owned references and must satisfy their thread-safety and budget contracts. The issuer is an OAuth code issuer, not an OpenID Connect provider: it does not issue ID tokens or provide dynamic client registration or arbitrary grants.
+Use one shared `OAuthAuthorizationServer` per exact issuer and application store/key/admission/policy configuration. Configure its builder during application startup, not for each request. The builder snapshots values; repositories, stores, key providers, clocks and callbacks remain application-owned references and must satisfy their thread-safety and budget contracts. The issuer is an OAuth authorization server, not an OpenID Connect provider: it does not issue ID tokens or provide dynamic client registration. It offers authorization codes, refresh tokens, client credentials and identity assertions (ID-JAG), and no other grant.
 
 At startup, `OAuthAuthorizationServer.Builder.configurationDiagnostics()` can
 report missing and incompatible settings together as fixed codes. See
@@ -50,11 +53,15 @@ OAuthAuthorizationServer server = OAuthAuthorizationServer
 
 | Setting or dependency | Application contract |
 | --- | --- |
-| Issuer and authorization/token/JWKS routes | Required exact issuer and distinct same-authority routes; request Host/Forwarded headers never select authority. No routes are inferred. |
-| Client repository, authoritative store, signing-key provider, state sealer, grant policy and resource map | Required; null clears the requirement and makes build fail. Supply managed keys, admitted-time atomic persistence and continuing permission decisions. A volatile example store is not a durable deployment. |
+| Issuer and token/JWKS routes | Required exact issuer and distinct same-authority routes; request Host/Forwarded headers never select authority. No routes are inferred. |
+| Authorization route, grant policy and resource map | Required together if users sign in. An issuer for machine clients alone leaves all three out, and refresh tokens, CIMD and the loopback options off; `getAuthorizationEndpoint()` is then empty. Supply continuing permission decisions in the policy. |
+| `clientCredentialsResources` | Optional, default none. The resources and scopes for [machine clients](#issue-tokens-to-machine-clients). A resource in this map cannot also be in `resources`. |
+| Client repository, authoritative store, signing-key provider and state sealer | Required; null clears the requirement and makes build fail. Supply managed keys and admitted-time atomic persistence. A volatile example store is not a durable deployment. |
 | Revocation and introspection routes | Optional; null means absent. Refresh defaults off. Enabling refresh requires a revocation route plus client and application approval. |
 | Worker clock | Defaults to system UTC; used for worker health, provisional key history and optional CIMD freshness. It never substitutes for admitted store time or initializes durable floors. |
-| CIMD, observer and outbound policy | CIMD defaults disabled, observer defaults silent, outbound CIMD policy defaults to public addresses only. Runtime-floor acknowledgment is CIMD-only and has no issuer acknowledgment hook; see the [compatibility registry](compatibility-modes.md#acknowledgeunpatchedruntimetrue). |
+| Client assertion algorithms | Empty by default, which refuses every client assertion. A nonempty set lets clients [authenticate with their own key](#authenticate-clients-with-their-own-key). |
+| Identity assertion policy | Disabled by default. `OAuthIdentityAssertionPolicy` lets clients exchange the assertion of a customer's identity provider for an access token; see [enterprise-managed authorization](enterprise-managed-authorization.md). Together with CIMD it requires client assertion algorithms. |
+| CIMD, observer and outbound policy | CIMD defaults disabled, observer defaults silent, and outbound requests go to public addresses only. That also covers the discovery documents and keys of identity providers. Runtime-floor acknowledgment matters only for CIMD and for an identity assertion policy with a resolver, and has no issuer acknowledgment hook; see the [compatibility registry](compatibility-modes.md#acknowledgeunpatchedruntimetrue). |
 | Loopback and localhost options | All default off and remain separate. HTTP numeric-loopback issuer routes, native IP-loopback client redirects, exact localhost redirects and port-less localhost any-port matching each require their own applicable opt-in. |
 
 Build does no repository/store/key-provider/grant-policy/resolver callback, worker-clock sampling, network I/O, signing or owned thread startup. Enabling localhost any-port redirects emits its explicit construction observer event. A successful build does not establish trusted startup time, initialize persistence, open serving admission or qualify the backend. See the [complete builder contracts](../src/main/java/com/revetsec/oauth/server/OAuthAuthorizationServer.java) and the [self-issued application](../examples/self-issued/README.md), whose volatile state and fresh-namespace limits remain explicit.
@@ -62,6 +69,8 @@ Build does no repository/store/key-provider/grant-policy/resolver callback, work
 ### Values, bounds and diagnostics
 
 Collections replace complete values and are copied at setter time; nested scope sets are immutable. Client/resource/scope identifiers retain exact String spelling. Redirects retain each URI's original `toString()` spelling: `URI.equals()` is unsuitable for protocol identity. Resource identifiers are absolute URIs without fragments; they are never URLs to fetch.
+
+A resource without a path has two spellings, `https://mcp.example.com` and `https://mcp.example.com/`, and URL libraries often add the slash. For an `http` or `https` resource whose path is empty or exactly `/`, a client may therefore name either spelling in an authorization request, code exchange, refresh or revocation. The issuer uses the spelling in `resources(...)` or `clientCredentialsResources(...)` for the interaction, the grant, the token's `aud` and introspection. Use that spelling in client registrations, in `introspectionResources`, in `validateAccessTokenResult` or `validateClientAccessTokenResult` and in your resource servers and their metadata. Nothing else is normalized: a different host case, port, query or any other path is a different resource. `build()` refuses two configured resources that differ only in that slash, in the letter case of the scheme or host, or in a default port, because people take them for the same. [Identity assertions](enterprise-managed-authorization.md#what-revetsec-checks) ignore these differences, because administrators type the address by hand. If you change the configured spelling later, existing grants belong to the old one and users must authorize again.
 
 HTTPS redirects have no userinfo, fragment or wildcard. Preexisting query parameter names `code`, `state`, `iss`, `error`, `error_description` and `error_uri` are rejected, including percent-encoded names. Only exact HTTP `127.0.0.1`, `[::1]` and `localhost` configurations are representable. Their use requires separate explicit server opt-ins; registration alone enables no loopback feature. Endpoint admission enforces the IP-literal port exception, exact localhost policy and the separately enabled port-less localhost port exception.
 
@@ -88,7 +97,9 @@ under the original shrinking deadline. Provider faults, null, interruption and e
 fatal VM errors propagate. A generation's facts remain immutable. Every new generation has a strictly later
 publication instant, and signing waits the configured public metadata HTTP cache max-age after publication. Delaying
 or cancelling a retirement is allowed; moving it earlier is rejected. A key without a retirement declaration
-cannot disappear from the next observed snapshot. Declared removal also waits through all locally reserved
+cannot disappear from the next observed snapshot unless `compromisedKeyIds` lists it. That declaration
+[withdraws a stolen key at once](oauth-server-key-lifecycle.md#replace-a-compromised-signing-key), whatever its
+boundary and reservations. Declared removal also waits through all locally reserved
 access expiries plus skew, deadline and metadata cache margins. Failed signing may conservatively reserve an
 unused horizon. This observed guard is bounded by the retained public set; it is not a durable history or proof
 of actual external publication. Initial snapshots and safely retired identifiers remain application obligations.
@@ -96,14 +107,21 @@ of actual external publication. Initial snapshots and safely retired identifiers
 Managed internal issuance checks publication, reserves retention, signs and verifies the pair, then reloads
 and checks public overlap before preparing a response or committing issuance. Signing, post-sign retirement and managed proof/status/revocation phases use their actual session authority. Worker/provisional metadata history and admitted lifecycle history are separate; a fast metadata call cannot move a later admitted signing or proof floor. A failed check leaves the unused
 code and ledger unchanged. Online status loads checked public keys for the existing uncached atomic status
-barrier. Ordinary rotation does not advance the issuer epoch; compromise/restore handling still requires
-explicit issuer revocation and reconciliation of uncertain outcomes.
+barrier. Neither ordinary rotation nor withdrawal of a stolen signing key advances the issuer epoch. A restored store, or
+a compromised store, sealing key or host, still requires explicit issuer revocation and reconciliation of
+uncertain outcomes.
 
 Internal metadata preparation preserves the exact configured issuer and inserts the RFC 8414 well-known
 path before its tenant path, removing a terminating slash only for discovery location construction. Trusted
-configured endpoints supply authority. Metadata advertises code, S256, none/Basic authentication, configured
-refresh/revocation/introspection and nonempty scope unions. It does not advertise OP/ID tokens, dynamic client
-registration or custom grants. CIMD support is advertised only when enabled. JWKS contains only checked RSA public n/e, identifiers,
+configured endpoints supply authority. Metadata advertises code, S256, `none`, `client_secret_basic` and
+`client_secret_post` authentication, configured refresh/revocation/introspection, the `client_credentials` grant when it is configured, and the
+scopes of `resources(...)`. The scopes of machine clients are not listed, so that applications for users do not request
+them. With `clientAssertionAlgorithms` set, it adds `private_key_jwt` and the selected algorithms for the token and
+revocation endpoints. With an identity assertion policy, it adds the grant type
+`urn:ietf:params:oauth:grant-type:jwt-bearer` and, in `authorization_grant_profiles_supported`, the ID-JAG profile.
+An issuer without browser sign-in leaves out the authorization endpoint, response types, S256 and `none`. The token
+endpoint checks requests against the same list of grants. Introspection advertises `client_secret_basic` only. Metadata does not advertise OP/ID tokens, dynamic client
+registration or any other grant. CIMD support is advertised only when enabled. JWKS contains only checked RSA public n/e, identifiers,
 RS256 and verification use. GET/HEAD responses have copied bounded bytes, finite public max-age, must-revalidate
 and a representation ETag. Unsupported methods receive an empty no-store 405 with Allow: GET, HEAD. Conditional
 request handling remains application-owned; the engine prepares bounded route responses.
@@ -131,15 +149,165 @@ OAuthServerClientRepository clients = (clientId, remainingTime) ->
     clientId.equals(client.getClientId()) ? Optional.of(client) : Optional.empty();
 ```
 
-Public authentication, authorization-code permission, and no refresh permission are the defaults. The configuration version is required; update it when security configuration changes. Registry absence means a genuinely unknown client. A callback that throws, returns null or exceeds its cooperative budget is an infrastructure fault. Revetsec cannot forcibly interrupt an arbitrary synchronous app callback.
+Public authentication, authorization-code permission, and no refresh permission are the defaults. The configuration version is required. Keep it for ordinary edits and change it when the client must sign in again for everything; see [Registration edits](#registration-edits). Registry absence means a genuinely unknown client. A callback that throws, returns null or exceeds its cooperative budget is an infrastructure fault. Revetsec cannot forcibly interrupt an arbitrary synchronous app callback.
 
-Confidential registrations use `OAuthServerClientAuthentication.fromClientSecretVerifier(verifier)` with an application-owned `OAuthClientSecretVerifier`. That selects `client_secret_basic`. The issuer decodes the credentials, rejects duplicate/mixed authentication and clears the temporary secret bytes after the callback. A client may also send its `client_id` in the form body if it exactly equals the client ID in the Basic header; any other value is refused. The app performs constant-time verification and must not retain those bytes. Construction never calls the verifier.
+Confidential registrations use `OAuthServerClientAuthentication.fromClientSecretVerifier(verifier)` with an application-owned `OAuthClientSecretVerifier`. The client sends its secret to the token and revocation endpoints in one of two ways, and it can change between them at any time:
 
-### Resource-only registrations
+- `client_secret_basic`: the client ID and secret in the `Authorization: Basic` header. The client may also send its `client_id` in the form body if it exactly equals the client ID in the header; any other value is refused.
+- `client_secret_post`: `client_id` and `client_secret` in the form body.
 
-A confidential client that introspects resource tokens can use `authorizationCodePermitted(false)` and an explicit `introspectionResources` allowlist. It requires no fake browser callback. Introspection authority is independent of its authorization-code scopes and always requires confidential authentication.
+Introspection accepts the Basic header only. A request with more than one kind of client authentication is refused as `invalid_request` before the client is looked up, and so is a `client_secret` in the query. The issuer decodes the secret to bytes, gives your verifier a copy for each attempt and overwrites every copy afterwards. The app performs constant-time verification and must not retain those bytes. Construction never calls the verifier.
 
-Setting code permission false clears the builder's browser configuration. A code-disabled registration exposes empty browser redirects/scopes, even if replacements were supplied afterward. Setting permission back to true requires complete browser configuration. Null resets code permission true; it does not restore cleared values.
+Request bodies of both endpoints can contain secrets, codes and tokens. Do not log them, and check that your proxy, web framework and error reports do not either.
+
+The issuer refuses an unknown client ID without calling a verifier. The response is the same as for a wrong secret, but it comes sooner if your verifier is slow, which shows which client IDs exist. Client IDs are not secrets, so this matters mostly if the names of your machines or customers must stay private. Generate long random client secrets. A fast hash and a constant-time comparison are then enough, and a slow password hash adds no protection. Limit the rate of requests to these endpoints.
+
+### Authenticate clients with their own key
+
+With `private_key_jwt` a client signs a short-lived assertion (a JWT) with its private key for each request. Your
+server only holds the public key, so there is no shared secret to store, leak or rotate by hand.
+
+Turn it on by choosing the signing algorithms, and register the client with its public keys:
+
+```java
+OAuthServerClientRegistration client = OAuthServerClientRegistration
+    .withClientId("backend-client")
+    .authentication(OAuthServerClientAuthentication.fromJwksSource(clientKeys))
+    .redirectUris(List.of(URI.create("https://client.example/callback")))
+    .allowedScopesByResource(Map.of("https://api.example/mcp", Set.of("read")))
+    .configurationVersion("v1")
+    .build();
+
+OAuthAuthorizationServer.Builder issuer = OAuthAuthorizationServer
+    .withIssuer("https://issuer.example")
+    .clientAssertionAlgorithms(Set.of(JwsAlgorithm.ES256, JwsAlgorithm.RS256));
+```
+
+`clientKeys` is a `JwksSource`: use `StaticJwksSource` for keys you received once, or one shared `RemoteJwksSource` per client
+for keys at an address you configured. The issuer does not check who owns that address. The default set of algorithms is
+empty: the issuer then refuses every client assertion and does not offer the method in its metadata. RSA, ECDSA and
+Ed25519 algorithms are possible. HMAC and ML-DSA are refused with `IllegalArgumentException`.
+
+The client sends `client_assertion_type` with the value `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` and the JWT as
+`client_assertion` in the form body of the token or revocation endpoint. `client_id` is optional there; if it is sent, it
+must name the same client. An assertion must meet all of these rules:
+
+| Part | Rule |
+| --- | --- |
+| `iss` and `sub` | Both are the client ID. A JWT that a platform issued for a workload, such as a Kubernetes or cloud identity token, is refused. |
+| `aud` | Exactly your issuer identifier and nothing else, as [RFC 10070](https://www.rfc-editor.org/rfc/rfc10070.html) requires. The URL of the token endpoint is refused. |
+| `exp` | Required, and at most one hour from now. `nbf` and `iat` are checked if present. The configured `clockSkew` applies. |
+| `typ` header | `client-authentication+jwt`, `JWT` or absent. |
+| Signature | Made with one of the client's current keys and an algorithm that you selected. Keys or key addresses in the header of the JWT are never used. |
+
+Each assertion works once, and must still be valid, including the local clock skew, when the store commits the result.
+The proof of use is stored with the result. A result that was committed in time is sent even if the assertion ends
+meanwhile. A client must therefore sign a new assertion for every request, also when it repeats one. A copy of a request that was already
+processed is refused before anything else happens: it cannot get a token, and it does not end the grant of the
+client, as reuse of a code or refresh token otherwise would. If a request fails for another reason, the assertion
+may be usable again until it expires.
+
+A registration with a key accepts nothing else, and a registration with a secret accepts no assertion. To move a client from a
+secret to a key, change its registration and its configuration at the same time. Its grants continue. Keys can change at
+any time without an effect on grants: publish the new key, let the client use it, then remove the old one.
+
+A refused assertion gets `400 {"error":"invalid_client"}`, whatever is wrong with it.
+`OAuthServerObserver.didRejectAssertion` tells you which part was wrong, so that you can help the owner of the client:
+
+| Reason | Usual cause |
+| --- | --- |
+| `MALFORMED` | It is not a signed JWT, a claim is missing, or its type is for something else. |
+| `CLIENT_MISMATCH` | `iss`, `sub` and `client_id` do not name one client, or this client does not use a key. A metadata document that also permits a public client and names an algorithm that you did not select counts as one without a key. |
+| `AUDIENCE` | It is for another issuer, for the token endpoint URL or for several audiences. |
+| `TIME` | It has expired, lasts longer than an hour, or a clock is wrong. |
+| `KEY_OR_SIGNATURE` | The algorithm is not selected, the key is not published, or the signature is wrong. |
+| `REPLAYED` | It was used before. One of these can be a client that repeats its request. Many can be an attack. |
+
+The method is called only if the assertion itself is the cause. It is silent if the client ID is unknown
+(`UNKNOWN_CLIENT`), and if a [metadata document](#clients-that-a-metadata-document-describes) is missing or refused, for
+example because its `jwks_uri` has another origin (`INVALID_CLIENT`). Look at the document then.
+
+If the address of a registered client's keys does not answer, the request fails with `SERVICE_UNAVAILABLE` and 503. It is
+not a rejection and uses nothing up.
+
+#### Clients that a metadata document describes
+
+A client with a [metadata document](#opt-in-client-metadata-configuration-and-admission) can use a key too, if both settings are on. The
+method follows from the document and from your setting together:
+
+| The document supports | Your setting is off | Your setting is on |
+| --- | --- | --- |
+| `none` only, or names no method | Public client | Public client |
+| `private_key_jwt` only | Refused | The key is required |
+| Both | Public client | The key is required |
+
+A document supports what `token_endpoint_auth_method` and `token_endpoint_auth_methods_supported` name. If it also names a
+`token_endpoint_auth_signing_alg` that you did not select, the issuer treats it as if your setting were off.
+
+Once the key is required, a token request that only names the client is refused. So is a revocation request for a grant that
+the client used with its key.
+
+The document must contain the keys in `jwks`, or name their address in `jwks_uri`. The address must have the same
+scheme, host and port as the client ID. The issuer fetches it like the document itself: only from public addresses,
+without redirects or credentials, and at most 64 KiB. It keeps the keys of up to 128 clients in memory, for as long as
+the HTTP response allows within the default freshness limits of [`RemoteJwksSource`](../src/main/java/com/revetsec/jose/RemoteJwksSource.java).
+The issuer never uses expired client metadata keys. If the keys cannot be fetched, the
+request fails with `CLIENT_METADATA_UNAVAILABLE` and 503, and an unused code can still be exchanged later. After a failed
+fetch from a `jwks_uri`, the issuer waits 30 seconds before it tries again. It waits up to 5 minutes if failures repeat, or
+if a 429 or 503 response asks for it with `Retry-After`. Until then, requests that need these keys fail in the same way.
+
+Anyone can write an assertion with any client ID in it. The issuer therefore checks everything that it can
+check without the network first, and reads the store. It fetches something only if the request has a live
+code, refresh token or access token that it gave to exactly that client, or an unused
+[identity assertion](enterprise-managed-authorization.md#what-the-client-needs) of an identity provider that you trust, which
+names the client. A sign-in request reads the document, as before, but not the keys.
+
+#### Before you turn it on
+
+Products choose their method from your metadata, so this setting changes what existing clients do:
+
+- **Claude:** when your metadata offers metadata documents and `private_key_jwt`, Claude uses another client ID,
+  `https://claude.ai/oauth/mcp-oauth-client-metadata/confidential_client`. This is what Anthropic's documentation for
+  [enterprise-managed authorization](https://claude.com/docs/connectors/building/enterprise-managed-auth) says. It also says that
+  enterprise sign-ins stop until an administrator enters the new client ID. Grants belong to a client ID, so
+  a user whose Claude connection changes to the new one signs in again. Its document names ES256. Other Claude sign-ins can
+  change too; see [Claude's authentication page](https://claude.com/docs/connectors/building/authentication).
+- **ChatGPT:** its [document](https://chatgpt.com/oauth/client.json) supports both methods, so ChatGPT keeps its client ID and
+  needs its key from then on. OpenAI's [authentication guide](https://developers.openai.com/plugins/build/auth.md)
+  describes the choice. Its document names RS256. Existing grants continue.
+
+Select both ES256 and RS256 if you support both products. If you list clients by ID, for example in a
+grant policy or in an administrator's settings, add the new ID first. Vendors can change their documents, so read the current
+ones. Neither vendor documents the lifetime of its assertions or whether it uses one twice, so test each
+product against your server before you turn this on for everyone.
+
+Turning the setting on keeps the grants of clients that were public until then. Turning it off again does not: a grant that was used
+with a key is refused without one, and those users sign in again.
+
+After you restore the store from a backup, the newest proofs of use can be missing. Keep the token and revocation endpoints
+closed for one hour plus twice the `clockSkew` after the restore. An assertion that was used before cannot come back after that.
+This is also long enough for [identity assertions](enterprise-managed-authorization.md).
+
+A client assertion is the client's own: it names the client as `iss` and `sub`. A token that a cloud platform or an identity
+provider issued *about* the client is refused here. An identity assertion is for a user and is sent in another parameter; the client still has to prove itself.
+
+### One role for each client ID
+
+`build()` refuses a registration that mixes these roles:
+
+| Role | Settings |
+| --- | --- |
+| An application that acts for its users | `authorizationCodePermitted` (the default), `refreshTokenPermitted`, `identityAssertionPermitted` or several of them |
+| A machine that gets tokens for itself | `clientCredentialsPermitted`, for exactly one resource with at least one scope. It must be confidential. |
+| A resource server that checks tokens | `introspectionResources`. It must be confidential. |
+
+A resource server needs a client secret, because introspection accepts only the Basic header. The other roles can use a secret or a key.
+
+A program that needs two roles gets two client IDs with different credentials. Whoever steals the secret that can check tokens then cannot get tokens with it. `identityAssertionPermitted` also needs a confidential client, and it has an effect only with an [identity assertion policy](enterprise-managed-authorization.md).
+
+Register a resource server with `authorizationCodePermitted(false)` and the resources whose tokens it may check in `introspectionResources`. It needs no browser callback.
+
+A registration without any permission is valid too: use it to switch a client off. If the client ID is a URL, do not delete its registration instead: while metadata documents are enabled, the client would continue with its document. While the code permission is false, `build()` leaves out the redirect URIs. It also leaves out `allowedScopesByResource` if no permission uses it. The builder keeps both values, so they are used again when you set the code permission back to true, or reset it to true with null. To remove them from the builder, set them to null.
 
 ### Opt-in client metadata configuration and admission
 
@@ -149,7 +317,7 @@ Setting code permission false clears the builder's browser configuration. A code
 must be selected explicitly. Clearing either required builder property with null makes build fail.
 Select `InMemoryOAuthClientMetadataCache.fromMaximumEntries(128)` for a bounded, volatile
 single-process cache, or supply application-owned shared storage. The required
-`OAuthClientMetadataAddressResolver` is trusted infrastructure that returns all numeric answers,
+`OAuthServerAddressResolver` is trusted infrastructure that returns all numeric answers,
 honors the shrinking remaining budget and supports concurrent callers. Building invokes no resolver,
 provider, signing, HTTP or thread creation. Clearing the builder resolver with null makes build fail;
 there is no system resolver, alias setter or implicit transport fallback.
@@ -171,17 +339,17 @@ Null resets each exact default. Invalid supplied values fail immediately. Intege
 optional absence is explicit. These four policy rows and the selected in-memory cache's separate capacity range are part of the issuer limits surface. The integrated transport and selected backend enforce their respective bounds.
 
 The internal parser uses strict UTF-8 and bounded JSON, including duplicate-member and depth checks.
-It requires exact `client_id`, nonempty `client_name` and nonempty safe `redirect_uris`. A discovered
-client is always public in this profile. Absent singular and plural token authentication declarations
-select `none`. A present `token_endpoint_auth_methods_supported` must be a nonempty bounded string array
-containing `none`; repeated strings are harmless. A present singular `token_endpoint_auth_method` must
-belong to that array. Advertising `private_key_jwt` or another well-formed unsupported method alongside
-`none`, including selecting it in the singular legacy field, still selects public `none`; it does not enable
-assertion verification. A plural declaration excluding `none`, an inconsistent singular value, malformed
+It requires exact `client_id`, nonempty `client_name` and nonempty safe `redirect_uris`. Absent singular and
+plural token authentication declarations select `none`. A present `token_endpoint_auth_methods_supported` must be
+a nonempty bounded string array; repeated strings are harmless. A present singular `token_endpoint_auth_method`
+must belong to that array. The client is public, unless the issuer accepts client assertions and the document
+supports `private_key_jwt`; see [the table above](#clients-that-a-metadata-document-describes). Other
+well-formed methods next to `none` are ignored. A document that supports neither method, an inconsistent singular value, malformed
 types or any `client_secret_basic`, `client_secret_post` or `client_secret_jwt` declaration rejects the
 document. Method names are exact and case sensitive. The grant list must contain `authorization_code`, which is
-also the default when `grant_types` is omitted. Additional grant strings are ignored for capabilities;
-they do not enable device, client-credentials, password, implicit or extension grant issuance. JSON
+also the default when `grant_types` is omitted. `urn:ietf:params:oauth:grant-type:jwt-bearer` permits the client to use
+[identity assertions](enterprise-managed-authorization.md#what-the-client-needs), if you enabled them and the client uses its own key. Other
+grant strings are ignored for capabilities; they do not enable device, client-credentials, password, implicit or other grants. JSON
 array/member types and duplicate entries remain checked. Refresh permission requires the listed
 `refresh_token`, server refresh support and application approval. Only the code response type is
 accepted. HTTP IP
@@ -211,25 +379,20 @@ that is allowed. These clients need the following options on `OAuthAuthorization
 Cursor and Visual Studio Code also list HTTPS redirects. Those need the same options, because the document
 as a whole must be accepted first. The client vendor controls its document and can change it, so check the current
 one when a client stops connecting. An observer sees such a refusal as `INVALID_CLIENT`. A redirect that is
-not in the document, or differs in its port without the any-port option, is refused as `MALFORMED_REQUEST`.
+not in the document, or differs in its port without the any-port option, is refused as `REDIRECT_NOT_TRUSTED`.
 
 Any program on the user's computer can listen on a loopback port. S256 PKCE keeps a program that only
 receives the redirect from redeeming the code, and the consent page should show the exact return address.
 
-Recognized optional fields have checked JSON types. The optional application type retains its checked `web`/`native` values and conservative fingerprint binding; it does not enable a redirect policy. Scope, software statements and public key
-descriptions confer no application authorization, trusted scopes or authentication authority.
-References in metadata and unknown ordinary extensions are never fetched. A bounded nonempty
-`token_endpoint_auth_signing_alg` is accepted as unused metadata and selects no verifier or key. `jwks`
-and `jwks_uri` are mutually exclusive; neither is retrieved. Symmetric key material,
-client secrets and private JWK members are rejected recursively, including nested extensions. Public
-JWK descriptions receive structural/type checks only; they are not used to verify client credentials.
-The security fingerprint covers exact client ID, authentication, redirect set, declared native flag and refresh
-permission using structured facts. Advertised unsupported authentication methods, their order/repetition,
-an unselected legacy preference and unused signing metadata do not change the effective `auth=none`
-fingerprint. Display names, redirect order, ignored grant strings and ignored extensions do not change it.
+Recognized optional fields have checked JSON types. The optional application type must be `web` or `native`; it does not enable a redirect policy. Scope and software statements
+confer no application authorization, trusted scopes or authentication authority.
+References in metadata and unknown ordinary extensions are never fetched, except the `jwks_uri` of a client that
+must use its key. `jwks` and `jwks_uri` are mutually exclusive. Symmetric key material,
+client secrets and private JWK members are rejected recursively, including nested extensions. For a public
+client, public keys and `token_endpoint_auth_signing_alg` receive structural/type checks only.
 Display text must be escaped by the application, and URL possession does not establish benevolent software.
 
-CIMD document validation, pinned HTTPS retrieval, registry-first selection and fresh retrieval before eligible credential transitions are integrated into `OAuthAuthorizationServer`. Parsing or reconstructing a cache carrier is not proof of a current fetch. Metadata advertises CIMD only when the configured policy is enabled; exact registered clients always take precedence. Each eligible code/refresh attempt requires its own successful HTTP 200 and the final grant/fingerprint/store checks described below.
+CIMD document validation, pinned HTTPS retrieval, registry-first selection and fresh retrieval before eligible credential transitions are integrated into `OAuthAuthorizationServer`. Parsing or reconstructing a cache carrier is not proof of a current fetch. Metadata advertises CIMD only when the configured policy is enabled; exact registered clients always take precedence. Each eligible code/refresh attempt requires its own successful HTTP 200 and the final grant, permission and store checks described below.
 
 ### Client-metadata cache storage
 
@@ -266,21 +429,23 @@ Reuse still requires explicit finite freshness. HTTP Age, apparent age from Date
 The localhost any-port option is bound into cache configuration when enabled. Disabled, absent and
 null retain the earlier namespace byte-for-byte. Enabled/disabled entries cannot be exchanged or
 rekeyed across contexts. The envelope format and authoritative records are unchanged; no bulk
-migration is required. Existing admitted documents retain their security fingerprints, and stored
-codes retain their actual authorization redirect. These matching options govern new authorization
-admission; applications use client configuration versions or grant revocation for existing authority.
+migration is required. Stored codes retain their actual authorization redirect. These matching options govern new
+authorization requests; they do not refuse a code or refresh token whose redirect the client still lists.
 
 The corrected policy uses a new configuration namespace within the existing cache-key/envelope format. Earlier-policy envelopes are cold misses, including rewrapped carriers; no old lifetime is trusted without a new fetch. Old and new nodes cannot populate one another's namespace. Optional cache entries may age out or be evicted normally; no authoritative store migration, bulk deletion or backend API change is needed. A future change to the fixed request template changes its namespace binding as well.
 
 Optional-cache corruption, absence or failure can lead to a new fetch within the original shrinking deadline. Interrupt or exhausted budget aborts. A valid fetch may skip storage if its envelope does not fit the configured sealer cap; the cap is never raised. Observed-version writes are conditional, with no blind retry after conflict or uncertain write. An authenticated newer fetch timestamp also prevents an older-clock replacement. Eviction removes history, so this is not durable ordering or distributed fencing.
 
-Only HTTP 200 can supply a metadata document. Metadata responses with 401, 403, 404 or 410 reject the client as `INVALID_CLIENT`; the public issuer returns its fixed local 400 `invalid_client` response, without a redirect or an authentication challenge from the metadata server. Other non-200 statuses, including 408, 429 and 5xx, remain `CLIENT_METADATA_UNAVAILABLE`, whose failure response is fixed 503 `server_error`. Redirect refusal and transport, TLS, deadline or interruption failures also remain unavailable. These are local CIMD classifications, not forwarded origin statuses. Remote response bodies, Location, WWW-Authenticate and Retry-After values never enter the issuer error response or cause an authentication retry, redirect, sleep or automatic retry. Error responses are not cached and cannot satisfy a required fresh fetch. A failed fresh fetch neither falls back to nor replaces an existing optional success entry; a separately eligible fresh cache entry can still serve later reusable lookups until its original expiry.
+Only HTTP 200 can supply a metadata document. Metadata responses with 401, 403, 404 or 410 reject the client as `INVALID_CLIENT`; the public issuer returns its fixed local 400 `invalid_client` response, without a redirect or an authentication challenge from the metadata server. Other non-200 statuses, including 408, 429 and 5xx, remain `CLIENT_METADATA_UNAVAILABLE`, whose failure response is fixed 503 `server_error`. Redirect refusal and transport, TLS, deadline or interruption failures also remain unavailable. These are local CIMD classifications, not forwarded origin statuses. Remote response bodies, Location, WWW-Authenticate and Retry-After values never enter the issuer error response or cause an authentication retry, redirect, sleep or automatic retry. Error responses are not cached and cannot satisfy a required fresh fetch. A failed fresh fetch never falls back to an existing cache entry. A client's key set differs in one point: every failure to get it is `CLIENT_METADATA_UNAVAILABLE`, also 401, 403, 404 and 410. When the host refuses the client (401, 403, 404 or 410) or sends an invalid document, the entry is removed. When the document is only unavailable, the entry can still serve consent pages until its original expiry.
 
-Fetches run synchronously on caller threads through the pinned HTTPS driver, outside authoritative transactions. A per-coordinator permit bound limits active fetches. Callers wait interruptibly for capacity within the original shrinking operation deadline; neither waiting for the authorization sublimit nor waiting for total capacity renews that budget. No background executor or single-flight sharing is introduced. When the configured bound is at least two, authorization requests cannot occupy the last credential-transition slot. Applications must bound incoming concurrent requests and their waiting caller threads. The bypass path owns its new successful 200 and reads no reusable cache record. Registry-first selection and code/refresh before-consumption fingerprint checks are integrated into the public engine. These internal fetch helpers expose no transferable current-fetch capability.
+Fetches run synchronously on caller threads through the pinned HTTPS driver, outside authoritative transactions. A per-coordinator permit bound limits active fetches of documents and key sets together. Callers wait interruptibly for capacity within the original shrinking operation deadline; neither waiting for the authorization sublimit nor waiting for total capacity renews that budget. No background executor or single-flight sharing is introduced. When the configured bound is at least two, authorization requests cannot occupy the last credential-transition slot. Applications must bound incoming concurrent requests and their waiting caller threads. The bypass path owns its new successful 200 and never uses a cached document in its place. If the cached document differs in its client name, redirect URIs, application type, refresh permission, authentication method or keys, the issuer removes it, so that the next consent page shows the current one. A cache fault during this comparison does not fail the request. Registry-first selection and the permission checks before a code or refresh token is used are integrated into the public engine. These internal fetch helpers expose no transferable current-fetch capability.
 
 <a id="pinned-transport-admission-helpers"></a>
 
 ### Pinned HTTPS transport contract
+
+The key set of a client with a metadata document goes through the same transport and rules as the document. Only its size
+limit and accepted media types differ: 64 KiB, with `application/jwk-set+json` or `application/json`.
 
 The CIMD transport uses copied numeric-address admission and bounded HTTP/1.1 response
 parsing. Address admission inspects every supplied answer, applies the configured answer cap before
@@ -325,21 +490,25 @@ Revetsec cannot forcibly preempt blocking work inside them. Revocation is intent
 for this anonymous metadata fetch so certificate-related AIA/OCSP/CRL network retrieval cannot
 escape the selected numeric destination. Applications control their trusted runtime/network setup.
 
-The application cache-storage interface, explicitly selected bounded in-memory implementation and builder injection are implemented. Revetsec owns document validation, freshness and security fingerprints for every backend. Code redemption and refresh require a new successful 200 for that operation before consuming state; shared cached data cannot satisfy the fresh-fetch requirement. CIMD remains opt-in, and registered clients take precedence without metadata fallback.
+The application cache-storage interface, explicitly selected bounded in-memory implementation and builder injection are implemented. Revetsec owns document validation and freshness for every backend. Code redemption and refresh require a new successful 200 for that operation before consuming state; shared cached data cannot satisfy the fresh-fetch requirement. CIMD remains opt-in, and registered clients take precedence without metadata fallback.
 
 <a id="internal-registry-and-credential-binding"></a>
 
 ### Client binding before credential transitions
 
-Exact registered clients take precedence, including URL-shaped IDs. A registry fault, null result or mismatched identity is an infrastructure failure and never permits metadata fallback. Basic authentication and introspection remain registry-only. Unknown public URL clients use CIMD only when the engine selects an enabled metadata fetcher.
+Exact registered clients take precedence, including URL-shaped IDs. A registry fault, null result or mismatched identity is an infrastructure failure and never permits metadata fallback. Client secrets and introspection remain registry-only. Unknown URL clients use CIMD only when the engine selects an enabled metadata fetcher.
 
-CIMD's scope/software/key declarations confer no authority. Configured server resources/scopes form the request ceiling; explicit application approval is still necessary. Consent and grants retain an authenticated security fingerprint with a distinct CIMD source discriminator, including exact identity, authentication, redirects, declared native flag and refresh semantics. Display-only changes do not invalidate it. Switching between registration and metadata requires new authorization. Code and refresh descendants resolve their client binding through the authenticated grant.
+CIMD's scope/software declarations confer no authority, and its keys only prove who sent a request. Configured server resources/scopes form the request ceiling; explicit application approval is still necessary.
 
-Every eligible code/refresh attempt, including a retry after a store conflict and a bound used-credential replay against an active grant, performs its own successful 200 via the pinned transport before final authoritative state reads/consumption or replay invalidation. It bypasses all cache reads and writes. A prior snapshot, another operation's200 or shared cache cannot replace this fetch. Registry, fetch, store, policy and signing share the original shrinking deadline. Failure, invalid metadata or fingerprint mismatch releases no credentials and leaves an unused code/current refresh unconsumed; valid fully bound reuse retains strict whole-grant invalidation. No callback/network/signing runs inside a backend commit.
+A stored interaction, code or grant belongs to the client that started it: the same client ID, from the same source (registration or metadata document), with the same `configurationVersion`, and with authentication that is not weaker than before. From weakest to strongest, the methods are none, a client secret and a signed client assertion. It makes no difference whether a secret comes in the Basic header or in the form body. The keys themselves are not part of the client. A public client therefore never continues a grant of a confidential one. A client that becomes confidential continues its public grants. After its next exchange or refresh, such a grant counts as confidential and is refused if the client becomes public again. Switching between registration and metadata requires new authorization.
 
-Before a credential transition can spend CIMD fetch capacity, local reads must identify a retained credential and its grant with matching owner, resource and current issuer/subject fences. Code requests also match PKCE and any supplied redirect. An unused code must remain pending and unexpired; an unused refresh must remain current and unexpired. A bound used credential remains eligible while fresh authentication could still authorize replay-triggered revocation of its active grant; once that grant is revoked, it cannot drive repeated fetches. A refresh pre-read can straddle a concurrent rotation: head contradictions require an unchanged-read-set barrier before they are reported as corruption; a changed observation retries within the same attempt/deadline bound. These pre-reads admit only external work. Fresh metadata fingerprint checks and complete final store reads remain mandatory, including after conflicts and concurrent expiry or revocation.
+Each step then asks whether the current registration or document still permits what the user approved: the authorization-code or refresh permission, the redirect URI that was used, the resource and every approved scope. Additions and other changes make no difference, so a client can add a redirect URI between the consent page and the code exchange. A permission that is no longer there refuses the request, uses no credential and leaves the grant as it is. [Registration edits](#registration-edits) lists the effects.
 
-Unregistered public URL clients use the same local gate on revocation. Unknown, malformed, wrong-owner, wrong-resource, fenced or already-revoked credentials do not fetch metadata; they retain the ordinary empty 200 response after applicable authentication and a confirmed store barrier where authoritative absence/unchanged state is involved. Registry and Basic authentication retain precedence and their normal failures. Retained expired access/refresh credentials may still fetch fresh metadata to revoke an active grant, preserving the revocation-only retention contract. No pre-read releases a credential, changes a grant or supplies a transferable authentication proof.
+Every eligible code/refresh attempt, including a retry after a store conflict and a bound used-credential replay against an active grant, performs its own successful 200 via the pinned transport before final authoritative state reads/consumption or replay invalidation. A prior snapshot, another operation's 200 or the shared cache cannot replace this fetch; the cache is read only to remove a document that the fetch contradicts. Registry, fetch, store, policy and signing share the original shrinking deadline. Failure, invalid metadata or a withdrawn permission releases no credentials and leaves an unused code/current refresh unconsumed; valid fully bound reuse retains strict whole-grant invalidation. No callback/network/signing runs inside a backend commit.
+
+Before a credential transition can spend CIMD fetch capacity, local reads must identify a retained credential and its grant with matching owner, resource and current issuer/subject fences. Code requests also match PKCE and any supplied redirect. An unused code must remain pending and unexpired; an unused refresh must remain current and unexpired. A bound used credential remains eligible while fresh authentication could still authorize replay-triggered revocation of its active grant; once that grant is revoked, it cannot drive repeated fetches. A refresh pre-read can straddle a concurrent rotation: head contradictions require an unchanged-read-set barrier before they are reported as corruption; a changed observation retries within the same attempt/deadline bound. These pre-reads admit only external work. The permission checks against the fresh document and complete final store reads remain mandatory, including after conflicts and concurrent expiry or revocation.
+
+Revocation by a public client never fetches its metadata document and does not read the metadata cache. The document says what a client may ask for, not who sent the request, and such a client must be able to sign out while its website is down or after it changed the document. A client that signs its request is different: its document says which key is current, so the issuer reads it, and the keys if needed, once the request shows a live token of that client. [Revoke grants](#revoke-grants-and-introspect-resource-tokens) describes who can revoke what.
 
 ## Authorize a browser
 
@@ -370,15 +539,23 @@ The internal ingress helpers serve the public `OAuthAuthorizationServer` entry p
 
 Raw query/form parsing retains duplicate occurrences until validation. Recognized security parameters cannot repeat, even with identical values or percent-encoded names. Unknown ordinary extensions are ignored after strict decoding and consume the same field and input limits. Malformed escapes, malformed UTF-8 and unpaired surrogates reject the whole input. Bounds apply before copying/decoding; the fixed structure caps are 128 query/form fields across both channels and 64 header occurrences. Header sizes include serialized names, separators and CRLF bytes. The trusted HTTP edge must preserve every occurrence and enforce allocation, framing, routing and TLS before calling the engine.
 
-For authorization requests, nonempty `state` is restricted to ASCII U+0020–U+007E before client lookup or store access; its exact decoded value is preserved, with no normalization. Existing absent/empty handling is unchanged. An individually valid set of fields can still exceed the configured sealed-record capacity. New interactions are refused with a fixed local `400 invalid_request` before mutation when their pending or completed representation cannot fit, including full nanosecond floor precision. This admission bound performs no sealing and does not reclassify authenticated stored-row decode failures. Previously stored Unicode state remains readable; no record format, address or migration changes are introduced.
+For authorization requests, nonempty `state` is restricted to ASCII U+0020–U+007E before client lookup or store access; its exact decoded value is preserved, with no normalization. Existing absent/empty handling is unchanged. An individually valid set of fields can still exceed the configured sealed-record capacity. New interactions are refused with a fixed local `400 invalid_request` before mutation when their pending or completed representation, or the grant that approval leads to, cannot fit, including full nanosecond floor precision. This first check assumes the shortest possible user ID, because the user is not known yet; it refuses what cannot fit for anyone. This admission bound performs no sealing and does not reclassify authenticated stored-row decode failures. Previously stored Unicode state remains readable; no record format, address or migration changes are introduced.
 
-Authorization admission accepts GET with an empty body. Form endpoints accept POST with one `application/x-www-form-urlencoded` Content-Type and UTF-8 or absent charset; content encoding and query security parameters are rejected. Authorization and Content-Type duplicates include differently cased header names. Basic credentials use percent-decoded exact client IDs and UTF-8 secret bytes. A body `client_id` sent with Basic must exactly equal the decoded Basic client ID; a different or empty value is a malformed request, refused before the client repository or secret verifier is called. A malformed Basic header is still a client rejection, whatever the body says. This profile rejects secret-post, client assertions (with or without Basic) and public-client fallback. A false verifier result is a client rejection; a null result, nonfatal callback failure, interruption or exhausted cooperative deadline is an infrastructure fault. Temporary decoded arrays are cleared on every exit, including a fatal VM error; decoded secrets are never materialized as immutable Strings.
+`completeAuthorizationResult` checks the grant again, now with the real user ID and the scopes that were approved. A grant holds the user ID, client ID, redirect URI, resource and scopes, and it is stored again when its code is used and when it is revoked. If it could exceed `maximumStoreRecordBytes` at any of these steps, the approval is rejected with the reason `MALFORMED_REQUEST` and the fixed `400 invalid_request`, and nothing is stored. The size of a grant therefore never leaves a client with a code that it cannot use, or you with a grant that you cannot revoke. The interaction stays pending, so the user can still approve fewer scopes. If ordinary requests reach this limit, raise `maximumStoreRecordBytes` and the maximum sealed length of the state sealer, or use shorter user IDs, redirect URIs or scope names.
+
+Allow enough space in `maximumRequestBodyBytes` for the signed access token. Before committing issuance, the
+issuer checks the token and the enabled endpoint forms. Introspection includes the encoded resource. Revocation
+includes the client's authentication fields at the size used for issuance. Basic authentication uses the header.
+If these do not fit, issuance fails with `CONFIGURATION_INVALID` without consuming the assertion, code or refresh
+token. Allow extra room for optional fields, longer future credentials and longer signing key identifiers.
+
+Authorization admission accepts GET with an empty body. Form endpoints accept POST with one `application/x-www-form-urlencoded` Content-Type and UTF-8 or absent charset; content encoding and query security parameters are rejected. Authorization and Content-Type duplicates include differently cased header names. Basic credentials use percent-decoded exact client IDs and UTF-8 secret bytes. A body `client_id` sent with Basic must exactly equal the decoded Basic client ID; a different or empty value is a malformed request, refused before the client repository or secret verifier is called. A malformed Basic header is still a client rejection, whatever the body says. A `client_secret` in the form body is decoded the same way and follows the same rules; it must occur once, with a value. A `client_assertion` must occur once, together with `client_assertion_type`, and only at the token and revocation endpoints. A wrong assertion or secret never counts as a public client. A false verifier result is a client rejection; a null result, nonfatal callback failure, interruption or exhausted cooperative deadline is an infrastructure fault. Temporary decoded arrays are cleared on every exit, including a fatal VM error; decoded secrets are never materialized as immutable Strings.
 
 Registered redirect matching preserves every component's spelling. HTTPS redirects match exactly. Explicit native IP-loopback policy can vary only the port of literal `127.0.0.1` or `[::1]`; the exact localhost policy matches its configured port. The separate `allowLocalhostAnyPortRedirects(true)`
 option permits port variation only for registered port-less `http://localhost` redirects. Its scheme, host,
 raw path and query stay exact, including percent-encoding spelling. A supplied port must be valid;
 an omitted request port is also representable. Fixed-port localhost registrations require the exact
-localhost option and remain fixed. These policies default off in the server builder. Resources compare as exact identifiers and are never fetched. Omitted scope selects the client/server intersection; explicit scope must fit that intersection, and empty authority is rejected. S256 challenges require canonical 43-character Base64url; code verifiers require 43–128 ASCII unreserved characters. These checks admit requests, not grants: policy decisions, replay protection, grant/resource binding and credential publication remain engine responsibilities.
+localhost option and remain fixed. These policies default off in the server builder. Resources compare as exact identifiers, apart from the [two spellings of a resource without a path](#values-bounds-and-diagnostics), and are never fetched. An omitted or empty `scope` selects the client/server intersection on authorization and every approved scope on refresh; explicit scope must fit that set, and empty authority is rejected. A code exchange ignores `scope`, because the approval already decided it. A repeated `scope` is refused on every endpoint. S256 challenges require canonical 43-character Base64url; code verifiers require 43–128 ASCII unreserved characters. These checks admit requests, not grants: policy decisions, replay protection, grant/resource binding and credential publication remain engine responsibilities.
 
 The observer's `didEnableLocalhostAnyPortRedirects()` hook runs once after successful construction
 when that option is enabled. The separate `didUseLocalhostAnyPortRedirects()` hook runs once per
@@ -397,14 +574,13 @@ The internal ledger creates independent random 32-byte interaction handles and c
 those credentials; the application supplies a separate canonical 32-byte random browser binding. Its digest
 is compared in constant time. Neither OAuth state nor an application subject substitutes for this binding.
 An immutable consent record binds the exact selected redirect, resource, S256 challenge, requested scopes,
-optional state, current issuer incarnation/epoch and a digest of the client security configuration. Display text
-is excluded from that digest; the application must change configurationVersion when secret-verifier or key
-semantics change. Resolution of the current client, application login/session fixation/CSRF protection and
-policy callbacks remain responsibilities of the engine and application edge.
+optional state, current issuer incarnation/epoch and a digest of the client's identity: its source, client ID,
+configurationVersion and authentication method. Resolution of the current client, application login/session
+fixation/CSRF protection and policy callbacks remain responsibilities of the engine and application edge.
 
 Resume uses an authoritative condition-only barrier. Completion re-reads consent and current
-fences, checks the browser/client configuration and the application resource/scope subset against the reviewed
-request and current server authority. An allowed nonempty decision requires an established subject fence.
+fences, checks the browser, the client and its current permissions, and the application resource/scope subset
+against the reviewed request and current server authority. An allowed nonempty decision requires an established subject fence.
 It atomically completes the interaction and inserts an unused code and pending grant with their authority-derived floors. The internal code return requires a known COMMITTED receipt and final release admission. A denial, including an explicit empty
 scope decision, completes consent without creating a code or grant. Duplicate or racing completion cannot
 re-emit a code. UNKNOWN yields no handle, review or code and is never automatically retried.
@@ -415,7 +591,7 @@ ends at unused code expiry. The internal first-redemption transition atomically 
 code/grant retention to H, alongside issued-jti and optional refresh facts. The checked calculator includes
 family absolute expiry (or first no-refresh token expiry), the pinned maximum access lifetime, skew, total
 deadline and public metadata HTTP cache max-age. Physical retention rounds up to whole seconds; credential validity
-rounds down. Overflow and an attempted increase of a pinned lifetime reject. The calculator alone confers no issuance authority. The internal redemption transition below consumes
+rounds down. Overflow is rejected, and a pinned lifetime is never increased. The calculator alone confers no issuance authority. The internal redemption transition below consumes
 pending grants; the integrated refresh, key lifecycle and online-status paths enforce the descendant contracts below.
 
 Operation expiry is checked before and after a cooperative backend callback. A callback returning after code
@@ -425,12 +601,18 @@ recovery, failover or actual parallel execution.
 
 ## Issue and refresh tokens
 
-`tokenResult` handles code exchange and strict refresh rotation. `revokeResult` invalidates the whole credential-owning grant for registered or admitted dynamic clients; dynamic owner authentication requires a fresh pinned 200 fetch. `introspectionResult` accepts registered confidential resource-only callers; an optional resource selector must belong to the server registry and caller allowlist. Omitting it is supported only with a sole configured server resource. Metadata/JWKS advertise the configured profile, including CIMD only when enabled. Request Host/Forwarded values provide no authority.
+`tokenResult` handles code exchange, strict refresh rotation, [tokens for machine clients](#issue-tokens-to-machine-clients) and, if you configure it, the exchange of an [identity assertion](enterprise-managed-authorization.md). `revokeResult` invalidates the whole grant of a user's credential, or a single token of a machine client, for a registered client or a metadata URL. `introspectionResult` accepts registered confidential resource-only callers; an optional resource selector must belong to the server registry and caller allowlist. Without one, or with an empty one, the request means the only resource of the issuer that the caller's `introspectionResources` names. A caller that may check several gets `invalid_target`. Metadata/JWKS advertise the configured profile, including CIMD only when enabled. Request Host/Forwarded values provide no authority.
 
-A complete nonempty `client_assertion` plus `client_assertion_type` on the token endpoint is recognized only
-far enough to reject the unsupported authentication attempt as `invalid_client`; the assertion is not parsed,
-verified, retained or exposed. An incomplete/empty pair, malformed encoding or use on another endpoint remains
-an `invalid_request`. Registered Basic authentication keeps registry precedence and cannot fall back to CIMD.
+A `client_assertion` needs its `client_assertion_type`. An incomplete or empty pair, malformed encoding, use at the
+introspection or authorization endpoint or use together with a client secret is an `invalid_request`. A complete pair is
+checked as [described above](#authenticate-clients-with-their-own-key); an issuer without selected algorithms refuses it as
+`invalid_client`. A request with a client secret always concerns a registered client and
+cannot fall back to CIMD.
+
+The token endpoint checks `grant_type` first. A grant that the issuer does not offer is `unsupported_grant_type`,
+whatever else is wrong with the request. A missing field of the grant, or the credential of another grant, is
+`invalid_request`. Only then is the client authenticated. Only an exchange of an identity assertion has an
+`error_description` in its rejections, always one of a few fixed texts; they help the administrator who sets up the connection.
 
 Register the exact configured routes before passing the original materialized method, query, body and all header occurrences to the issuer. Transport helpers do not supply application login, authorization or session recovery. The host still owns body/query/header acquisition limits, request framing, TLS and route selection.
 
@@ -441,7 +623,8 @@ Register the exact configured routes before passing the original materialized me
 | Optional revocation POST | `revokeResult` | Preserve uniform unknown-token response semantics and distinguish infrastructure failure. |
 | Optional introspection POST | `introspectionResult` | Use registered confidential resource authorization and the configured resource selector. |
 | Public metadata/JWKS GET or HEAD | `metadataResponse` / `jwksResponse` | Publish the configured issuer profile, preserve HEAD representation headers, and implement conditional HTTP handling if needed. |
-| Resource access | `validateAccessTokenResult` | Authorize only from the successful checked token and issuer-local grant handle; raw parsing or a signature alone is insufficient. |
+| Resource access by users | `validateAccessTokenResult` | Authorize only from the successful checked token and issuer-local grant handle; raw parsing or a signature alone is insufficient. |
+| Resource access by machine clients | `validateClientAccessTokenResult` | Identify the caller and its tenant only by the checked client ID, and check the scopes. |
 
 Normal credential/proof output needs a known authoritative commitment or barrier **and final release admission**, including the current root/recovery, time, health and original budget checks. This is distinct from raw initialization/reseal receipts, which acknowledge factual effects and do not open serving admission.
 
@@ -451,8 +634,9 @@ Normal credential/proof output needs a known authoritative commitment or barrier
 
 The internal code-exchange transition reauthenticates the current registered client on each bounded attempt.
 It reloads the authenticated code and owning grant, binds their exact cross-links and issuer/subject
-incarnation plus epoch, and checks S256, exact resource, client security fingerprint and selected redirect
-when supplied. Wrong client, verifier, resource, redirect or random code causes no mutation. An expired
+incarnation plus epoch, and checks S256, resource, client and selected redirect when supplied. The client must
+still permit the redirect URI, resource and scopes that the user approved. Wrong client, verifier, resource,
+redirect or random code causes no mutation. An expired
 unused code cannot issue. Continuing application policy runs outside storage transactions with the original
 remaining budget. It can narrow scopes and refresh permission. Null, callback exceptions and exhausted budgets
 are unavailable service failures; a returned decision that changes identity or widens authority is an application
@@ -480,8 +664,10 @@ required online status checks the current grant and complete read-set barrier. T
 
 ### Rotate refresh credentials
 
-Each attempt freshly authenticates a registered client and checks the grant's exact owner, security
-fingerprint and resource before any replay invalidation. Issuer and subject incarnations and epochs must
+Each attempt freshly authenticates the client and checks the grant's owner and resource before any replay
+invalidation. An unused refresh token also needs a client that still permits refresh tokens, the approved resource
+and scopes, and the redirect URI of the original sign-in; otherwise the request is refused and the grant stays.
+Issuer and subject incarnations and epochs must
 still match. An unused active refresh must also precede its idle and family absolute expiry. The continuing
 policy receives the original grant scopes under the remaining operation budget, outside the transaction.
 Denial, revoked refresh permission or reduction of that original authority terminates the grant. A returned
@@ -490,7 +676,8 @@ exceptions and exhausted budgets are unavailable service failures. Those failure
 
 A request may downscope its access token while the replacement refresh retains the original grant scopes.
 Future refresh can request those original scopes again. Rotation preserves the original absolute expiry,
-maximum access lifetime and fixed retention horizon H. A later configuration cannot silently enlarge them.
+maximum access lifetime and fixed retention horizon H. A later configuration never enlarges them; it can only
+shorten the new access token, as [Retention and lifetime settings](#retention-and-lifetime-settings) describes.
 The final access token may outlive family expiry, and required online status checks its own expiry plus skew.
 
 Before commit, the helper prepares independent random replacement refresh and access-jti identifiers,
@@ -500,10 +687,59 @@ same deadline; UNKNOWN releases nothing and permits no guessed rollback or autom
 
 Fully bound used-refresh replay remains recognizable through H, including after its original idle or family
 expiry. It atomically revokes the whole grant and every access/refresh descendant. A racing rotation loser
-reloads USED and revokes the winner. There is no retry grace or re-emission of a prior response. Used rows,
+reloads USED and revokes the winner. There is no retry grace or re-emission of a prior response. The result and
+the observer report `REFRESH_REUSE`; see [Rejected token requests](#rejected-token-requests). Used rows,
 code and grant retain through H; access rows retain through their own expiry plus the configured margins.
 
+### Issue tokens to machine clients
+
+With the `client_credentials` grant a registered client gets an access token for itself. There is no user, no consent, no
+grant policy and no refresh token. The [SCIM guide](scim-client-credentials.md) shows a complete setup, including secret
+rotation.
+
+To offer it, name the resources and scopes in `clientCredentialsResources(...)` and set `clientCredentialsPermitted(true)`
+in the registration of each client. The registration is the whole permission:
+
+- The client must authenticate, with its secret in the Basic header or the form body, or with [its own key](#authenticate-clients-with-their-own-key).
+- It gets the one resource of its registration. It can leave out `resource`; another resource is `invalid_target`.
+- It gets the scopes that the registration and `clientCredentialsResources` both allow. It can ask for fewer with `scope`.
+  Any other scope is `invalid_scope`. Without `scope`, or with an empty one, it gets all of them.
+
+The token lasts `clientAccessTokenLifetime`: 90 minutes by default, 5 minutes to 6 hours. Its `sub` and `client_id` are
+both the client ID.
+
+**Users and machines stay apart.** One resource serves users or machines, never both. `build()` refuses a resource that is
+in both maps, also if the spelling differs only in the slash of an empty path, the letter case of the scheme or host, or a default port. The two kinds of token have different records in the store
+and different validation methods with different results. `validateClientAccessTokenResult` has no user in its result, and
+neither method accepts the other kind, even if a client ID equals the subject of a user. Other services that verify the JWT
+themselves must check the audience. A service that accepts both audiences must also compare `sub` with `client_id`.
+
+Do not move a resource identifier from one map to the other while tokens for it exist. The issuer refuses the old tokens,
+but a service that verifies the JWT itself sees the same audience and takes one kind for the other. Wait until the last
+token of the first kind has expired, including the clock skew, or use a new identifier.
+
+**The registration counts at every use.** Unlike the tokens of users, a machine's token is compared with its current
+registration each time that `validateClientAccessTokenResult` or introspection checks it. It is refused when:
+
+- the repository returns no registration for the client ID;
+- the registration has another `configurationVersion`, or no longer has `clientCredentialsPermitted`;
+- the registration or `clientCredentialsResources` no longer allows the resource or one of the token's scopes;
+- the client revoked the token, or you called `revokeAllGrants()`. `revokeSubject` and `revokeGrant` concern users only.
+
+Only the last point is permanent. After one of the others, tokens that have not expired work again if you restore the
+registration, the resource or the scope. So when you permit a client again, give it a `configurationVersion` that you never
+used before.
+
+A new or deleted client secret or key does not end issued tokens. If a secret or private key leaks, also change `configurationVersion`. If your
+repository caches registrations, every cut-off is delayed by the age of the cache. A fault of the repository or the store is
+an exception and not a refusal; answer it with 503.
+
+A request that was checked just before a change may still finish. The next one is refused. `revokeAllGrants()` also counts for
+a token request that is under way: the issuer authenticates the client again before it issues the token.
+
 ## Operate the issuer
+
+This section describes the tokens of users. [Issue tokens to machine clients](#issue-tokens-to-machine-clients) says what is different for machines.
 
 `validateAccessTokenResult` uses the JWT access-token validator with a fresh static local public-key snapshot and the original operation Deadline, followed by the uncached exact-profile issuance/grant/subject/issuer check and atomic complete read-set barrier. Only committed admission followed by the final release check constructs `OAuthIssuerAccessTokenResult.Succeeded`, which releases both `VerifiedAccessToken` and the exact checked issuer-local grant handle through explicit getters. A failed/conflicting attempt cannot release its candidate handle. The handle is sensitive management information: scope application lookup keys to issuer/deployment plus handle, never log it, and do not treat a bare string as authority. Generic JWT validation intentionally has no grant handle because it cannot establish current local grant state. No raw BearerToken accessor or proof factory was added to the public API. All callbacks use the shrinking caller budget; trusted synchronous callbacks must honor it.
 
@@ -515,8 +751,9 @@ The internal validator checks a bounded RS256 at+jwt against an explicit local p
 issuer and single resource audience and required fixed claims before accessing storage. Token-time admission and restricted access-token proof creation use the healthy authority observed by the actual session; signature/profile recognition creates no proof or temporal-history writes. It then binds the issued-jti record to the exact subject, client, resource, canonical scopes, issuance time and
 expiry. The active grant must share the same issuer/subject incarnations and epochs, contain the issued
 scopes and cover the access token's pinned lifetime and retention horizon. Grant family expiry does not
-prematurely invalidate an access token issued near that expiry. Token expiry plus configured skew remains
-the admission boundary and is checked around the backend commit.
+prematurely invalidate an access token issued near that expiry. Token expiry plus configured skew is the
+admission boundary, but never later than the retention stored with the token. It is checked around the backend
+commit.
 
 A successful admission requires one COMMITTED condition-only transaction containing every observed
 issuer fence, issued-jti, grant and subject-fence version. Missing issuance/grant returns an inactive verdict
@@ -546,14 +783,39 @@ contracts require separate evidence.
 
 ### Revoke grants and introspect resource tokens
 
-Fresh registered client authentication precedes credential lookup and every conflict retry. Access and
-refresh credentials revoke their whole owning grant, including all access and refresh descendants.
-Exact owner, client security fingerprint, resource, persisted issuance and current issuer/subject fences
-must match before mutation. An optional revocation resource selector must match the grant; token hints
-never select authority. Unknown, malformed, wrong-owner and already-revoked credentials receive identical
+Client authentication precedes credential lookup, and is repeated before every conflict retry:
+
+- If your client repository has a registration for the client ID, that registration decides. A confidential client
+  needs its current secret, or an assertion that one of its current keys signed.
+- If it has none, the request proves nothing and metadata documents are enabled, any well-formed
+  metadata URL counts as a public client ID. This includes a URL outside `allowedOrigins`. If the client last used the grant with
+  its key, the URL alone is refused with `invalid_client`.
+- If it has none and the request has a client assertion, the keys of the metadata document decide. The issuer fetches the
+  document only for a token that this client can revoke. For every other token the answer is the same empty 200.
+- Every other client is refused with `invalid_client`. If you turn metadata documents off, the clients that use them
+  can no longer revoke; end their grants with `revokeGrant`, `revokeSubject` or `revokeAllGrants`.
+
+The stored grant then decides. A refresh token, or an access token that the issuer still recognizes, revokes its whole
+owning grant, including all access and refresh descendants. The issuer no longer recognizes an access token after its
+stored record expires or its signing key leaves the published key set, and answers with the same empty 200. The client ID, resource, persisted issuance and current issuer/subject fences must match
+before mutation. Nothing else about the client matters, because revocation only takes access away: a client can still
+revoke its grants after it lost a permission, edited its metadata document, got a new `configurationVersion` or moved
+between a registration and a metadata document. The exception is a grant that a client last used with the key of its metadata document.
+Only an authenticated request can revoke it. The client can no longer do that after it drops its key or deletes the document, after you register it
+as a public client, or after you turn `clientAssertionAlgorithms` off, and it has to wait while its website is down. End such grants with `revokeGrant` or
+`revokeSubject`. An optional revocation resource selector must match the grant, and an empty one
+counts as absent; token hints never select authority. The token of a machine client belongs to no grant, so its revocation ends only that token. This
+works for the same client ID also after the registration lost the permission or the issuer no longer offers the
+resource. Unknown, malformed, wrong-owner and already-revoked credentials receive identical
 empty 200 response bytes after applicable authentication. Authoritative absence and unchanged state
 require a complete condition-only barrier. Known grant invalidation uses one exact timed CAS without changing the issuer minimum.
 Backend faults, corruption, exhausted budgets and uncertain requested mutations cannot produce success; pure barrier uncertainty is unavailable unless an earlier requested commitment requires reconciliation.
+
+Anyone else who holds a token of a public client, such as a thief or a resource server, can also revoke it, because the
+client ID is not a secret. This ends the grant and the user has to sign in again; it gives no access to anything. For a
+confidential client they also need the secret or key, as long as the registration stays confidential. After you make the client
+public, or delete a registration whose client ID is a metadata URL, the token alone is enough to end a grant that the
+client received with its secret. Refresh is already refused for such a grant.
 
 Retained expired access credentials can revoke a still-live refresh grant. This uses an internal signature
 recognition profile without time admission, then exact persisted issuance and ownership checks. It never
@@ -564,8 +826,10 @@ it also terminates a pending grant. Subject and issuer epoch operations retain t
 UNKNOWN reconciliation rules.
 
 Introspection authenticates a registered confidential resource-only client with an exact resource allowlist.
-The selected resource is trusted endpoint configuration; Host and token claims cannot select its authority.
-Only active access JWTs release checked claims, active:true and token_type:Bearer after the full four-row
+The selected resource is trusted endpoint configuration; Host and token claims cannot select its authority. A request
+without `resource` is checked for the only configured resource of that allowlist.
+For a resource of `clientCredentialsResources`, only the current token of a machine client is active, after the same checks as
+in `validateClientAccessTokenResult`. For every other resource, only active access JWTs of users release checked claims, active:true and token_type:Bearer after the full four-row
 COMMITTED admission barrier and final release admission. Exact bounded body/header bytes are prepared before that barrier. Unknown,
 expired, revoked, wrong-resource or refresh credentials return only {"active":false}. Storage failure remains
 a service failure, never inactive. Every operation checks current status with no positive cache. Responses
@@ -589,7 +853,7 @@ emitting no body. Response-body limits are separate from the aggregate serialize
 which includes the status line, Location, all field names/values and every CRLF.
 
 The response-producing consent path authenticates the saved interaction and checks its browser
-and current client fingerprint before preparing a 303. Approval emits a typed code; denial or an
+and the client's current permissions before preparing a 303. Approval emits a typed code; denial or an
 explicit empty scope decision emits only `access_denied`. The original query spelling is retained,
 with one strict UTF-8/form encoding of state and issuer. Absent and empty state remain distinct.
 Original non-ASCII URI characters receive URI ASCII encoding for the HTTP Location field; existing
@@ -605,7 +869,7 @@ before authoritative code/refresh reads. Revocation retains its authenticated un
 handling for unknown/malformed/wrong-kind credentials; hints do not override grammar. These are
 internal issuance contracts, with no public credential-construction API or additional store schema.
 
-The issuer builder exposes 22 numeric settings; the CIMD policy and selected cache add their own bounds. See the [builder source contracts](../src/main/java/com/revetsec/oauth/server/OAuthAuthorizationServer.java) for defaults, inclusive intervals and null resets. Build checks request timeout within total deadline, code lifetime within interaction lifetime, refresh-enabled access/idle/absolute ordering, skew within half the access lifetime, copied resource/scope limits and sealed-record capacity within the configured sealer cap. Retention arithmetic keeps fractional-duration precision. Construction does not initialize storage or qualify a deployment.
+Every numeric setting of the issuer builder has a default and inclusive bounds; the CIMD policy and selected cache add their own. See the [builder source contracts](../src/main/java/com/revetsec/oauth/server/OAuthAuthorizationServer.java) for defaults, inclusive intervals and null resets. Build checks request timeout within total deadline, code lifetime within interaction lifetime, refresh-enabled access/idle/absolute ordering, skew within half the access lifetime, copied resource/scope limits and sealed-record capacity within the configured sealer cap. Retention arithmetic keeps fractional-duration precision. Construction does not initialize storage or qualify a deployment.
 
 ### Restricted outcomes and failure boundary
 
@@ -615,9 +879,9 @@ Issuer access-token success releases the existing `VerifiedAccessToken` only aft
 
 OAuthServerException directly extends RevetsecException and is sealed to validation, store, transport, configuration and signing leaves. Construction is restricted. Messages, diagnostics and suppression never retain external callback failures or their data. COMMIT_OUTCOME_UNKNOWN and COMMIT_CONFIRMED_NOT_ADMITTED are distinct nontransient store infrastructure exceptions; reconcile either rather than blindly retransmit credential or subject-revocation work. Store corruption and invalid configuration remain configuration failures. Generic SPI unavailability is nontransient because its fixed internal classification cannot prove the cause. A future operation may classify a known timeout, I/O failure or request held back as transient; this never overrides UNKNOWN or interruption. Cooperative interruption preserves the interrupt flag and prevents transient classification.
 
-Generic admission dependency/budget failures use `OAuthServerTransportException` with `SERVICE_UNAVAILABLE`, a nontransient reason. This includes client-repository, client-secret-verifier and grant-policy throws or null results, including failures while constructing a callback result. It does not imply that the authoritative store failed. CIMD transport failures retain the specific `CLIENT_METADATA_UNAVAILABLE` reason, store failures retain their store reasons and signing failures retain `SIGNING_FAILED`. A returned trusted consent or continuing-policy decision that violates the checked resource/scope/subject/refresh constraints uses `CONFIGURATION_INVALID`; it is not a client `invalid_request`. Both classes produce the same fixed local 503 `server_error` through `responseForFailure`, without consuming the pending credential. Known/uncertain earlier commit effects still take precedence over a later failure classification. Generic failures do not authorize automatic retries or metadata fallback.
+Generic admission dependency/budget failures use `OAuthServerTransportException` with `SERVICE_UNAVAILABLE`, a nontransient reason. This includes client-repository, client-secret-verifier, grant-policy and identity-assertion-authorizer throws or null results, including failures while constructing a callback result. It does not imply that the authoritative store failed. CIMD transport failures retain the specific `CLIENT_METADATA_UNAVAILABLE` reason, an identity provider whose keys cannot be fetched has the reason `IDENTITY_ISSUER_UNAVAILABLE`, store failures retain their store reasons and signing failures retain `SIGNING_FAILED`. A returned trusted consent, continuing-policy or identity-assertion decision that violates the checked resource/scope/subject/refresh constraints uses `CONFIGURATION_INVALID`; it is not a client `invalid_request`. Both classes produce the same fixed local 503 `server_error` through `responseForFailure`, without consuming the pending credential. Known/uncertain earlier commit effects still take precedence over a later failure classification. Generic failures do not authorize automatic retries or metadata fallback.
 
-The local HTTP boundary emits fixed JSON errors with no Location, no reflected error description, no-store/no-cache/no-referrer and bounded bodies/headers. Infrastructure fallback is always 503 server_error. Invalid and unknown clients share invalid_client; Basic authentication failure uses401 with a fixed Basic challenge, while public-client rejection uses400. A body `client_id` that differs from a well-formed Basic header uses 400 `invalid_request` without a challenge. Introspection caller failure uses401. Invalid/replayed grants and PKCE mismatch share invalid_grant. Unsupported methods use405 and endpoint-specific GET/POST Allow. Consent denial redirects still require the existing authenticated, prepared-before-commit path.
+The local HTTP boundary emits fixed JSON errors with no Location, no reflected error description, no-store/no-cache/no-referrer and bounded bodies/headers. Infrastructure fallback is always 503 server_error. Invalid and unknown clients share invalid_client, and so does a client without the code permission at the authorization endpoint; Basic authentication failure uses401 with a fixed Basic challenge, while rejection of a public client, of a secret in the form body or of a client assertion uses400. A body `client_id` that differs from a well-formed Basic header uses 400 `invalid_request` without a challenge. Introspection caller failure uses401. Invalid grants, reused refresh tokens and PKCE mismatch get the same invalid_grant answer; [their reasons](#rejected-token-requests) differ only on the server. Unsupported methods use405 and endpoint-specific GET/POST Allow. Consent denial redirects still require the existing authenticated, prepared-before-commit path.
 
 OAuthServerObserver has synchronous caller-thread hooks and fixed operation kinds, including trusted grant/subject/issuer invalidation and store resealing. The internal dispatcher emits one will and one terminal hook during ordinary completion, contains hook failures through the existing dispatcher, restores interruption, and propagates VirtualMachineError. Events carry no request, URL, client, subject, grant, credential, key identifier or claims. The engine dispatches these hooks outside locks and store transactions. Terminal hooks describe the processing checkpoint before their callback runs. A final pure release guard runs after the terminal callback; callback delay can still withhold a service return, without a second terminal event. Raw receipts preserve effect truth despite such delay.
 
@@ -628,6 +892,52 @@ Metadata and JWKS publication serialize trusted configuration. A representation 
 Do not log request credentials, sealed state, continuation handles, key identifiers or explicit credential-bearing response accessors. Preserve result distinctions and use a rejecting default when matching extensible outcomes. Success in an observer event is not a delivery receipt; event callbacks can affect whether final service output remains admissible.
 
 Expected remote errors are fixed result variants. Infrastructure/corruption/signing/UNKNOWN stays typed and redacted; `responseForFailure` emits fixed 503 JSON with no Location. Observer hooks have fixed operation kinds, no credentials or identities, and one terminal event during ordinary completion. InteractionRequired has logical HTTP200; management/validation status is absent. Infrastructure faults never become invalid credentials or implicit retry approval.
+
+### Rejected token requests
+
+Three rejection reasons share one HTTP answer, `400 {"error":"invalid_grant"}`. Read the reason from
+`OAuthTokenResult.Rejected.getReason()` or the observer's `didRejectEndpoint`. Keep it in server logs and metrics.
+Do not return it to the client, because it tells the holder of a stolen credential that the credential was real.
+
+| Reason | Meaning | What to do |
+| --- | --- | --- |
+| `REFRESH_REUSE` | The authenticated client presented a refresh token that had already been exchanged. The grant has ended, with all its access and refresh tokens, and the user must authorize the client again. | Alert on it. It can be a stolen token. It can also be an honest client that repeated a request after a lost response, or refreshed twice at once. The issuer cannot tell these apart. Check where the requests came from. If theft is possible, review what the grant was used for and consider `revokeSubject`. If one client causes it regularly, make that client refresh one request at a time and save the replacement before it uses it. |
+| `PKCE_MISMATCH` | The code matches the client, resource and redirect of the request, but not the code verifier. The code is not used and no grant ends. | Usually a client that lost its verifier or mixed up two sign-ins. Repeated mismatches can mean that someone is trying a stolen code. Check the client and the source of the requests. |
+| `INVALID_GRANT` | Every other case: the code or refresh token is unknown, has expired, belongs to another client, resource or redirect, its grant has ended, or your grant policy, your configuration or the client's current registration or metadata document no longer allows it. | Expected at a low rate. Investigate a sudden rise. |
+
+An authorization code that is presented a second time also ends its grant. It has no reason of its own: it reports
+`INVALID_GRANT`, or `PKCE_MISMATCH` if the verifier is wrong, in which case the grant stays active.
+
+A refused identity assertion reports `INVALID_GRANT` too, and `didRejectAssertion` reports the cause just before. See
+[when a request is refused](enterprise-managed-authorization.md#when-a-request-is-refused).
+
+A request reports one reason once, even when a store conflict made the issuer try again. If the store does not
+confirm that the grant ended, the operation fails with a store reason such as `COMMIT_OUTCOME_UNKNOWN` and reports
+no rejection. Presenting a used refresh token again reports `REFRESH_REUSE` each time until its record expires.
+There are two exceptions. After `revokeSubject` or `revokeAllGrants`, the reason is `INVALID_GRANT`. It is also
+`INVALID_GRANT` for a client with a metadata document whose grant has already ended, because the issuer no longer
+fetches the document and so cannot authenticate the client.
+
+The issuer checks the rest of the request first. A repeated refresh token in a request that names another resource, asks
+for a scope outside the grant or has a malformed scope gets the reason for that error, and the grant stays active. The
+same applies, with `INVALID_GRANT`, after you change `configurationVersion`, make a confidential client public, or move
+a client between a registration and a metadata document.
+
+### Rejected authorization requests
+
+Five reasons say more than the HTTP answer. The answer is the same as for other unknown clients or malformed requests,
+and the browser is never sent to the redirect URI.
+
+| Reason | HTTP answer | Meaning |
+| --- | --- | --- |
+| `UNKNOWN_CLIENT` | `invalid_client` | Your client repository has no registration for the client ID, and it is not the URL of a metadata document that your issuer may fetch. At the revocation endpoint it is not a well-formed metadata URL or metadata documents are disabled. A failed client authentication, or a metadata document that is refused, has the reason `INVALID_CLIENT`. If an assertion of the client is the cause, `didRejectAssertion` reports it just before. It reports nothing about an unknown client or a refused document. |
+| `UNAUTHORIZED_CLIENT` | `invalid_client` | The client may not use what it asked for. It is registered, but without `authorizationCodePermitted`, for example a machine, a resource server or a client that you switched off. Anyone can send an authorization request, so the answer does not show that the client exists. A code exchange, an identity assertion, a request of a client without `clientCredentialsPermitted` for a token for itself, or an introspection request gets `unauthorized_client`, but only after the client has authenticated as its registration requires. For an identity assertion, the registration lacks `identityAssertionPermitted`, or the client's metadata document does not list the grant type. |
+| `REDIRECT_NOT_TRUSTED` | `invalid_request` | The redirect URI is not in the client's registration or metadata document, or it is a loopback redirect that your server options do not allow. This is the usual reason when a new client version fails to sign in. |
+| `PKCE_REQUIRED` | `invalid_request` | The request has no S256 code challenge, or the code exchange has no code verifier. Usually the client does not support PKCE with S256. |
+| `INTERACTION_REUSED` | `invalid_request` | The user had already approved or denied this interaction, for example with a second click or the back button. Start a new sign-in. |
+
+`UNKNOWN_CLIENT` can occur on every endpoint and `PKCE_REQUIRED` also on the token endpoint. A code exchange that names
+another redirect URI keeps the reason `INVALID_GRANT`.
 
 ## Manage storage and recovery
 
@@ -653,6 +963,17 @@ components. The issuer digest hashes the exact UTF-8 issuer spelling. ISSUER_STA
 singleton identifier; SUBJECT_STATE hashes the issuer-local subject. Namespace separation and record kind are
 part of authenticated storage binding. Treat every address, version and envelope as sensitive.
 
+Besides the permanent ISSUER_STATE and SUBJECT_STATE, the kinds are INTERACTION, CODE, GRANT, ACCESS_TOKEN, REFRESH_TOKEN,
+CONSUMED_ASSERTION and CLIENT_ACCESS_TOKEN. CONSUMED_ASSERTION marks a one-use assertion as used until it has expired.
+The issuer writes one for each accepted client assertion and each accepted identity assertion, in the same commit as the
+change that the assertion permits. Keep the marker until the stored retention time. For both kinds of assertion
+this is the assertion's `exp` plus the maximum supported skew (60 seconds) and the longest allowed request (60 seconds),
+rounded up to a whole second. This covers nodes with different settings during a deployment.
+CLIENT_ACCESS_TOKEN is the access token of a machine, which belongs to no user and no grant. The issuer writes one for each
+token request of a machine and never replaces it, except to mark it as revoked.
+A schema that lists or checks the kinds must accept all nine. A store that uses the key text and
+the kind as plain values needs no change.
+
 ISSUER_STATE and SUBJECT_STATE have permanent retention `Instant.ofEpochSecond(Instant.MAX.getEpochSecond())`:
 never TTL-delete or evict them. Other records have finite retention. Cleanup authority is distinct from credential
 expiry; replay tombstones must survive through their descendant horizon. Retain decrypt keys until every retained
@@ -676,79 +997,109 @@ Store callbacks receive the remaining original monotonic budget. Client/CIMD/pol
 
 The runnable issuer PostgreSQL source uses shared admission for ordinary operations, exclusive first-root activation, sorted strongest logical-key locks and changed entry-escrow buckets. It samples the supplied authority after lock waits, evaluates lower then upper bound before capacity and atomic mutation, and performs no read/failure cleanup or normal namespace-wide count/mutex. A current data-admission observation with an unadmitted clock profile exposes unavailable time so emergency fences remain possible while timed work closes. These owned one-primary fixtures do not qualify live witness integration or deployment throughput.
 
-For an established namespace or a restored backup, keep serving admission closed while excluding old writers and following the [shared-clock migration and recovery contract](shared-clock-stores.md). Authentication of an old backup does not prove that its epochs, replay history or floors are current. Reconcile factual uncertain/late commitments before reopening; neither missing rows, successful construction nor a raw COMMITTED receipt grants that authority.
+For an established namespace or a restored backup, keep serving admission closed while excluding old writers and following the [shared-clock migration and recovery contract](shared-clock-stores.md). Authentication of an old backup does not prove that its epochs, replay history or floors are current. If you accept [client assertions](#authenticate-clients-with-their-own-key) or [identity assertions](enterprise-managed-authorization.md), also wait until every assertion from before the restore has expired: one hour plus twice the `clockSkew`. The restored store can have lost the newest proofs of use, and `revokeAllGrants()` does not stop a replay of an assertion. Reconcile factual uncertain/late commitments before reopening; neither missing rows, successful construction nor a raw COMMITTED receipt grants that authority.
 
 ## Roll out configuration changes
 
 ### Configuration changes across restarts and nodes
 
-A rebuilt issuer reads the existing authenticated grants; it does not migrate them to its new settings.
-In this release, incompatible changes require revocation and new authorization. There is no persisted policy-budget
-upgrade or automatic reissue. Use the same settings and registration security versions on all serving nodes.
-A successful build checks local settings, not their compatibility with grants already in the store.
+A rebuilt issuer reads the existing authenticated grants; it does not rewrite them for its new settings.
+Timing changes keep existing grants, within the limits that each grant stored. [Some registration edits](#registration-edits)
+require new authorization. Use the same settings and registration security versions on all serving nodes.
+A successful build checks local settings, not their effect on grants already in the store.
 
 #### Retention and lifetime settings
 
-**Warning:** raising `accessTokenLifetime`, `clockSkew`, `totalDeadline` or `publicMetadataHttpCacheMaxAge`
-on an issuer with existing grants normally makes the next refresh of each grant fail with `invalid_grant`
-and revokes that grant, including its current access tokens. Restoring the old value protects only grants
-that have not refreshed since the change; it does not bring back a revoked grant, whose user must authorize again.
-Choose these values before launch, or plan such an increase as a forced sign-in. The exact rule follows.
+You can change `accessTokenLifetime`, `clockSkew`, `totalDeadline` and `publicMetadataHttpCacheMaxAge` while
+grants are live. Neither raising nor lowering them ends a grant.
 
-First code redemption pins the family's absolute expiry, maximum access lifetime and retention horizon H.
-For an otherwise eligible authenticated refresh, the current retention requirement is the whole-second ceiling of:
+First code redemption stores three limits with the grant: its absolute expiry, its maximum access lifetime and
+its retention horizon H. H is the whole-second ceiling of this sum, under the settings at that moment:
 
-`original family expiry + pinned maximum access lifetime + current clockSkew + current totalDeadline + current publicMetadataHttpCacheMaxAge`
+`absolute expiry + maximum access lifetime + clockSkew + totalDeadline + publicMetadataHttpCacheMaxAge`
 
-If that requirement exceeds stored H, or the current access-token lifetime exceeds the pinned maximum,
-the refresh transition atomically marks the entire grant REVOKED and returns the fixed local
-`400 {"error":"invalid_grant"}` response. It issues no replacement credential and does not extend H.
-The revocation applies to the family's access and refresh descendants on every node sharing that store,
-including a node still using the earlier settings. Merely constructing a new engine does not revoke
-anything: an otherwise valid access token can still pass online status before this refresh transition.
+The issuer keeps the grant, its used code and its used refresh tokens until H, so that a replay or a revocation
+can still end every token of the grant. No later configuration moves the three limits.
 
-The comparison uses the full configured durations, including fractions of a second; public HTTP headers
-use whole seconds. A larger setting can fit existing rounding slack, and an increase offset by another
-margin's decrease can leave the required H unchanged. An unchanged or smaller combined margin and an
-access lifetime within the pin can continue the family, subject to all ordinary policy, freshness, expiry
-and fence checks. Every replacement still retains the original absolute expiry, maximum and H. A decreased
-margin does not shorten the stored H or authorize early deletion of already-retained records.
+A refresh issues an access token that fits them. Its expiry is the earliest of:
 
-Treat an increase of any contributing margin or the access lifetime as a potentially incompatible rollout.
-Do not rely on rounding slack, the next refresh, or traffic distribution to revoke all affected families.
-With mixed settings, an old node can rotate successfully and a new node can then revoke that same family.
-Reducing settings again cannot undo a revocation already committed. Changing refresh idle or absolute
-settings also does not reset a stored family's original absolute expiry; each replacement idle expiry is
-bounded by that original expiry. The application key provider must separately preserve publication and
-verification overlap under the required margins across nodes and restarts.
+- now plus the current `accessTokenLifetime`;
+- now plus the maximum access lifetime stored with the grant;
+- H minus the current sum of `clockSkew`, `totalDeadline` and `publicMetadataHttpCacheMaxAge`.
+
+The issuer rounds this down to a whole second. The `exp` claim, `expires_in` and the stored record all use the result.
+
+| Change | Effect on existing grants |
+|---|---|
+| Raise `accessTokenLifetime` | Later access tokens get the maximum stored with the grant. Only new grants get longer ones. |
+| Raise `clockSkew`, `totalDeadline` or `publicMetadataHttpCacheMaxAge` | Shortly before the absolute expiry of the grant, refresh issues shorter access tokens. When fewer than 30 seconds would be left, it answers `invalid_grant`, as for an expired grant. It does not use the refresh token or revoke the grant, and current access tokens stay valid. |
+| Lower any of the four | The lower value applies at the next refresh. H stays, so some records are kept longer than needed. Raising the value again is safe. |
+| Change `refreshTokenIdleLifetime` | The next replacement refresh token gets the current value, but never outlives the absolute expiry. A refresh token that was already issued keeps its expiry. |
+| Change `refreshTokenAbsoluteLifetime` | None. Only new grants use it. |
+
+For example, with the default settings a grant has a margin of 100 seconds. If you raise all three margin settings
+to their maximum, 420 seconds in total, access tokens get shorter in the last 320 seconds of a seven-day grant,
+and refresh is refused in the last 50 seconds. Thirty seconds is also the shortest `accessTokenLifetime` you can
+configure; a token with less time left could expire before the client uses it.
+
+An access token that was issued before you raised `clockSkew` gets the larger tolerance only until the end of its
+own stored retention. After that, validation and introspection report it as inactive, on every node.
+
+Raising a margin setting also raises how long a signing key must stay published. If the key snapshot declares an
+earlier retirement, code exchange and refresh fail with 503 until the declaration is updated; they do not revoke
+the grant. Update the [key declaration](oauth-server-key-lifecycle.md#persist-the-lifecycle-declaration) first.
+
+Changing `clientAccessTokenLifetime` affects only new tokens of machine clients. Their records are kept until the expiry
+plus the same three margins. A signing key must stay published for that long after it signed, so raise its declared
+retirement before you raise this lifetime.
+
+Nodes can run different timing settings during a rolling deployment, because each of them applies the same stored
+limits. A token close to its expiry can then pass on one node and fail on another. The application key provider
+must separately preserve publication and verification overlap across nodes and restarts, under the largest
+margins in use.
 
 #### Registration edits
 
-Stored interactions and grants bind a security fingerprint of the registration. The following changes have
-different effects even when the application does not change `configurationVersion`:
+You can edit a registration, or a client can edit its metadata document, while sign-ins and refresh tokens are in use.
+The issuer compares each request with the current version:
 
-| Registration edit | Existing authorization state |
+| Edit | Pending sign-ins, codes and refresh tokens |
 |---|---|
-| Change `configurationVersion`, authentication mode, code/refresh permission, redirect spelling/set, or allowed resource/scope set | Fingerprint changes. Pending interaction resume/completion and code/refresh exchange cannot use the old binding. Adding authority also requires new authorization. Authentication or code-permission checks can reject before the fingerprint check. |
-| Change only `clientName`, or reorder otherwise identical redirect/resource/scope collections | Fingerprint stays the same; ordinary checks still apply. A display edit accompanied by a version change is incompatible. |
-| Replace secret-verifier implementation or change its secret/key semantics | Callback identity and behavior are not fingerprinted. Change `configurationVersion` explicitly; using a new callback object alone does not invalidate old bindings. |
-| Change `introspectionResources` only | This separate current endpoint allowlist is checked at introspection. It is not part of the code/refresh grant fingerprint. Bump the version too if the application intends to invalidate those bindings. |
+| Add a redirect URI, resource or scope, permit refresh tokens, or change the display name or the order of a list | They continue. A code still goes only to the redirect URI that the user approved, and no grant gets more than was approved. |
+| Remove the redirect URI that was used, the approved resource or one of the approved scopes | Refused, without a change to the grant. |
+| Remove a redirect URI, resource or scope that the sign-in did not use | They continue. |
+| Withdraw the refresh permission | Refresh is refused, without a change to the grant. A pending sign-in or code still gives an access token, but no refresh token. |
+| Withdraw the authorization-code permission | Refused, without a change to the grant. |
+| Withdraw the permission to use identity assertions | No new token. This grant has no pending sign-ins, codes or refresh tokens. |
+| Make a public client confidential, or move a client from a secret to a key | They continue, and the client must now authenticate in the new way. |
+| Make a confidential client public, move a client from a key back to a secret, or move a client between a registration and a metadata document | Refused. The user must authorize again. |
+| Change `configurationVersion` | Refused. The user must authorize again. |
+| Replace the secret verifier, a client secret or a client's keys, or move the secret between the Basic header and the form body | They continue. |
+| Change `introspectionResources` | They continue. This allowlist applies to introspection only. |
 
-A fingerprint mismatch rejects use of a stored binding; it does **not** rewrite or revoke that grant.
-In particular, already-issued access tokens can still pass online status: that path checks authenticated
-issuance/grant/fence facts and does not reload the current client registration. The ordinary client token
-revocation endpoint can return its indistinguishable empty 200 without revoking an old-fingerprint grant.
-Restoring the earlier registration/version can make still-live old interactions, codes and refresh
-credentials usable again. A configuration version is an equality binding, not a monotonic revocation epoch.
-When permanent invalidation is required, use trusted management revocation as well as the new configuration.
+Change `configurationVersion` when nothing from before may continue, for example because the client ID now belongs to
+another application.
+
+A refused request does **not** revoke the grant. Access tokens of users that were already issued stay valid, because their
+online status checks do not read the client registration. The tokens of
+[machine clients](#issue-tokens-to-machine-clients) are different: the registration is read at every use. Restoring the permission or version makes interactions, codes,
+refresh tokens and the tokens of machine clients usable again until they expire. When access must end for good, also revoke the grant, the subject or all
+grants. A refresh token that is presented a second time still ends its grant, also while a permission is withdrawn but
+not after you changed `configurationVersion`, and so does a code unless the client may no longer use codes at all. The client can also still revoke its tokens after every
+edit in the table, with one exception. It authenticates as its current registration requires, so a client that you made confidential
+needs its secret or key. The exception is a client that last used a key from its metadata document. Once it has no key any more,
+it [can no longer revoke](#revoke-grants-and-introspect-resource-tokens), unless you register it with a secret or a key. End its grants with `revokeGrant` or
+`revokeSubject`.
 
 #### Rollout procedure
+
+Timing changes need no revocation. Follow this procedure for edits that require new authorization.
 
 1. Classify the proposed edits against both tables and test them using the application's retained-grant
    inventory and store/key-provider contracts. Inventory sensitive grant-management references through
    trusted application state, such as `OAuthGrantContext.getGrantValue()`; do not log them. There is no
    built-in client-wide grant enumeration or bulk client-revocation API.
-2. For an incompatible rollout, quiesce issuance, consent completion, code/refresh exchange and configuration
+2. If existing grants must end, quiesce issuance, consent completion, code/refresh exchange and configuration
    writers on **all** old nodes. Drain their in-flight operations before changing authority. An operation
    admitted before a revocation fence may already have finished; revocation cannot recall a released result.
 3. Revoke affected known grants with `revokeGrant`, or choose the broader `revokeSubject` / `revokeAllGrants`

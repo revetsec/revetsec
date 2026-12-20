@@ -16,11 +16,28 @@
 
 package com.revetsec.internal.webauthn;
 
+import com.revetsec.webauthn.WebAuthnRejectionReason;
+import org.jspecify.annotations.NonNull;
+
+import static java.util.Objects.requireNonNull;
+
 /** Fixed, credential-free rejection of WebAuthn client data. Internal only. */
 final class WebAuthnClientDataException extends Exception {
     private static final long serialVersionUID = 1L;
 
+    private final @NonNull WebAuthnRejectionReason reason;
+
+    /** Malformed input, the reason for most failures. */
     WebAuthnClientDataException() {
+        this(WebAuthnRejectionReason.MALFORMED_RESPONSE);
+    }
+
+    WebAuthnClientDataException(@NonNull WebAuthnRejectionReason reason) {
         super("WebAuthn client data rejected.", null, false, false);
+        this.reason = requireNonNull(reason);
+    }
+
+    @NonNull WebAuthnRejectionReason reason() {
+        return this.reason;
     }
 }

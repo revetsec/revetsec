@@ -23,8 +23,13 @@ import java.time.Duration;
 /**
  * Application-owned verification of a pre-registered confidential client's secret.
  * Implementations must be thread safe, honor the remaining budget and use constant-time secret verification.
- * The issuer owns Basic decoding and clears the temporary secret after the callback; do not retain its bytes.
+ * The issuer decodes the secret from the Basic header or the form body and clears the temporary bytes after the callback;
+ * do not retain them. One token request can call the verifier more than once, when a store conflict makes it start again.
  * A false result means invalid credentials; a null result, exception or exhausted budget is an infrastructure fault.
+ * <p>
+ * The issuer refuses an unknown client ID without calling a verifier. The response is the same as for a wrong secret, but it
+ * comes sooner if your verifier is slow, which shows which client IDs exist. Generate long random secrets, for which a fast
+ * hash and a constant-time comparison are enough, and limit the rate of requests.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  * @since 1.0.0

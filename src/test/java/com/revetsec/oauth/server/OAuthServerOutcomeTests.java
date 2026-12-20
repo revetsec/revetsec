@@ -52,7 +52,7 @@ final class OAuthServerOutcomeTests {
    "client_id=TEST-ONLY-client&response_type=code&redirect_uri=https%3A%2F%2Fclient.example%2Fcb%3Fx%3D%252f&code_challenge_method=S256&code_challenge="+HANDLE+"&resource=https%3A%2F%2Fresource.example%2Fmcp&state=TEST-ONLY-private-state",new byte[0],Map.of(),LIMITS);
   OAuthServerAuthorizationAdmission admitted=OAuthServerAuthorizationAdmission.admit(request,(id,b)->Optional.of(client),Deadline.fromNow(Duration.ofSeconds(10)),Map.of(RESOURCE,Set.of("read")),LIMITS,false,false);
   return OAuthAuthorizationRecord.interaction(OAuthAuthorizationRecord.credentialDigest(HANDLE),HANDLE,
-   OAuthAuthorizationRecord.clientFingerprint(client),admitted,OAuthStoreFence.initialIssuer(HANDLE,NOW),NOW.plusSeconds(900),LIMITS);
+   OAuthServerClientSelection.registered(client).clientHash(),admitted,OAuthStoreFence.initialIssuer(HANDLE,NOW),NOW.plusSeconds(900),LIMITS);
  }
  private static @NonNull OAuthServerInteraction interaction() { return OAuthServerInteraction.fromRecord(HANDLE,pending(),"<TEST-ONLY-untrusted-name>",LIMITS); }
  private static @NonNull VerifiedAccessToken proof() {
@@ -150,12 +150,12 @@ final class OAuthServerOutcomeTests {
   }
  }
  private static boolean validation(OAuthServerException.@NonNull Reason reason) { return switch(reason) {
-  case STORE_UNAVAILABLE,STORE_CORRUPT,COMMIT_OUTCOME_UNKNOWN,COMMIT_CONFIRMED_NOT_ADMITTED,CLIENT_METADATA_UNAVAILABLE,SERVICE_UNAVAILABLE,CONFIGURATION_INVALID,SIGNING_FAILED -> false;
+  case STORE_UNAVAILABLE,STORE_CORRUPT,COMMIT_OUTCOME_UNKNOWN,COMMIT_CONFIRMED_NOT_ADMITTED,CLIENT_METADATA_UNAVAILABLE,IDENTITY_ISSUER_UNAVAILABLE,SERVICE_UNAVAILABLE,CONFIGURATION_INVALID,SIGNING_FAILED -> false;
   default -> true;
  }; }
  private static @NonNull OAuthServerException failure(OAuthServerException.@NonNull Reason reason,boolean interrupted) { return switch(reason) {
   case STORE_UNAVAILABLE,STORE_CORRUPT,COMMIT_OUTCOME_UNKNOWN,COMMIT_CONFIRMED_NOT_ADMITTED -> OAuthServerStoreException.fromReason(reason,interrupted);
-  case CLIENT_METADATA_UNAVAILABLE,SERVICE_UNAVAILABLE -> OAuthServerTransportException.fromReason(reason,interrupted);
+  case CLIENT_METADATA_UNAVAILABLE,IDENTITY_ISSUER_UNAVAILABLE,SERVICE_UNAVAILABLE -> OAuthServerTransportException.fromReason(reason,interrupted);
   case CONFIGURATION_INVALID -> OAuthServerConfigurationException.fromReason(reason);
   case SIGNING_FAILED -> OAuthServerSigningException.fromReason(reason);
   default -> OAuthServerValidationException.fromReason(reason);
@@ -163,7 +163,7 @@ final class OAuthServerOutcomeTests {
  @TestFactory @NonNull Stream<@NonNull DynamicTest> wrongLeafFactoriesRejectMisclassification() { return Stream.of(OAuthServerException.Reason.values()).map(value->DynamicTest.dynamicTest("wrongLeafFactoriesRejectMisclassification["+value.name()+"]",()->wrongLeafFactoriesRejectMisclassificationCase(value))); }
  private void wrongLeafFactoriesRejectMisclassificationCase(OAuthServerException.@NonNull Reason reason) {
   if(reason!=STORE_UNAVAILABLE&&reason!=STORE_CORRUPT&&reason!=COMMIT_OUTCOME_UNKNOWN&&reason!=COMMIT_CONFIRMED_NOT_ADMITTED) assertThrows(IllegalArgumentException.class,()->OAuthServerStoreException.fromReason(reason,false));
-  if(reason!=CLIENT_METADATA_UNAVAILABLE&&reason!=SERVICE_UNAVAILABLE) assertThrows(IllegalArgumentException.class,()->OAuthServerTransportException.fromReason(reason,false));
+  if(reason!=CLIENT_METADATA_UNAVAILABLE&&reason!=IDENTITY_ISSUER_UNAVAILABLE&&reason!=SERVICE_UNAVAILABLE) assertThrows(IllegalArgumentException.class,()->OAuthServerTransportException.fromReason(reason,false));
   if(reason!=CONFIGURATION_INVALID) assertThrows(IllegalArgumentException.class,()->OAuthServerConfigurationException.fromReason(reason));
   if(reason!=SIGNING_FAILED) assertThrows(IllegalArgumentException.class,()->OAuthServerSigningException.fromReason(reason));
  }
@@ -178,7 +178,9 @@ final class OAuthServerOutcomeTests {
    case INVALID_GRANT,REFRESH_REUSE,PKCE_MISMATCH -> "invalid_grant";case ACCESS_DENIED -> "access_denied";default -> "invalid_request";
   };
   for(OAuthServerRequest.Endpoint endpoint:OAuthServerRequest.Endpoint.values()) for(boolean basic:new boolean[]{false,true}) {
-   OAuthServerResponse wire=OAuthServerFailureBoundary.rejection(endpoint,reason,basic,4096,1024);safe(wire);assertEquals("{\"error\":\""+expected+"\"}",body(wire));
+   OAuthServerResponse wire=OAuthServerFailureBoundary.rejection(endpoint,reason,basic,4096,1024);safe(wire);
+   // No secret is needed to ask the authorization endpoint, so it does not say that a client exists but lacks the permission.
+   boolean hidden=reason==UNAUTHORIZED_CLIENT&&endpoint==OAuthServerRequest.Endpoint.AUTHORIZATION;assertEquals("{\"error\":\""+(hidden?"invalid_client":expected)+"\"}",body(wire));
    boolean challenged=expected.equals("invalid_client")&&endpoint!=OAuthServerRequest.Endpoint.AUTHORIZATION&&(basic||endpoint==OAuthServerRequest.Endpoint.INTROSPECTION);
    assertEquals(reason==METHOD_NOT_ALLOWED?405:challenged?401:400,wire.getStatusCode());
    assertEquals(challenged?List.of("Basic realm=\"oauth\""):null,wire.getHeaders().get("WWW-Authenticate"));
@@ -225,7 +227,7 @@ final class OAuthServerOutcomeTests {
    @Override public void didRejectEndpoint(@NonNull Endpoint e,OAuthServerException.@NonNull Reason reason,@Nullable Integer status,@NonNull Duration elapsed) {assertSame(caller,Thread.currentThread());assertSame(endpoint,e);assertEquals(ACCESS_DENIED,reason);events.add("rejected");}
    @Override public void didFailToHandleEndpoint(@NonNull Endpoint e,@NonNull OAuthServerException f,@NonNull Duration elapsed) {assertSame(caller,Thread.currentThread());assertSame(endpoint,e);assertEquals(COMMIT_OUTCOME_UNKNOWN,f.getReason());events.add("failed");}
   };
-  Integer status=switch(endpoint){case ACCESS_TOKEN_VALIDATION,GRANT_REVOCATION,SUBJECT_REVOCATION,ISSUER_REVOCATION,STORE_RESEAL,ISSUER_INITIALIZATION,SUBJECT_REGISTRATION -> null;default -> 200;};
+  Integer status=switch(endpoint){case ACCESS_TOKEN_VALIDATION,CLIENT_ACCESS_TOKEN_VALIDATION,GRANT_REVOCATION,SUBJECT_REVOCATION,ISSUER_REVOCATION,STORE_RESEAL,ISSUER_INITIALIZATION,SUBJECT_REGISTRATION -> null;default -> 200;};
   OAuthServerObservation ok=new OAuthServerObservation(observer,endpoint);ok.succeeded(status);
   assertThrows(IllegalStateException.class,()->ok.succeeded(status));assertThrows(IllegalStateException.class,()->ok.rejected(ACCESS_DENIED,status));assertThrows(IllegalStateException.class,()->ok.failed(failure(COMMIT_OUTCOME_UNKNOWN,false)));
   new OAuthServerObservation(observer,endpoint).rejected(ACCESS_DENIED,status);new OAuthServerObservation(observer,endpoint).failed(failure(COMMIT_OUTCOME_UNKNOWN,false));

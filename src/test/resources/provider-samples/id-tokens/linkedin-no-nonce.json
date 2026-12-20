@@ -1,0 +1,18 @@
+{
+  "issuer": "https://idp.example/oauth",
+  "idTokenSigningAlgorithms": ["RS256"],
+  "header": {"alg": "RS256", "kid": "key", "typ": "JWT"},
+  "claims": {
+    "iss": "https://idp.example/oauth",
+    "sub": "sample-user",
+    "aud": "client",
+    "exp": 1797426000,
+    "iat": 1797422400,
+    "name": "Sample User",
+    "given_name": "Sample",
+    "family_name": "User",
+    "email": "sample@example.com",
+    "email_verified": true,
+    "locale": "en_US"
+  }
+}

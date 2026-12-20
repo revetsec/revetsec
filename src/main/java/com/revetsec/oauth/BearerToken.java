@@ -29,6 +29,7 @@ import static java.util.Objects.requireNonNull;
  * An unverified credential parsed from exactly one Authorization field (RFC 6750 section 2.1).
  * Parsing grants no identity or permission. No public accessor exposes the credential; equality is reference
  * identity and diagnostic text is redacted. Query, form and cookie credentials are not accepted here.
+ * A credential sent with the DPoP scheme is never a bearer token; {@link DpopAccessTokenValidator} reads those.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  * @since 1.0.0
@@ -70,20 +71,19 @@ public final class BearerToken {
 	public static @NonNull BearerTokenResult fromAuthorizationHeaderValuesResult(
 			@NonNull List<@NonNull String> values, @NonNull Integer maximumTokenLength) {
 		requireNonNull(values);
-		int maximum = Limits.BEARER_CREDENTIAL_SIZE.require(requireNonNull(maximumTokenLength));
+		return fromFieldValues(values, "bearer", Limits.BEARER_CREDENTIAL_SIZE.require(requireNonNull(maximumTokenLength)));
+	}
+
+	/** Parses the one field under a lowercase scheme name. The bearer and DPoP schemes share this token grammar. */
+	static @NonNull BearerTokenResult fromFieldValues(@NonNull List<@NonNull String> values, @NonNull String scheme,
+			int maximum) {
 		if (values.isEmpty())
 			return BearerTokenResult.fromAbsent();
 		if (values.size() != 1)
 			return BearerTokenResult.fromMalformed();
 		String field = requireNonNull(values.get(0));
-		if (field.length() > maximum + PREFIX_ALLOWANCE || field.length() < 8)
+		if (field.length() > maximum + PREFIX_ALLOWANCE || field.length() < scheme.length() + 2 || !hasScheme(field, scheme))
 			return BearerTokenResult.fromMalformed();
-		String scheme = "bearer";
-		for (int index = 0; index < scheme.length(); index++) {
-			char c = field.charAt(index);
-			if (c >= 'A' && c <= 'Z') c = (char) (c + ('a' - 'A'));
-			if (c != scheme.charAt(index)) return BearerTokenResult.fromMalformed();
-		}
 		int start = scheme.length();
 		if (field.charAt(start) != ' ') return BearerTokenResult.fromMalformed();
 		while (start < field.length() && field.charAt(start) == ' ') {
@@ -99,6 +99,20 @@ public final class BearerToken {
 					|| c == '+' || c == '/')) return BearerTokenResult.fromMalformed();
 		}
 		return BearerTokenResult.fromToken(new BearerToken(field.substring(start)));
+	}
+
+	/** Whether a field starts with a scheme name, given in lowercase, followed by its end or a non-token character. */
+	static boolean hasScheme(@NonNull String field, @NonNull String scheme) {
+		if (field.length() < scheme.length()) return false;
+		for (int index = 0; index < scheme.length(); index++) {
+			char c = field.charAt(index);
+			if (c >= 'A' && c <= 'Z') c = (char) (c + ('a' - 'A'));
+			if (c != scheme.charAt(index)) return false;
+		}
+		if (field.length() == scheme.length()) return true;
+		char next = field.charAt(scheme.length());
+		return !((next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') || (next >= '0' && next <= '9')
+				|| "!#$%&'*+-.^_`|~".indexOf(next) >= 0);
 	}
 
 	@NonNull String value() { return this.value; }

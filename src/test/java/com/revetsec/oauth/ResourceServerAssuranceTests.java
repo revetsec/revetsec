@@ -20,6 +20,8 @@ import static com.revetsec.testing.OAuthFailureAssertions.assertIndependentFailu
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.revetsec.jose.JoseException;
+import com.revetsec.jose.JwksUnavailableException;
+import com.revetsec.jose.JwsAlgorithm;
 import com.revetsec.testing.RecordingObserver;
 import com.revetsec.testing.TestHttpsServer;
 import com.revetsec.testing.TestTls;
@@ -55,7 +57,7 @@ final class ResourceServerAssuranceTests {
 
     @TestFactory
     @NonNull Stream<@NonNull DynamicTest> untypedIdentityClaimPresenceCannotAuthorizeAnAccessToken() {
-        return Stream.of("nonce", "at_hash", "c_hash", "auth_time").flatMap(name ->
+        return Stream.of("nonce", "at_hash", "c_hash").flatMap(name ->
                 Stream.of("null", "\"\"", "false").map(value -> DynamicTest.dynamicTest(name + ":" + value, () -> {
                     Map<@NonNull String, @NonNull String> claims = claims(ISSUER);
                     claims.put("app", "true");
@@ -172,6 +174,27 @@ final class ResourceServerAssuranceTests {
             assertBoundedElapsed(completed.getArguments().get(3));
             assertEquals(0, eventCount(events, "didValidateAccessToken"));
             assertEquals(0, eventCount(events, "didRejectAccessToken"));
+        }
+    }
+
+    @Test
+    void warmUpFailsWhenTheProvidersKeySetCannotVerifyAnAllowedAlgorithm() throws Exception {
+        try (TestHttpsServer server = TestHttpsServer.start()) {
+            String issuer = server.getBaseUri().toString();
+            response(server, "/.well-known/oauth-authorization-server", 200, "application/json",
+                    "{\"issuer\":" + JsonText.string(issuer) + ",\"jwks_uri\":" + JsonText.string(server.uri("/keys").toString()) + "}");
+            for (String keySet : List.of("{\"keys\":[]}", keyJson())) {
+                response(server, "/keys", 200, "application/json", keySet);
+                JwtAccessTokenValidator validator = JwtAccessTokenValidator.withIssuer(issuer).expectedAudiences(Set.of(AUD))
+                        .allowedAlgorithms(Set.of(JwsAlgorithm.ES256)).clock(CLOCK).httpClient(TestTls.httpClient()).build();
+                JwksUnavailableException failure = assertThrows(JwksUnavailableException.class, validator::warmUp);
+                assertEquals(JwksUnavailableException.Reason.NO_USABLE_KEY, failure.getReason());
+                // Validation still decides each token and does not fail with the key set.
+                assertInstanceOf(AccessTokenValidationResult.Rejected.class, validator.validateResult(bearer(token(claims(issuer), "at+jwt"))));
+            }
+            JwtAccessTokenValidator suited = JwtAccessTokenValidator.withIssuer(issuer).expectedAudiences(Set.of(AUD))
+                    .allowedAlgorithms(Set.of(JwsAlgorithm.ES256, JwsAlgorithm.RS256)).clock(CLOCK).httpClient(TestTls.httpClient()).build();
+            suited.warmUp();
         }
     }
 

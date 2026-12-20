@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -42,7 +43,8 @@ import static java.util.Objects.requireNonNull;
 
 /**
  * A bounded caller-thread cache for confidential client-credentials access tokens. One caller renews; callers may continue
- * using a valid cached token during early renewal, while callers without one share the renewal result.
+ * using a valid cached token during early renewal, while callers without one share the renewal result. When the renewing
+ * caller is interrupted or runs out of time, a waiting caller renews under its own deadline instead.
  * A rejected cached token is cleared only when {@link #invalidate(AccessToken)} receives that exact instance.
  * No expired or rejected token is returned.
  *
@@ -155,6 +157,7 @@ public final class ClientCredentialsTokenSource {
 		}
 		if (waitFor != null) {
 			AccessTokenAcquisitionResult shared = await(waitFor, callDeadline);
+			if (shared == null) return null;
 			if (shared instanceof AccessTokenAcquisitionResult.Rejected) return shared;
 			AccessToken token = ((AccessTokenAcquisitionResult.Succeeded) shared).getAccessToken();
 			observeClock(callDeadline);
@@ -168,6 +171,7 @@ public final class ClientCredentialsTokenSource {
 			return null;
 		}
 		CompletableFuture<AccessTokenAcquisitionResult> leader = requireNonNull(mine);
+		boolean outOfTime = false;
 		try {
 			OAuthTokenRequestResult requested = this.client.requestClientCredentialsResult(this.options, callDeadline);
 			if (requested instanceof OAuthTokenRequestResult.Rejected rejected)
@@ -203,10 +207,12 @@ public final class ClientCredentialsTokenSource {
 					|| Thread.currentThread().isInterrupted();
 			if (interrupted) Thread.currentThread().interrupt();
 			boolean endpointResponse = failure instanceof OAuthErrorResponseException;
+			outOfTime = OAuthTransportException.isCallerDeadlineTimeout(failure);
+			// Without a response, this observation throws when only this caller was interrupted or ran out of time.
 			if (!endpointResponse) observeClock(callDeadline);
 			this.lock.lock();
 			try {
-				if (this.flight == leader) {
+				if (this.flight == leader && !outOfTime) {
 					if (failure.getReason() == OAuthException.Reason.ATTEMPT_LIMIT
 							|| failure.getReason() == OAuthException.Reason.CLOCK_UNAVAILABLE
 							|| (failure instanceof OAuthErrorResponseException metadata && metadata.isMetadataResponse())) {
@@ -227,7 +233,7 @@ public final class ClientCredentialsTokenSource {
 				leader.complete(result);
 				return result;
 			}
-			leader.completeExceptionally(OAuthHttpErrors.copyForCaller(failure));
+			if (!outOfTime) leader.completeExceptionally(OAuthHttpErrors.copyForCaller(failure));
 			requireActive(callDeadline);
 			throw failure;
 		} catch (RuntimeException failure) {
@@ -248,7 +254,7 @@ public final class ClientCredentialsTokenSource {
 			} finally {
 				this.lock.unlock();
 			}
-			leader.completeExceptionally(OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null));
+			if (!callerLocal) leader.completeExceptionally(OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null));
 			throw safe;
 		} finally {
 			// An Error from an injected clock, credential supplier or transport must not strand every later caller.
@@ -258,8 +264,11 @@ public final class ClientCredentialsTokenSource {
 			} finally {
 				this.lock.unlock();
 			}
-			if (!leader.isDone())
-				leader.completeExceptionally(OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null));
+			if (!leader.isDone()) {
+				// This caller's interruption or expired deadline says nothing about the provider, so a waiter renews itself.
+				if (outOfTime || Thread.currentThread().isInterrupted() || callDeadline.isExpired()) leader.cancel(false);
+				else leader.completeExceptionally(OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null));
+			}
 		}
 	}
 
@@ -405,7 +414,8 @@ public final class ClientCredentialsTokenSource {
 		}
 	}
 
-	private static @NonNull AccessTokenAcquisitionResult await(@NonNull CompletableFuture<@NonNull AccessTokenAcquisitionResult> future,
+	/** Returns the shared outcome, or null when the leading caller gave up and this one may renew under its own deadline. */
+	private static @Nullable AccessTokenAcquisitionResult await(@NonNull CompletableFuture<@NonNull AccessTokenAcquisitionResult> future,
 			@NonNull Deadline deadline) {
 		try {
 			long remaining = deadline.remainingNanos();
@@ -414,6 +424,8 @@ public final class ClientCredentialsTokenSource {
 		} catch (InterruptedException interrupted) {
 			Thread.currentThread().interrupt();
 			throw OAuthTransportException.fromReason(OAuthException.Reason.INTERRUPTED, null);
+		} catch (CancellationException abandoned) {
+			return null;
 		} catch (TimeoutException timeout) {
 			throw OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null);
 		} catch (ExecutionException failure) {

@@ -60,9 +60,10 @@ import static com.revetsec.jose.JwksCacheTests.WAIT;
 
 /**
  * The key-set exits through the public {@link JwtValidator} over a {@link RemoteJwksSource} and the in-process
- * {@link TestHttpsServer} (M2 plan, "Order and integration"): the remote halves of exit criteria 5 and 6 (header key
- * references and malformed signatures are refused before any key is looked up, so the key-set server and a
- * {@code jku} target see zero requests, with a positive control that a well-formed unknown key makes exactly one),
+ * {@link TestHttpsServer} (M2 plan, "Order and integration"): the remote halves of exit criteria 5 and 6 (an embedded
+ * key and malformed signatures are refused before any key is looked up, so the key-set server sees zero requests, with
+ * a positive control that a well-formed unknown key makes exactly one; a {@code jku} or {@code x5u} target never sees
+ * one),
  * exit criterion 11's public-API variant, exit criteria 12 and 15 and OpenID Connect Core section 10.1 through
  * {@code validate}, the unchanged propagation of {@link JwksUnavailableException}, and the selections that
  * never refresh (INV-J3, INV-C6, M2-11).
@@ -92,45 +93,52 @@ final class RemoteJwksSourceValidatorTests {
 			server.close();
 	}
 
-	// Exit criterion 5 (INV-J4, RFC 8725 section 3.10): a token that carries jwk, jku or x5u, including a jku equal to
-	// the configured key-set URI, is UNTRUSTED_KEY_REFERENCE on a cold remote source, and neither the key-set server
-	// nor the jku target sees a request. Positive control: the same source and server, given a well-formed token with
-	// an unknown kid, record exactly one request.
+	// Exit criterion 5 (INV-J4, RFC 8725 section 3.10): a token with an embedded jwk is UNTRUSTED_KEY_REFERENCE on a
+	// cold remote source, and the key-set server sees no request. Positive control: the same source and server, given a
+	// well-formed token with an unknown kid, record exactly one request.
+	@Test
+	void anEmbeddedKeyIsRefusedBeforeAnyRequest() {
+		String path = path();
+		server().script(path, Script.fromResponse(Response.fromJwks(keySet(Map.of("a", Fixture.IDP_SIGNING_RSA_2048)))));
+		RemoteJwksSource source = source(path, TestClock.fromInstant(START)).build();
+		JwtValidator validator = validator(source, TestClock.fromInstant(START), Set.of(JwsAlgorithm.RS256));
+		TestJws.Builder token = TestJws.withAlgorithm(TestJws.Algorithm.RS256).kid("attacker").payload(claims());
+		String unknownKey = token.sign(Fixture.NEGATIVE_ATTACKER_RSA_2048.getPrivateKey());
+		String embeddedKey = token.headerMember("jwk", TestJwk.withFixture(Fixture.NEGATIVE_ATTACKER_RSA_2048).toJson())
+				.sign(Fixture.NEGATIVE_ATTACKER_RSA_2048.getPrivateKey());
+
+		assertRejected(JoseException.Reason.UNTRUSTED_KEY_REFERENCE, () -> validator.validateResult(embeddedKey));
+		Assertions.assertEquals(0, server().getHitCount(path));
+		assertRejected(JoseException.Reason.UNKNOWN_KEY, () -> validator.validateResult(unknownKey));
+		Assertions.assertEquals(1, server().getHitCount(path));
+	}
+
+	// INV-J4: jku and x5u are ignored. The attacker serves a key set with both the trusted kid and one of its own,
+	// points the header at it and signs with its key: each token is refused, and the attacker's endpoint sees no
+	// request. A token from the provider's key is accepted with the same header, still without a request there. Only the
+	// configured key set is fetched.
 	@TestFactory
-	@NonNull Stream<@NonNull DynamicTest> headerKeyReferencesAreRefusedBeforeAnyRequest() {
-		String attackerJwk = TestJwk.withFixture(Fixture.NEGATIVE_ATTACKER_RSA_2048).toJson();
-		return Stream.of("jwk", "jku to another path", "jku to the key-set URI itself", "x5u").map(member ->
-				DynamicTest.dynamicTest(member, () -> {
-					String path = path();
-					String target = path + "-target";
-					server().script(path, Script.fromResponse(Response.fromJwks(keySet(Map.of("a",
-							Fixture.IDP_SIGNING_RSA_2048)))));
-					server().script(target, Script.fromResponse(Response.fromJwks(keySet(Map.of("attacker",
-							Fixture.NEGATIVE_ATTACKER_RSA_2048)))));
-					RemoteJwksSource source = source(path, TestClock.fromInstant(START)).build();
-					JwtValidator validator = validator(source, TestClock.fromInstant(START), Set.of(JwsAlgorithm.RS256));
+	@NonNull Stream<@NonNull DynamicTest> keyLocationsInTheHeaderAreNeverFetchedOrTrusted() {
+		return Stream.of("jku", "x5u").map(member -> DynamicTest.dynamicTest(member, () -> {
+			String path = path();
+			String target = path + "-attacker";
+			server().script(path, Script.fromResponse(Response.fromJwks(keySet(Map.of("a", Fixture.IDP_SIGNING_RSA_2048)))));
+			server().script(target, Script.fromResponse(Response.fromJwks(keySet(Map.of(
+					"a", Fixture.NEGATIVE_ATTACKER_RSA_2048, "attacker", Fixture.NEGATIVE_ATTACKER_RSA_2048)))));
+			RemoteJwksSource source = source(path, TestClock.fromInstant(START)).build();
+			JwtValidator validator = validator(source, TestClock.fromInstant(START), Set.of(JwsAlgorithm.RS256));
+			TestJws.Builder token = TestJws.withAlgorithm(TestJws.Algorithm.RS256).payload(claims())
+					.headerMember(member, JsonText.string(server().uri(target).toString()));
+			String genuine = token.kid("a").sign(Fixture.IDP_SIGNING_RSA_2048.getPrivateKey());
+			String trustedKeyId = token.kid("a").sign(Fixture.NEGATIVE_ATTACKER_RSA_2048.getPrivateKey());
+			String attackerKeyId = token.kid("attacker").sign(Fixture.NEGATIVE_ATTACKER_RSA_2048.getPrivateKey());
 
-					TestJws.Builder token = TestJws.withAlgorithm(TestJws.Algorithm.RS256).kid("attacker").payload(claims());
-					switch (member) {
-						case "jwk" -> token.headerMember("jwk", attackerJwk);
-						case "jku to another path" -> token.headerMember("jku", JsonText.string(server().uri(target)
-								.toString()));
-						case "jku to the key-set URI itself" -> token.headerMember("jku", JsonText.string(server().uri(path)
-								.toString()));
-						default -> token.headerMember("x5u", JsonText.string(server().uri(target).toString()));
-					}
-					String compact = token.sign(Fixture.NEGATIVE_ATTACKER_RSA_2048.getPrivateKey());
-
-					assertRejected(JoseException.Reason.UNTRUSTED_KEY_REFERENCE, () -> validator.validateResult(compact));
-					Assertions.assertEquals(0, server().getHitCount(path));
-					Assertions.assertEquals(0, server().getHitCount(target));
-
-					String unknownKey = TestJws.withAlgorithm(TestJws.Algorithm.RS256).kid("attacker").payload(claims())
-							.sign(Fixture.NEGATIVE_ATTACKER_RSA_2048.getPrivateKey());
-					assertRejected(JoseException.Reason.UNKNOWN_KEY, () -> validator.validateResult(unknownKey));
-					Assertions.assertEquals(1, server().getHitCount(path));
-					Assertions.assertEquals(0, server().getHitCount(target));
-				}));
+			assertRejected(JoseException.Reason.SIGNATURE_MISMATCH, () -> validator.validateResult(trustedKeyId));
+			assertRejected(JoseException.Reason.UNKNOWN_KEY, () -> validator.validateResult(attackerKeyId));
+			JwtFixtures.assertAccepted(validator, genuine);
+			Assertions.assertEquals(0, server().getHitCount(target));
+			Assertions.assertTrue(server().getHitCount(path) > 0);
+		}));
 	}
 
 	// Exit criterion 6 (INV-J5, CVE-2022-21449, M2-6): r = 0, r = n, s = n, r = n + 1 and 64 zero octets for ES256,
@@ -243,17 +251,18 @@ final class RemoteJwksSourceValidatorTests {
 		Assertions.assertEquals(2, server().getHitCount(path));
 	}
 
-	// Exit criterion 15 and G6-2: a refresh with 101 keys, or a 300 KiB body with no Content-Length, makes
-	// validate throw JwksUnavailableException, MALFORMED_INPUT and not transient, unchanged: the same instance
+	// Exit criterion 15 and G6-2: a refresh with 501 keys, or a body over 1 MiB with no Content-Length, makes
+	// validate throw JwksUnavailableException, with the limit's own reason and not transient, unchanged: the same instance
 	// reaches the source's didFailToFetchJwks and the validator's didFailToValidateJwt. The previous key set
 	// stays in use.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> aMalformedRefreshPropagatesUnchangedAndThePreviousKeySetStays() {
-		Response tooManyKeys = Response.fromJwks(JwksCacheTests.keySetJson(JwksCacheTests.keyIds(101)));
+		Response tooManyKeys = Response.fromJwks(JwksCacheTests.keySetJson(JwksCacheTests.keyIds(501)));
 		Response oversized = Response.withStatus(200).header("Content-Type", TestHttpsServer.JWK_SET_MEDIA_TYPE)
-				.body(new byte[300 * 1024]).framing(TestHttpsServer.Framing.CHUNKED).build();
-		return Stream.of(Map.entry("101 keys", tooManyKeys), Map.entry("300 KiB with no Content-Length", oversized))
-				.map(row -> DynamicTest.dynamicTest(row.getKey(), () -> {
+				.body(new byte[1025 * 1024]).framing(TestHttpsServer.Framing.CHUNKED).build();
+		return Stream.of(Map.entry(JwksUnavailableException.Reason.TOO_MANY_KEYS, tooManyKeys),
+						Map.entry(JwksUnavailableException.Reason.RESPONSE_TOO_LARGE, oversized))
+				.map(row -> DynamicTest.dynamicTest(row.getKey().name(), () -> {
 					String path = path();
 					server().script(path, Script.fromSequence(List.of(Response.fromJwks(keySet(Map.of("a",
 							Fixture.IDP_SIGNING_RSA_2048))), row.getValue())));
@@ -270,7 +279,7 @@ final class RemoteJwksSourceValidatorTests {
 					String unknown = token("b", Fixture.IDP_SIGNING_RSA_3072);
 					JwksUnavailableException exception = Assertions.assertThrows(
 							JwksUnavailableException.class, () -> validator.validateResult(unknown));
-					Assertions.assertEquals(ErrorCategory.MALFORMED_INPUT, exception.getCategory());
+					Assertions.assertEquals(row.getKey(), exception.getReason());
 					Assertions.assertFalse(exception.isTemporaryCondition());
 					Assertions.assertSame(exception, sourceObserver.getCalls("didFailToFetchJwks").get(0)
 							.getArgument(1));

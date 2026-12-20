@@ -178,9 +178,10 @@ public class CompactJwsFuzzTests {
 	 * header that is not a strict JSON object under the JOSE profile, or whose {@code alg} is not a string, or whose
 	 * {@code kid} is not a string of 1 to 256 characters; {@code ALGORITHM_NOT_ALLOWED} for an {@code alg} outside the
 	 * policy's set by exact match, so {@code none} in every spelling (RFC 8725 section 3.2); then {@code crit},
-	 * {@code b64}, {@code zip}, a key or key location ({@code jwk}, {@code jku}, {@code x5u}; RFC 8725 section 3.10),
-	 * a {@code typ} outside the allowed media types (or absent when required), and {@code cty}, in that order. An
-	 * accepted header yields its algorithm, {@code kid} and raw {@code typ}. For every string in the header,
+	 * {@code b64}, {@code zip}, an embedded key ({@code jwk}; RFC 8725 section 3.10), a {@code typ} outside the allowed
+	 * media types (or absent when required), and {@code cty}, in that order. {@code jku}, {@code x5u} and the other
+	 * certificate members change nothing. An accepted header yields its algorithm, {@code kid} and raw {@code typ}. For
+	 * every string in the header,
 	 * {@link JoseHeaderPolicy#normalizeType}, {@link JoseHeaderPolicy#allowsType} and
 	 * {@link JwsAlgorithm#findByWireValue} agree with the oracle, and the input array is never modified.
 	 *
@@ -350,7 +351,7 @@ public class CompactJwsFuzzTests {
 		if (members.containsKey("zip"))
 			return HeaderOutcome.failing(Reason.COMPRESSED_PAYLOAD);
 
-		if (members.containsKey("jwk") || members.containsKey("jku") || members.containsKey("x5u"))
+		if (members.containsKey("jwk"))
 			return HeaderOutcome.failing(Reason.UNTRUSTED_KEY_REFERENCE);
 
 		JsonValue typ = members.get("typ");

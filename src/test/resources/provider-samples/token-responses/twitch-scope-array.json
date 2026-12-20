@@ -1,0 +1,16 @@
+{
+  "grant": "authorization_code",
+  "requestedScopes": ["channel:moderate", "chat:read"],
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "access_token": "sample-access-token",
+      "expires_in": 14124,
+      "refresh_token": "sample-refresh-token",
+      "scope": ["channel:moderate", "chat:read"],
+      "token_type": "bearer"
+    }
+  },
+  "grantedScopes": ["channel:moderate", "chat:read"]
+}

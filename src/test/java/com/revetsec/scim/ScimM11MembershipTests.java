@@ -25,6 +25,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -128,7 +129,7 @@ class ScimM11MembershipTests {
                         .put("displayName", "Private Group").build());
         assertFull(request(noPathMixed));
         assertSame(ScimMembershipPatchResult.RequiresFullEvaluation.INSTANCE,
-                ScimMembershipReduction.reduce(request(noPathMixed), new ScimWork(1_000_000)));
+                reduce(request(noPathMixed), new ScimWork(1_000_000)));
     }
 
     @Test void standardSchemaIdentityIsConservativeAndUnrelatedOperationsRemainAvailable() {
@@ -156,17 +157,17 @@ class ScimM11MembershipTests {
         ScimPatchRequest request = request(operation(0, ScimPatchOperationType.REMOVE, "members", null, null),
                 operation(1, ScimPatchOperationType.ADD, "members", null, JsonArray.fromElements(members)));
         ScimMembershipPatchResult.Rejected rejection = assertInstanceOf(ScimMembershipPatchResult.Rejected.class,
-                ScimMembershipReduction.reduce(request, new ScimWork(100)));
+                reduce(request, new ScimWork(100)));
         assertSame(ScimError.requestTooLargeInstance(), rejection.getError());
         assertEquals(2, reduced(request).getSteps().size());
         int firstAccepted = 0;
-        while (!(ScimMembershipReduction.reduce(request, new ScimWork(firstAccepted)) instanceof ScimMembershipPatchResult.Reduced))
+        while (!(reduce(request, new ScimWork(firstAccepted)) instanceof ScimMembershipPatchResult.Reduced))
             firstAccepted++;
         assertTrue(firstAccepted > 100);
         assertInstanceOf(ScimMembershipPatchResult.Rejected.class,
-                ScimMembershipReduction.reduce(request, new ScimWork(firstAccepted - 1)));
+                reduce(request, new ScimWork(firstAccepted - 1)));
         assertInstanceOf(ScimMembershipPatchResult.Reduced.class,
-                ScimMembershipReduction.reduce(request, new ScimWork(firstAccepted)));
+                reduce(request, new ScimWork(firstAccepted)));
     }
 
     @Test void instructionAndPathCollectionsSnapshotTheirSources() {
@@ -183,14 +184,21 @@ class ScimM11MembershipTests {
         assertEquals(Set.of(path("members.value")), patch.getSuppliedAttributePaths());
     }
 
+    private static @NonNull ScimMembershipPatchResult reduce(@NonNull ScimPatchRequest request, @NonNull ScimWork work) {
+        Set<ScimCompatibilityFeature> used = EnumSet.noneOf(ScimCompatibilityFeature.class);
+        ScimMembershipPatchResult result = ScimMembershipReduction.reduce(request, ScimCompatibility.strictInstance(), work, used);
+        assertTrue(used.isEmpty(), "strict reduction uses no relaxation");
+        return result;
+    }
+
     private static @NonNull ScimMembershipPatch reduced(@NonNull ScimPatchRequest request) {
         return assertInstanceOf(ScimMembershipPatchResult.Reduced.class,
-                ScimMembershipReduction.reduce(request, new ScimWork(1_000_000))).getMembershipPatch();
+                reduce(request, new ScimWork(1_000_000))).getMembershipPatch();
     }
 
     private static void assertFull(@NonNull ScimPatchRequest request) {
         assertInstanceOf(ScimMembershipPatchResult.RequiresFullEvaluation.class,
-                ScimMembershipReduction.reduce(request, new ScimWork(1_000_000)));
+                reduce(request, new ScimWork(1_000_000)));
     }
 
     private static @NonNull ScimPatchRequest request(@NonNull ScimPatchOperation @NonNull ... operations) {

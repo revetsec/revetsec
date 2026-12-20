@@ -16,6 +16,7 @@
 
 package com.revetsec.internal.webauthn;
 
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import org.jspecify.annotations.NonNull;
 
 import javax.annotation.concurrent.Immutable;
@@ -35,15 +36,17 @@ final class WebAuthnAuthenticatorData {
 
     private WebAuthnAuthenticatorData() { }
 
-    static @NonNull Registration parseRegistration(byte @NonNull [] input, byte @NonNull [] expectedRpIdHash)
-        throws WebAuthnCborException {
-        return parseRegistration(input, expectedRpIdHash,
-                WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES);
-    }
+    /**
+     * The flags that a registration must carry. Only a registration has a choice about user presence, because only a
+     * passkey that the browser created without asking has none. {@link #parseAssertion} always requires it.
+     */
+    enum RegistrationFlags { USER_PRESENT_AND_VERIFIED, USER_PRESENT, NONE }
 
-    static @NonNull Registration parseRegistration(byte @NonNull [] input,
-            byte @NonNull [] expectedRpIdHash, int maximumBytes) throws WebAuthnCborException {
-        Header header = header(input, expectedRpIdHash, true, maximumBytes);
+    static @NonNull Registration parseRegistration(byte @NonNull [] input, byte @NonNull [] expectedRpIdHash,
+            @NonNull RegistrationFlags required, int maximumBytes) throws WebAuthnCborException {
+        requireNonNull(required);
+        Header header = header(input, expectedRpIdHash, true, required != RegistrationFlags.NONE,
+                required == RegistrationFlags.USER_PRESENT_AND_VERIFIED, maximumBytes);
         WebAuthnCborReader reader = header.reader;
         byte[] aaguid = reader.rawBytes(16);
         int credentialIdLength = reader.unsignedShort();
@@ -53,33 +56,29 @@ final class WebAuthnAuthenticatorData {
         if (header.extensionData) parseRegistrationExtensions(reader);
         if (!reader.finished()) throw new WebAuthnCborException();
         return new Registration(aaguid, credentialId, key.encoding(), key.algorithm(), header.counter,
-            header.backupEligible, header.backedUp);
+            header.userVerified, header.backupEligible, header.backedUp);
     }
 
-    static @NonNull Assertion parseAssertion(byte @NonNull [] input, byte @NonNull [] expectedRpIdHash)
-        throws WebAuthnCborException {
-        return parseAssertion(input, expectedRpIdHash,
-                WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES);
-    }
-
-    static @NonNull Assertion parseAssertion(byte @NonNull [] input,
-            byte @NonNull [] expectedRpIdHash, int maximumBytes) throws WebAuthnCborException {
-        Header header = header(input, expectedRpIdHash, false, maximumBytes);
+    /** Parses assertion data. User presence is always required, so no caller can ask for an assertion without it. */
+    static @NonNull Assertion parseAssertion(byte @NonNull [] input, byte @NonNull [] expectedRpIdHash,
+            boolean userVerificationRequired, int maximumBytes) throws WebAuthnCborException {
+        Header header = header(input, expectedRpIdHash, false, true, userVerificationRequired, maximumBytes);
         if (!header.reader.finished()) throw new WebAuthnCborException();
-        return new Assertion(header.counter, header.backupEligible, header.backedUp);
+        return new Assertion(header.counter, header.userVerified, header.backupEligible, header.backedUp);
     }
 
     /** A bounded, exact extension profile. credProtect is an authenticator output, not a proof of user verification. */
     private static void parseRegistrationExtensions(@NonNull WebAuthnCborReader reader)
             throws WebAuthnCborException {
-        if (reader.length(5, 1) != 1 || !"credProtect".equals(reader.ascii(32)))
-            throw new WebAuthnCborException();
+        if (reader.length(5, 32) != 1 || !"credProtect".equals(reader.ascii(32)))
+            throw new WebAuthnCborException(WebAuthnRejectionReason.UNSUPPORTED_RESPONSE);
         int protection = reader.integer();
         if (protection < 1 || protection > 3) throw new WebAuthnCborException();
     }
 
     private static @NonNull Header header(byte @NonNull [] input, byte @NonNull [] expectedRpIdHash,
-                                          boolean registration, int maximumBytes) throws WebAuthnCborException {
+            boolean registration, boolean userPresenceRequired, boolean userVerificationRequired,
+            int maximumBytes) throws WebAuthnCborException {
         requireNonNull(input);
         requireNonNull(expectedRpIdHash);
         if (expectedRpIdHash.length != 32) throw new IllegalArgumentException("Expected RP ID hash must be 32 bytes.");
@@ -88,29 +87,36 @@ final class WebAuthnAuthenticatorData {
         if (input.length < 37 || input.length > maximumBytes)
             throw new WebAuthnCborException();
         WebAuthnCborReader reader = new WebAuthnCborReader(input, 0);
-        if (!MessageDigest.isEqual(reader.rawBytes(32), expectedRpIdHash)) throw new WebAuthnCborException();
+        if (!MessageDigest.isEqual(reader.rawBytes(32), expectedRpIdHash))
+            throw new WebAuthnCborException(WebAuthnRejectionReason.RELYING_PARTY_ID_MISMATCH);
         int flags = reader.unsignedByte();
-        if ((flags & (USER_PRESENT | USER_VERIFIED)) != (USER_PRESENT | USER_VERIFIED)
-            || (flags & RESERVED) != 0
-            || (!registration && (flags & EXTENSION_DATA) != 0)
-            || ((flags & BACKUP_STATE) != 0 && (flags & BACKUP_ELIGIBLE) == 0)
+        if (userPresenceRequired && (flags & USER_PRESENT) == 0)
+            throw new WebAuthnCborException(WebAuthnRejectionReason.USER_NOT_PRESENT);
+        if (userVerificationRequired && (flags & USER_VERIFIED) == 0)
+            throw new WebAuthnCborException(WebAuthnRejectionReason.USER_NOT_VERIFIED);
+        if ((flags & RESERVED) != 0) throw new WebAuthnCborException();
+        if (!registration && (flags & EXTENSION_DATA) != 0)
+            throw new WebAuthnCborException(WebAuthnRejectionReason.UNSUPPORTED_RESPONSE);
+        if (((flags & BACKUP_STATE) != 0 && (flags & BACKUP_ELIGIBLE) == 0)
             || ((flags & ATTESTED_CREDENTIAL_DATA) != 0) != registration) throw new WebAuthnCborException();
         long counter = reader.unsignedInt();
-        return new Header(reader, counter, (flags & BACKUP_ELIGIBLE) != 0, (flags & BACKUP_STATE) != 0,
-                (flags & EXTENSION_DATA) != 0);
+        return new Header(reader, counter, (flags & USER_VERIFIED) != 0, (flags & BACKUP_ELIGIBLE) != 0,
+                (flags & BACKUP_STATE) != 0, (flags & EXTENSION_DATA) != 0);
     }
 
     private static final class Header {
         private final @NonNull WebAuthnCborReader reader;
         private final long counter;
+        private final boolean userVerified;
         private final boolean backupEligible;
         private final boolean backedUp;
         private final boolean extensionData;
 
-        private Header(@NonNull WebAuthnCborReader reader, long counter, boolean backupEligible, boolean backedUp,
-                boolean extensionData) {
+        private Header(@NonNull WebAuthnCborReader reader, long counter, boolean userVerified,
+                boolean backupEligible, boolean backedUp, boolean extensionData) {
             this.reader = reader;
             this.counter = counter;
+            this.userVerified = userVerified;
             this.backupEligible = backupEligible;
             this.backedUp = backedUp;
             this.extensionData = extensionData;
@@ -125,16 +131,18 @@ final class WebAuthnAuthenticatorData {
         private final byte @NonNull [] keyCbor;
         private final int algorithm;
         private final long counter;
+        private final boolean userVerified;
         private final boolean backupEligible;
         private final boolean backedUp;
 
         private Registration(byte @NonNull [] aaguid, byte @NonNull [] credentialId, byte @NonNull [] keyCbor,
-                             int algorithm, long counter, boolean backupEligible, boolean backedUp) {
+                int algorithm, long counter, boolean userVerified, boolean backupEligible, boolean backedUp) {
             this.aaguid = aaguid.clone();
             this.credentialId = credentialId.clone();
             this.keyCbor = keyCbor.clone();
             this.algorithm = algorithm;
             this.counter = counter;
+            this.userVerified = userVerified;
             this.backupEligible = backupEligible;
             this.backedUp = backedUp;
         }
@@ -144,6 +152,7 @@ final class WebAuthnAuthenticatorData {
         byte @NonNull [] keyCbor() { return keyCbor.clone(); }
         int algorithm() { return algorithm; }
         long counter() { return counter; }
+        boolean userVerified() { return userVerified; }
         boolean backupEligible() { return backupEligible; }
         boolean backedUp() { return backedUp; }
 
@@ -156,16 +165,19 @@ final class WebAuthnAuthenticatorData {
     @Immutable
     static final class Assertion {
         private final long counter;
+        private final boolean userVerified;
         private final boolean backupEligible;
         private final boolean backedUp;
 
-        private Assertion(long counter, boolean backupEligible, boolean backedUp) {
+        private Assertion(long counter, boolean userVerified, boolean backupEligible, boolean backedUp) {
             this.counter = counter;
+            this.userVerified = userVerified;
             this.backupEligible = backupEligible;
             this.backedUp = backedUp;
         }
 
         long counter() { return counter; }
+        boolean userVerified() { return userVerified; }
         boolean backupEligible() { return backupEligible; }
         boolean backedUp() { return backedUp; }
 

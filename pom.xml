@@ -4,7 +4,7 @@
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>com.revetsec</groupId>
 	<artifactId>revetsec</artifactId>
-	<version>1.1.1</version>
+	<version>1.2.0</version>
 	<packaging>jar</packaging>
 	<name>Revetsec</name>
 	<description>Zero-dependency Java library for OAuth 2.0 clients and resource servers, OpenID Connect relying parties, JOSE, SAML 2.0 service providers and SCIM 2.0 servers.</description>
@@ -30,7 +30,7 @@
 		<connection>scm:git:git@github.com:revetsec/revetsec.git</connection>
 		<developerConnection>scm:git:git@github.com:revetsec/revetsec.git</developerConnection>
 		<url>https://github.com/revetsec/revetsec</url>
-		<tag>v1.1.1</tag>
+		<tag>v1.2.0</tag>
 	</scm>
 
 	<!-- Sibling precedent. SNAPSHOTs are not published unless the owner authorizes it (D48). -->
@@ -54,10 +54,10 @@
 		<project.build.outputTimestamp>2026-09-01T00:00:00Z</project.build.outputTimestamp>
 
 		<!-- Build plugins -->
-		<maven.enforcer.plugin.version>3.6.3</maven.enforcer.plugin.version>
+		<maven.enforcer.plugin.version>3.7.0</maven.enforcer.plugin.version>
 		<maven.compiler.plugin.version>3.16.0</maven.compiler.plugin.version>
-		<maven.surefire.plugin.version>3.6.0</maven.surefire.plugin.version>
-		<maven.failsafe.plugin.version>3.6.0</maven.failsafe.plugin.version>
+		<maven.surefire.plugin.version>3.6.1</maven.surefire.plugin.version>
+		<maven.failsafe.plugin.version>3.6.1</maven.failsafe.plugin.version>
 		<maven.source.plugin.version>3.4.0</maven.source.plugin.version>
 		<maven.jar.plugin.version>3.5.1</maven.jar.plugin.version>
 		<maven.javadoc.plugin.version>3.12.0</maven.javadoc.plugin.version>
@@ -67,25 +67,25 @@
 		<central.skipUpload>false</central.skipUpload>
 
 		<!-- Analysis and quality profiles -->
-		<error.prone.version>2.50.0</error.prone.version>
-		<nullaway.version>0.14.2</nullaway.version>
+		<error.prone.version>2.53.0</error.prone.version>
+		<nullaway.version>0.14.4</nullaway.version>
 		<spotbugs.maven.plugin.version>4.10.5.0</spotbugs.maven.plugin.version>
 		<findsecbugs.version>1.14.0</findsecbugs.version>
-		<jacoco.maven.plugin.version>0.8.15</jacoco.maven.plugin.version>
-		<pitest.maven.version>1.30.1</pitest.maven.version>
+		<jacoco.maven.plugin.version>0.8.16</jacoco.maven.plugin.version>
+		<pitest.maven.version>1.30.2</pitest.maven.version>
 		<pitest.junit5.plugin.version>1.2.3</pitest.junit5.plugin.version>
-		<japicmp.maven.plugin.version>0.26.5</japicmp.maven.plugin.version>
+		<japicmp.maven.plugin.version>0.28.0</japicmp.maven.plugin.version>
 
 		<!-- Provided-scope annotations (never compile or runtime scope) -->
 		<jspecify.version>1.0.1</jspecify.version>
 		<jsr305.version>3.0.2</jsr305.version>
-		<error.prone.annotations.version>2.50.0</error.prone.annotations.version>
+		<error.prone.annotations.version>2.53.0</error.prone.annotations.version>
 
 		<!-- Test scope -->
 		<junit.jupiter.version>6.1.3</junit.jupiter.version>
 		<testcontainers.version>2.0.5</testcontainers.version>
-		<netty.test.version>4.2.19.Final</netty.test.version>
-		<bouncycastle.test.version>1.86</bouncycastle.test.version>
+		<netty.test.version>4.2.22.Final</netty.test.version>
+		<bouncycastle.test.version>1.87</bouncycastle.test.version>
 
 		<!-- The javadoc JAR is built by a separately pinned JDK (REVETSEC_JAVADOC_HOME, Corretto 26), as in Soklet.
 		     CI builds it only in the javadoc job; every other job passes -Dmaven.javadoc.skip=true. -->
@@ -1042,6 +1042,10 @@
 									<element>CLASS</element>
 									<includes>
 										<include>com?revetsec?oauth?ClientAssertionPreparation</include>
+										<include>com?revetsec?oauth?SuppliedClientAssertion</include>
+										<include>com?revetsec?oauth?DpopProof</include>
+										<include>com?revetsec?oauth?DpopAccessTokenValidator</include>
+										<include>com?revetsec?oauth?InMemoryDpopReplayCache</include>
 									</includes>
 									<limits>
 										<limit>
@@ -1789,6 +1793,21 @@
 								<excludes>
 									<exclude>com.revetsec.internal</exclude>
 									<exclude>com.revetsec.internal.*</exclude>
+									<!-- Deliberate 1.2.0 breaks, listed in the CHANGELOG's Migration Notes. Remove them when the baseline becomes 1.2.0. -->
+									<exclude>com.revetsec.oidc.OidcClient#fetchUserInfoResult(com.revetsec.oidc.OidcAuthentication,com.revetsec.oidc.OidcRefresh)</exclude>
+									<exclude>com.revetsec.saml.SamlIdentityProviderMetadataResult$Rejected</exclude>
+									<exclude>com.revetsec.scim.ScimCompatibilityFeature#COMPLEX_VALUE_AS_SCALAR</exclude>
+									<exclude>com.revetsec.oauth.DeviceTokenPollResult$RetryReason#CLIENT_ASSERTION_KEY_UNAVAILABLE</exclude>
+									<exclude>com.revetsec.oauth.server.OAuthAuthorizationServer#getAuthorizationEndpoint()</exclude>
+									<exclude>com.revetsec.oauth.server.OAuthClientMetadataAddressResolver</exclude>
+									<exclude>com.revetsec.oauth.server.OAuthClientMetadataPolicy#getAddressResolver()</exclude>
+									<exclude>com.revetsec.oauth.server.OAuthClientMetadataPolicy#fromAddressResolverAndCache(com.revetsec.oauth.server.OAuthClientMetadataAddressResolver,com.revetsec.oauth.server.OAuthClientMetadataCache)</exclude>
+									<exclude>com.revetsec.oauth.server.OAuthClientMetadataPolicy#withAddressResolver(com.revetsec.oauth.server.OAuthClientMetadataAddressResolver)</exclude>
+									<exclude>com.revetsec.oauth.server.OAuthClientMetadataPolicy$Builder#addressResolver(com.revetsec.oauth.server.OAuthClientMetadataAddressResolver)</exclude>
+									<exclude>com.revetsec.webauthn.WebAuthnAuthentication$Kind</exclude>
+									<exclude>com.revetsec.webauthn.WebAuthnAuthentication#getActionPurpose()</exclude>
+									<exclude>com.revetsec.webauthn.WebAuthnAuthentication#getKind()</exclude>
+									<exclude>com.revetsec.webauthn.WebAuthnRejectionReason#REJECTED</exclude>
 								</excludes>
 								<breakBuildBasedOnSemanticVersioning>true</breakBuildBasedOnSemanticVersioning>
 								<breakBuildOnBinaryIncompatibleModifications>true</breakBuildOnBinaryIncompatibleModifications>

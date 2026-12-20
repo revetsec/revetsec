@@ -64,7 +64,7 @@ final class WebAuthnCap07ConformanceTests {
         // These are independent length equations, not a claim of 110000-byte inner payloads.
         for(int cap=1024;cap<=16384;cap++) for(int keyLength:List.of(1,64)) {
             int chunk=rawChunk(cap);assertTrue(chunk>=1&&chunk<=16384);
-            for(int length:new int[]{1,45,79,1103,2136,2412,65679,110000}) {
+            for(int length:new int[]{1,45,79,1103,2136,2412,65743,110000}) {
                 long frame=frameLength(length,chunk,keyLength);
                 assertTrue(frame<=262144);assertTrue(encodedLength(frame)<=350000);
                 assertTrue((length+chunk-1)/chunk<=256);

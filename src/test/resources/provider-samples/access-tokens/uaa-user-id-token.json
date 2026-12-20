@@ -1,0 +1,27 @@
+{
+  "issuer": "https://idp.example/oauth/token",
+  "audience": "app",
+  "untypedAccessTokens": true,
+  "requiredClaims": ["authorities"],
+  "header": {"alg": "RS256", "jku": "https://idp.example/token_keys", "kid": "key", "typ": "JWT"},
+  "claims": {
+    "sub": "sample-user",
+    "user_name": "person",
+    "origin": "uaa",
+    "iss": "https://idp.example/oauth/token",
+    "client_id": "app",
+    "aud": ["app"],
+    "zid": "uaa",
+    "grant_type": "authorization_code",
+    "user_id": "sample-user",
+    "azp": "app",
+    "scope": ["openid"],
+    "auth_time": 1797422400,
+    "exp": 1797426000,
+    "iat": 1797422400,
+    "jti": "sample-jti",
+    "email": "person@example.com",
+    "rev_sig": "b88f0000",
+    "cid": "app"
+  }
+}

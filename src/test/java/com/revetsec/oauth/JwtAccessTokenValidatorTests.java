@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.*;
 import java.util.function.*;
 import java.util.stream.*;
 import static com.revetsec.oauth.Phase2Fixtures.*;
+import static java.util.Objects.requireNonNull;
 
 /** RFC9068 sections2.1,2.2,4; RFC7519 sections4.1.3--6; explicit untyped substitution boundary. */
 final class JwtAccessTokenValidatorTests {
@@ -57,8 +58,6 @@ final class JwtAccessTokenValidatorTests {
         }));
     }
     @Test void untypedRequiresAdditionalClaimAndOnlyRelaxesClientAndJwtId() {
-        assertThrows(IllegalArgumentException.class,()->jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).build());
-        assertThrows(IllegalArgumentException.class,()->jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(Set.of("exp")).build());
         Map<String,String> c=claims(ISSUER);c.remove("client_id");c.remove("jti");c.put("app","true");
         JwtAccessTokenValidator validator=jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(Set.of("app")).build();
         assertTrue(assertInstanceOf(AccessTokenValidationResult.Succeeded.class, validator.validateResult(bearer(token(c,null)))).getAccessToken().getClientId().isEmpty());assertTrue(assertInstanceOf(AccessTokenValidationResult.Succeeded.class, validator.validateResult(bearer(token(c,"JWT")))).getAccessToken().getClientId().isEmpty());
@@ -67,11 +66,81 @@ final class JwtAccessTokenValidatorTests {
         assertInstanceOf(AccessTokenValidationResult.Rejected.class,jwt().build().validateResult(bearer(token(claims(ISSUER),null))));
     }
     @TestFactory @NonNull Stream<@NonNull DynamicTest> identityClaimsRejectEvenWhenNull() {
-        return Stream.of("nonce","at_hash","c_hash","auth_time").flatMap(n->Stream.of("null","\"TEST-ONLY-identity\"").map(v->DynamicTest.dynamicTest(n+v,()-> {
+        return Stream.of("nonce","at_hash","c_hash").flatMap(n->Stream.of("null","\"TEST-ONLY-identity\"").map(v->DynamicTest.dynamicTest(n+v,()-> {
             Map<String,String> c=claims(ISSUER);c.put("app","true");c.put(n,v);
             AccessTokenValidationResult.Rejected rejected=assertInstanceOf(AccessTokenValidationResult.Rejected.class,jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(Set.of("app")).build().validateResult(bearer(token(c,"JWT"))));
             assertEquals(AccessTokenValidationException.Reason.UNTYPED_IDENTITY_CLAIM_PRESENT,rejected.getReason());redacted(rejected,"TEST-ONLY-identity","TEST-ONLY-subject");
         })));
+    }
+    // A user's access token commonly carries auth_time (RFC 9068 section 2.2.1). These are the claim shapes of an Okta
+    // custom authorization server, Keycloak, Cognito with a resource binding, and a user's token for an API at Microsoft
+    // Entra ID, each with its documented setting.
+    @TestFactory @NonNull Stream<@NonNull DynamicTest> untypedUserAccessTokensWithAuthenticationTimeAreAccepted() {
+        Map<String,Map<String,String>> tokens=Map.of(
+                "okta",Map.of("ver","1","cid","\"0oaclient\"","uid","\"00uuser\"","scp","[\"read\",\"write\"]"),
+                "keycloak",Map.of("typ","\"Bearer\"","azp","\"web\"","sid","\"session\"","acr","\"1\""),
+                "cognito",Map.of("token_use","\"access\"","client_id","\"web\"","version","2"),
+                "entra",Map.of("azp","\"web\"","azpacr","\"1\"","oid","\"user\"","tid","\"tenant\"","uti","\"id\"","ver","\"2.0\"","scp","\"read write\""));
+        Map<String,UnaryOperator<JwtAccessTokenValidator.Builder>> settings=Map.of(
+                "okta",b->b.scopeClaimName("scp").requiredClaims(Set.of("cid")),
+                "keycloak",b->b.requiredClaimValues(Map.of("typ","Bearer")),
+                "cognito",b->b.requiredClaimValues(Map.of("token_use","access")),
+                "entra",b->b.scopeClaimName("scp").requiredClaims(Set.of("scp")));
+        return Stream.of("okta","keycloak","cognito","entra").map(provider->DynamicTest.dynamicTest(provider,()-> {
+            Map<String,String> c=claims(ISSUER);c.remove("client_id");c.remove("jti");if(Set.of("okta","entra").contains(provider))c.remove("scope");
+            c.put("auth_time",Long.toString(NOW.getEpochSecond()));c.putAll(requireNonNull(tokens.get(provider)));
+            JwtAccessTokenValidator validator=requireNonNull(settings.get(provider)).apply(jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS)).build();
+            for(String type:new String[]{null,"JWT"})
+                assertEquals(Set.of("read","write"),assertInstanceOf(AccessTokenValidationResult.Succeeded.class,validator.validateResult(bearer(token(c,type)))).getAccessToken().getScopes());
+            c.remove("aud");
+            assertEquals(Optional.of(JoseException.Reason.MISSING_CLAIM),assertInstanceOf(AccessTokenValidationResult.Rejected.class,validator.validateResult(bearer(token(c,"JWT")))).getJoseReason());
+        }));
+    }
+    // The ID token is for an API that is its own client, from a flow that sent no nonce and returns no at_hash, so only
+    // the required claim or value tells it from an access token.
+    @Test void anIdTokenWithoutMarkerClaimsNeverPassesAsAnUntypedAccessToken() {
+        Map<String,String> c=claims(ISSUER);for(String name:List.of("client_id","scope"))c.remove(name);
+        c.put("auth_time",Long.toString(NOW.getEpochSecond()));c.put("azp",JsonText.string(AUD));c.put("sid","\"session\"");c.put("typ","\"ID\"");c.put("token_use","\"id\"");
+        for(String name:List.of("oid","tid","uti","ver"))c.put(name,"\"entra\"");c.put("roles","[\"reader\"]");
+        for(Map<String,String> values:List.of(Map.of("typ","Bearer"),Map.of("token_use","access")))
+            assertEquals(AccessTokenValidationException.Reason.REQUIRED_CLAIM_MISMATCH,assertInstanceOf(AccessTokenValidationResult.Rejected.class,
+                    jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaimValues(values).build().validateResult(bearer(token(c,"JWT")))).getReason());
+        for(String name:List.of("cid","scp"))
+            assertInstanceOf(AccessTokenValidationResult.Rejected.class,jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(Set.of(name)).build().validateResult(bearer(token(c,"JWT"))));
+    }
+    @TestFactory @NonNull Stream<@NonNull DynamicTest> untypedModeNeedsAClaimThatIdTokensDoNotCarry() {
+        List<String> identityTokenClaims=List.of("iss","sub","aud","exp","iat","nbf","jti","auth_time","nonce","acr","amr","azp","sid","at_hash","c_hash","s_hash","client_id",
+                "name","given_name","family_name","middle_name","nickname","preferred_username","profile","picture","website","email","email_verified","gender","birthdate",
+                "zoneinfo","locale","phone_number","phone_number_verified","address","updated_at");
+        return Stream.concat(Stream.of(DynamicTest.dynamicTest("nothing required",()->assertIndistinguishable(Set.of(),Map.of())),
+                DynamicTest.dynamicTest("every ID token claim",()->assertIndistinguishable(Set.copyOf(identityTokenClaims),Map.of("azp","client")))),
+                identityTokenClaims.stream().map(name->DynamicTest.dynamicTest(name,()-> {
+                    assertIndistinguishable(Set.of(name),Map.of());assertIndistinguishable(Set.of(),Map.of(name,"value"));
+                    assertNotNull(jwt().requiredClaims(Set.of(name)).requiredClaimValues(Map.of(name,"value")).build());
+                    assertNotNull(jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(Set.of(name,"scope")).build());
+                    assertNotNull(jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(Set.of(name)).requiredClaimValues(Map.of("typ","Bearer")).build());
+                })));
+    }
+    private static void assertIndistinguishable(@NonNull Set<@NonNull String> claims,@NonNull Map<@NonNull String,@NonNull String> values) {
+        String message=requireNonNull(assertThrows(IllegalArgumentException.class,()->jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(claims).requiredClaimValues(values).build()).getMessage());
+        assertTrue(message.contains("requiredClaimValues")&&message.contains("requiredClaims "),message);
+    }
+    @TestFactory @NonNull Stream<@NonNull DynamicTest> requiredClaimValuesMatchExactlyInEveryMode() {
+        Map<String,JwtAccessTokenValidator> validators=Map.of("strict",jwt().requiredClaimValues(Map.of("app","TEST-ONLY-value","other","second")).build(),
+                "untyped",jwt().compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaimValues(Map.of("app","TEST-ONLY-value","other","second")).build());
+        return Stream.of("strict at+jwt","untyped at+jwt","untyped JWT").map(mode->DynamicTest.dynamicTest(mode,()-> {
+            JwtAccessTokenValidator validator=requireNonNull(validators.get(mode.substring(0,mode.indexOf(' '))));String type=mode.substring(mode.indexOf(' ')+1);
+            Map<String,String> c=claims(ISSUER);c.put("app","\"TEST-ONLY-value\"");c.put("other","\"second\"");
+            assertInstanceOf(AccessTokenValidationResult.Succeeded.class,validator.validateResult(bearer(token(c,type))));
+            for(String value:new String[]{null,"null","\"\"","\"test-only-value\"","\"TEST-ONLY-value \"","\"TEST-ONLY-value-2\"","1","true","[\"TEST-ONLY-value\"]","{\"app\":\"TEST-ONLY-value\"}"}) {
+                if(value==null)c.remove("app");else c.put("app",value);
+                AccessTokenValidationResult.Rejected rejected=assertInstanceOf(AccessTokenValidationResult.Rejected.class,validator.validateResult(bearer(token(c,type))),value);
+                assertEquals(AccessTokenValidationException.Reason.REQUIRED_CLAIM_MISMATCH,rejected.getReason(),value);assertEquals(BearerError.INVALID_TOKEN,rejected.getBearerError());
+                redacted(rejected,"TEST-ONLY-value","app");assertFalse(requireNonNull(AccessTokenValidationException.fromReason(rejected.getReason()).getMessage()).contains("TEST-ONLY"));
+            }
+            c.put("app","\"TEST-ONLY-value\"");c.remove("other");
+            assertEquals(AccessTokenValidationException.Reason.REQUIRED_CLAIM_MISMATCH,assertInstanceOf(AccessTokenValidationResult.Rejected.class,validator.validateResult(bearer(token(c,type)))).getReason());
+        }));
     }
     @TestFactory @NonNull Stream<@NonNull DynamicTest> requiredClaimsAreTypedPresentAndNonempty() {
         return Stream.of("iss","aud","sub","client_id","jti","exp","iat").flatMap(n->Stream.of("absent","null","42","\"\"").filter(v->!(v.equals("42")&&Set.of("exp","iat").contains(n))).map(v->DynamicTest.dynamicTest(n+v,()-> {
@@ -96,7 +165,8 @@ final class JwtAccessTokenValidatorTests {
         c=claims(ISSUER);c.put("exp",NOW.plusSeconds(1).getEpochSecond()+".5");assertNotNull(assertInstanceOf(AccessTokenValidationResult.Succeeded.class, jwt().build().validateResult(bearer(token(c,"at+jwt")))).getAccessToken());
     }
     @TestFactory @NonNull Stream<@NonNull DynamicTest> scopeFormsAreExplicitAndInvalidFormsReject() {
-        return Stream.of("null","42","[\"read\",null]","\"read  write\"","\"read\\twrite\"",JsonText.string("read "+(char)34+"bad")).map(v->DynamicTest.dynamicTest(v,()-> {
+        return Stream.of("null","42","[\"read\",null]","\"read  write\"","\"read\\twrite\"",JsonText.string("read "+(char)34+"bad"),
+                "{}","true","[[\"read\"]]","[{\"read\":true}]","[\"read\",1]","[\"\"]","[\"read write\"]","[\"read\",\" \"]","[\"read\\twrite\"]","[\"a\\\"b\"]","[\"a\\\\b\"]","[\"réad\"]").map(v->DynamicTest.dynamicTest(v,()-> {
             Map<String,String> c=claims(ISSUER);c.put("scope",v);assertInstanceOf(AccessTokenValidationResult.Rejected.class,jwt().build().validateResult(bearer(token(c,"at+jwt"))));
             c.remove("scope");c.put("scp",v);assertInstanceOf(AccessTokenValidationResult.Rejected.class,jwt().scopeClaimName("scp").build().validateResult(bearer(token(c,"at+jwt"))));
         }));
@@ -107,11 +177,20 @@ final class JwtAccessTokenValidatorTests {
         c.put("scp","[\"read\",\"write\"]");assertEquals(Set.of("read","write"),assertInstanceOf(AccessTokenValidationResult.Succeeded.class, jwt().scopeClaimName("scp").build().validateResult(bearer(token(c,"at+jwt")))).getAccessToken().getScopes());
         c.put("scp","\"read write\"");assertEquals(Set.of("read","write"),assertInstanceOf(AccessTokenValidationResult.Succeeded.class, jwt().scopeClaimName("scp").build().validateResult(bearer(token(c,"at+jwt")))).getAccessToken().getScopes());
     }
+    @TestFactory @NonNull Stream<@NonNull DynamicTest> scopeMayBeAnArrayOfNamesInBothClaimsAndBothModes() {
+        Map<String,Set<String>> forms=Map.of("[]",Set.of(),"[\"read\"]",Set.of("read"),"[\"read\",\"write\",\"read\"]",Set.of("read","write"),"[\"cloud_controller.read\"]",Set.of("cloud_controller.read"));
+        return Stream.of("scope","scp").flatMap(name->forms.entrySet().stream().map(form->DynamicTest.dynamicTest(name+form.getKey(),()-> {
+            Map<String,String> c=claims(ISSUER);c.remove("scope");c.put(name,form.getKey());c.put("app","true");
+            for(AccessTokenValidationResult result:List.of(jwt().scopeClaimName(name).build().validateResult(bearer(token(c,"at+jwt"))),
+                    jwt().scopeClaimName(name).compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(Set.of("app")).build().validateResult(bearer(token(c,"JWT")))))
+                assertEquals(form.getValue(),assertInstanceOf(AccessTokenValidationResult.Succeeded.class,result).getAccessToken().getScopes());
+        })));
+    }
     @Test void malformedHeaderAndSignatureShapePrecedeEveryNetworkRequest() throws Exception {
         try(TestHttpsServer server=TestHttpsServer.start()) {
             JwtAccessTokenValidator validator=JwtAccessTokenValidator.withIssuer(server.getBaseUri().toString()).expectedAudiences(Set.of(AUD)).httpClient(TestTls.httpClient()).build();
             Map<String,String> c=claims(server.getBaseUri().toString());
-            List<String> bad=new ArrayList<>(List.of("broken",token(c,"JWT"),TestJws.withAlgorithm(TestJws.Algorithm.RS256).typ("at+jwt").headerMember("jku","\"https://evil.example\"").payload("{}").sign(TestJwk.Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()),
+            List<String> bad=new ArrayList<>(List.of("broken",token(c,"JWT"),TestJws.withAlgorithm(TestJws.Algorithm.RS256).typ("at+jwt").headerMember("jwk","{}").payload("{}").sign(TestJwk.Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()),
                     TestJws.withAlgorithm(TestJws.Algorithm.RS256).typ("at+jwt").headerMember("crit","[]").payload("{}").sign(TestJwk.Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()),
                     TestJws.builder().alg("none").typ("at+jwt").payload("{}").withSignature(new byte[0])));
             String valid=token(c,"at+jwt");bad.add(valid.substring(0,valid.lastIndexOf('.')+1)+"AQ");

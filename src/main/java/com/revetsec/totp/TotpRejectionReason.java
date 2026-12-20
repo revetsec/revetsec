@@ -28,11 +28,11 @@ public enum TotpRejectionReason {
     INVALID_CODE,
     /** No active factor exists for this account. */
     NOT_ENROLLED,
-    /** Initial enrollment cannot replace an active factor. */
+    /** Initial enrollment or an import cannot replace an active factor. */
     ALREADY_ENROLLED,
     /** The pending enrollment was absent or expired. */
     ENROLLMENT_NOT_FOUND,
-    /** A pending enrollment already exists or its generation changed. */
+    /** A pending enrollment already exists, also for an import, or its generation changed. */
     ENROLLMENT_CONFLICT,
     /** The approved factor generation is no longer current. */
     FACTOR_MISMATCH,

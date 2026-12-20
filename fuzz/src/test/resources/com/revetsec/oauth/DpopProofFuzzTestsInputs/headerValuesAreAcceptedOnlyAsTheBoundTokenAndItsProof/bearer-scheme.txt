@@ -1,0 +1,2 @@
+Bearer @TOKEN@
+@PROOF@

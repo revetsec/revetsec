@@ -153,7 +153,7 @@ If-Match and If-None-Match accept absent fields, an isolated wildcard, or valid 
 
 Discovery emits Schema, ResourceType and ServiceProviderConfig representations, including required capability subfields, disabled Bulk and RFC 9865 pagination metadata. Unknown schema/type returns 404; discovery filters return 403. The host owns GET-only routing and 405 handling. Schema descriptors reflect primary RFC text and selected errata with their actual status; reported or held proposals are not described as verified corrections.
 
-Strict compatibility is the default. Explicit relaxations used by these operations include the boolean strings `"true"` and `"false"` in any ASCII letter case (Microsoft Entra ID sends `"False"` to disable a user), narrow post-ValuePath subattribute comparisons rewritten into the same element predicate, inferred missing extension declarations, ignored undeclared schema URIs and ignored unknown attributes. Broader preset features pertaining to PATCH are reserved for its implementation. Scalar complex conversion remains outside the Entra preset. Observer events report fixed operation/outcome/feature names and never request values or exceptions.
+Strict compatibility is the default. Explicit relaxations used by these operations include the boolean strings `"true"` and `"false"` in any ASCII letter case (Microsoft Entra ID sends `"False"` to disable a user), narrow post-ValuePath subattribute comparisons rewritten into the same element predicate, inferred missing extension declarations, ignored undeclared schema URIs and ignored unknown attributes. The Entra preset also reads the manager shapes that Entra sends, and ignores a role's `displayName` and nulls for extension attributes outside their extension object; see [Entra manager, role and null values](#entra-manager-role-and-null-values). Observer events report fixed operation/outcome/feature names and never request values or exceptions.
 
 Queries, selections and parsed resources, including resource copies, retain private registration and compatibility provenance. A base-URI-only copy can reuse them. A copy with changed compatibility requires fresh parsing; a relaxed result cannot be rendered through a stricter provider. Trusted application-authored resource construction is deliberate data construction, not a request or authorization proof. Builders and copiers perform no I/O or callbacks; null setters restore their documented defaults.
 
@@ -165,7 +165,7 @@ Enable `patchSupported(true)` only for application routes that implement PATCH, 
 
 Paths bind to the selected resource schema without using collection query filter policy. Filtered paths address one multi-valued complex attribute, a bound same-element predicate and an optional child suffix. Conditional paths for simple arrays remain deferred. Hidden selector fields reject. A writable `returned:never` attribute such as password can still be supplied as a write, including a filtered child target selected by public fields; rendering always removes it. A hidden field cannot itself be used in the predicate. Nonempty ADD to an entirely returned-never multivalued attribute is refused because its values have no public deduplication identity. INTEGER values retain JSON lexical evidence, so fraction or exponent forms reject before a parsed request is published.
 
-`applyPatchResult(current, patch)` transforms an operation-private candidate in request order and publishes a result only after all operations and final required/schema checks succeed. Any rejection leaves `current` untouched. Add sets scalar fields, merges supplied complex children and appends absent multi-values using schema-aware matching. Replace merges supplied complex children while retaining omitted children, and whole-array replacement follows the supplied sequence. Read-only writes reject; assigned immutable values cannot change. Optional-field removal clears the field. Removing a required field or its last assigned value rejects at that operation with mutability; a later operation cannot restore it to rescue the request. A filtered remove with no matches is a successful no-op; filtered add or replace with no matches returns `noTarget` in strict mode. Adding an empty array is a no-op. Explicit primary updates clear other primaries, and introduced extension values update `schemas`.
+`applyPatchResult(current, patch)` transforms an operation-private candidate in request order and publishes a result only after all operations and final required/schema checks succeed. Any rejection leaves `current` untouched. Add sets scalar fields, merges supplied complex children and appends absent multi-values using schema-aware matching. Replace on a complex attribute merges supplied children while retaining omitted children, whole-array replacement follows the supplied sequence, and a path that ends at a value filter [replaces each selected value](#replace-the-values-a-filter-selects). Read-only writes reject; assigned immutable values cannot change. Optional-field removal clears the field. Removing a required field or its last assigned value rejects at that operation with mutability; a later operation cannot restore it to rescue the request. A filtered remove with no matches is a successful no-op; filtered add or replace with no matches returns `noTarget` in strict mode. Adding an empty array is a no-op. Explicit primary updates clear other primaries, and introduced extension values update `schemas`.
 
 Complex-array ADD identity excludes read-only and returned-never children, including all write-only children. Hidden values never reach the application string comparator for deduplication. A duplicate ADD preserves the existing record, including its hidden fields; use a separately authorized explicit update for a credential change. A supplied immutable hidden child on a duplicate ADD is refused even if identical, so success/failure cannot test its stored value. These rules do not make other secret writes constant-time or authorize exposing internal candidate fields, `isModified()` or detailed errors remotely. Applications own fixed safe responses and credential policy. Unsupported nested custom complex definitions still reject at registration.
 
@@ -173,7 +173,7 @@ The application authorizes `getRequestedAttributePaths()` even for no-op attempt
 
 The implemented compatibility matrix is narrow and explicitly selected. Entra operation-name casing is normalized; remove-with-value accepts only nonempty ID-only standard Group `members` arrays and never turns an empty selection into remove-all. Dotted or qualified no-path value keys require their named feature; a normal registered extension object is accepted in strict mode. Its child keys must be local: colons always reject before schema qualification, including with path compatibility enabled. Dotted local children retain their explicit compatibility requirement. Entra upsert applies only to add/replace on the shared builtin User schema, with a single `type eq "literal"` selector and a nonempty string. The path is `emails[type eq "literal"].value`, `phoneNumbers[type eq "literal"].value`, or `addresses[type eq "literal"]` followed by `.formatted`, `.streetAddress`, `.locality`, `.region`, `.postalCode` or `.country`. When nothing matches, it creates one value with that type and sub-attribute, and leaves `primary` unset. Later operations in the same request find the new value through the configured `ScimStringMatching`, so several `addresses[type eq "work"]` fields form one address. Roles, entitlements, group members, extension attributes and every other attribute keep `noTarget`, and remove never creates a value. An equal rebuilt User retains the conservative `noTarget` result for this optional shortcut. Okta identical-ID echo applies only to no-path add/replace containing the current exact ID; direct ID writes and changed IDs still reject. The Okta preset also selects `PATCH_GROUP_MEMBER_DISPLAY_IGNORED`: standard Group member object merges ignore only supplied `display`, retaining saved display for existing members and omitting it for new members. Input shape/size validation and supplied/requested provenance remain. Strict and Entra profiles, custom lookalikes, direct display child writes and other protected fields retain their refusal rules. Each used relaxation emits its fixed observer feature once per public operation.
 
-`reduceMembershipPatchResult(patch)` prepares ordered ID steps for the standard Group schema without loading membership. It recognizes ID-only member add/replace arrays, exact `members[value eq "id"]` removal and whole-members removal. Only absent or null `$ref` may be discarded. Non-null reference, display/type/other metadata, complex selectors, filtered replacement, child writes and mixed no-path member objects require full evaluation. Duplicate-ID replacement and reconstructed custom Group schemas also use this conservative fallback. Steps retain original zero-based operation indexes and input ID order. Their kinds are `ADD_IDS`, `REMOVE_IDS`, `CLEAR` and `REPLACE_IDS`; nonmember operations remain in an optional bound request with their original indexes.
+`reduceMembershipPatchResult(patch)` prepares ordered ID steps for the standard Group schema without loading membership. It recognizes ID-only member add/replace arrays, exact `members[value eq "id"]` removal and whole-members removal. An absent or null `$ref` may be discarded. So may `display` when `PATCH_GROUP_MEMBER_DISPLAY_IGNORED` is enabled, as in the Okta preset: full evaluation drops it under the same feature, and a reduced request that contained one reports the feature to the observer. Without that feature `display` requires full evaluation, which refuses it. Non-null reference, type/other metadata, complex selectors, filtered replacement, child writes and mixed no-path member objects require full evaluation. Duplicate-ID replacement and reconstructed custom Group schemas also use this conservative fallback. Steps retain original zero-based operation indexes and input ID order. Their kinds are `ADD_IDS`, `REMOVE_IDS`, `CLEAR` and `REPLACE_IDS`; nonmember operations remain in an optional bound request with their original indexes.
 
 For the standard Enterprise User extension, changing or clearing `manager.value` clears the old
 read-only `manager.displayName`. An inherited `$ref` also clears unless this PATCH request
@@ -196,17 +196,21 @@ The [`SokletScim`](https://soklet.javadoc.revetsec.com/com/revetsec/soklet/Sokle
 Full PUT and PATCH evaluation use operation-local ordered indexes for standard Group members.
 PUT reconciles assigned survivors by exact ID; PATCH add preserves
 existing order/metadata, replacement follows incoming order, and the selected remove-with-value
-profile uses indexed ID membership. Lookup order never determines output sequence. Indexing
-is rebuilt against each operation's current draft, so remove/re-add does not revive old metadata
+profile uses indexed ID membership. Consecutive `remove` operations on `members[value eq "id"]`
+share one pass over the group, with the same result as applying them one at a time. Lookup order
+never determines output sequence. Indexing
+is rebuilt against the current draft of each operation, or of each such run of removals, so remove/re-add does not revive old metadata
 and later operations see earlier changes. Retained immutable type/reference and read-only data
 still go through their existing merge checks, including on add-existing; no positional transfer
 of metadata to unrelated IDs is allowed.
 
 Index construction, stable-ID classification, each key lookup/insertion, copying, merging,
-validation and diff all consume the operation's same work budget. Key operations reserve work
-before accessing the ordered tree, scaled by both key length and a conservative red-black-tree
-height bound. The identity join uses logarithmic lookup rather than pairwise scans and is not
-sensitive to Java string-hash collisions. Index memory is bounded by admitted input/snapshot
+validation and diff all consume the operation's same work budget. The ordered tree compares
+Java string hashes first, for one unit, and reads characters only when two hashes are equal, for
+two units per character. So the cost does not depend on how long a prefix IDs share, and
+time-ordered IDs such as UUIDv7 cost the same as random ones. The identity join uses logarithmic
+lookup rather than pairwise scans. A client that chooses IDs with colliding hashes pays for the
+characters they make the tree read, and lookups stay logarithmic. Index memory is bounded by admitted input/snapshot
 sizes and the work budget; it is private and discarded on refusal. PATCH keeps its generic
 equivalence path for Group records without stable IDs; custom-schema array rules are unchanged.
 
@@ -225,11 +229,85 @@ consumption use the same work budget; references/types remain exact strings rath
 or case equivalence. The anonymous tuple rule applies only to standard Group PUT, not custom
 schemas, PATCH equivalence or keyed membership reducers.
 
-The default 4,000,000-unit work limit and every body/node/output cap remain unchanged. Focused
-qualification covers representative 3,000-member operations at that default and 4,000-member
-operations at the existing configurable 10,000,000-unit maximum, including protected metadata.
-These are workload profiles, not a guarantee that every body of that cardinality fits: long IDs,
-multiple operations, metadata, normalization and output have additional costs. A body/node cap
+### Replace the values a filter selects
+
+A `replace` whose path ends at the filter, such as `addresses[type eq "work"]`, puts the supplied value in the place of every matching value, as [RFC 7644 section 3.5.2.3](https://www.rfc-editor.org/rfc/rfc7644.html#section-3.5.2.3) describes. A field that the new value omits is gone. Only these fields of the old value stay:
+
+- assigned read-only and immutable sub-attributes; a supplied immutable value must equal the stored one, and a supplied read-only value is refused, both with `mutability`;
+- an omitted sub-attribute that the filter fixes by equality, so that the value still matches the path that selected it. Here that is `type`. An `eq` comparison fixes a single-valued sub-attribute when it is the whole filter or is joined to the rest with `and`. Comparisons under `or` or `not`, other operators and `eq null` fix nothing. The stored spelling is kept, and a supplied value, including null, wins.
+
+```json
+{
+  "op": "replace",
+  "path": "addresses[type eq \"work\"]",
+  "value": {"streetAddress": "1 Rue de Rivoli", "locality": "Paris", "country": "FR"}
+}
+```
+
+The stored work address then holds `type`, `streetAddress`, `locality` and `country`. An earlier `region`, `postalCode`, `formatted` or `primary` is gone. Other effects to know about:
+
+- The value loses `primary` unless the request supplies it or the filter is `primary eq true`. A supplied `"primary": true` clears the flag on the other values.
+- When several values match, each is replaced, so they can become equal. If the request supplies `"primary": true`, the last match keeps it.
+- Write-only sub-attributes of a custom schema are dropped like other omitted fields. The client cannot read them back, so change one field through its own path instead.
+- Leaving out a required sub-attribute is refused with `invalidValue`, unless the filter fixes it.
+- `getRequestedAttributePaths()` names the attribute, the selector's fields and the supplied fields. The cleared fields appear in `getModifiedAttributePaths()`, as they do for a filtered `remove`.
+
+To change some fields and keep the rest, use `add` with the same path, or name the field: `addresses[type eq "work"].locality`. Neither behavior depends on a compatibility feature, and no preset creates a whole value that does not exist: without a match the result is `noTarget`.
+
+### Entra manager, role and null values
+
+Three features of the Microsoft Entra ID preset cover a few attributes. Strict mode and the Okta preset refuse all of these shapes.
+
+`ENTERPRISE_MANAGER_SHAPES` applies only to `manager` of the standard Enterprise User extension, in create, replacement and PATCH values. `Operations` and stored resources always hold the ordinary form:
+
+| Sent value | Read as |
+| --- | --- |
+| `"u9"` | `{"value": "u9"}` |
+| `[{"value": "u9", "$ref": "../Users/u9"}]` (exactly one object) | The object itself |
+| `""`, or `{"value": ""}` whose other members are absent, null or empty strings | null: the manager is removed |
+
+An empty array, an array of strings or of several objects, and an empty `value` next to a nonempty `$ref` or `displayName` are still refused. So is an empty string at the path `manager.value`. The feature also accepts the PATCH path `manager` without its schema URI, for every operation, when the core schema and the other registered extensions define no attribute of that name. `getRequestedAttributePaths()` then holds the qualified path, so authorization rules need no second spelling. `manager.value` and other extension attributes still need the URI. Check that the manager exists, and treat a removed manager as a real change, because the shape alone says nothing about who may set it.
+
+`ROLE_DISPLAY_NAME_IGNORED` drops `displayName` from a `roles` value on the standard User schema, as in Microsoft's example for app roles. SCIM defines `display`, not `displayName`. The role must have a nonempty `value`, which is kept as sent and is what your application should grant from. A role without a `value` is refused, because the display name might be all that says which role was meant. Other unknown fields of a role, and `displayName` on `entitlements` or any other attribute, are refused unless you select the much wider `IGNORE_UNKNOWN_ATTRIBUTES`.
+
+`TOP_LEVEL_EXTENSION_NULLS_IGNORED` covers create and replacement bodies. Microsoft's example of a create request has `"department": null` and `"manager": null` at the top level, next to `userName`, although both belong to the Enterprise User extension. The preset ignores such a null when a registered extension of the resource type declares the name. It has no effect: the extension object alone decides the value, and a replacement clears an omitted `department` as it always does. A value other than null is refused with `invalidValue`, because the top level does not say which schema it is for. If Entra sends one, name the attribute with its schema in the attribute mapping, such as `urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department`.
+
+### Group sizes at the default limits
+
+These are the approximate largest groups that each operation accepts with the Okta preset and every
+default limit, including the 4,000,000-unit work limit. A larger group gets a 413 `requestTooLarge`
+error and stays unchanged. The sizes are the same for random (UUIDv4) and time-ordered (UUIDv7)
+member IDs. "Full members" also store an absolute `$ref` of about 75 characters, a `type` and a
+short `display`.
+
+| Operation | Stored members hold `value` only | Stored full members |
+| --- | --- | --- |
+| Add one member, with `reduceMembershipPatchResult` | Any size | Any size |
+| Remove 50 members in one PATCH, with `reduceMembershipPatchResult` | Any size | Any size |
+| Add one member, with `applyPatchResult` | 55,000 | 21,000 |
+| Remove 50 members in one PATCH, with `applyPatchResult` | 65,000 | 22,000 |
+| Remove 50 members and add one in one PATCH, with `applyPatchResult` | 50,000 | 20,500 |
+| Add 50 members in 50 separate operations, with `applyPatchResult` | 5,000 | 4,500 |
+| Replace every member, with `reduceMembershipPatchResult` | 14,000 supplied | 14,000 supplied |
+| Replace every member with PUT, with `parseReplacementResult` | 12,500 | 6,500 |
+| Replace every member with PATCH, with `applyPatchResult` | 10,000 | 5,500 |
+
+Each supplied member holds a 36-character `value` and a 12-character `display`. Longer IDs or
+references, more metadata and more operations lower these sizes. Raising `maximumWorkUnits` to its
+10,000,000 maximum raises the `applyPatchResult` and PUT sizes by about 2.5 times, if the other
+limits allow the request and the stored resource.
+
+Full evaluation reads the whole stored group, because it checks every member of the final
+candidate even when the request adds one. That cost grows with the group, and no index removes it.
+Reduction never reads the stored group, so its cost depends only on the request. If your groups can
+approach these sizes, store membership as rows keyed by group and member ID, call
+`reduceMembershipPatchResult` first for every Group PATCH, and load the group for
+`applyPatchResult` only when the result is `RequiresFullEvaluation`.
+
+Consecutive removals share one pass over the group, but each separate `add` operation makes its
+own. Where you control the client, put the members to add into one `add` operation.
+
+These sizes are not a guarantee that every body of that cardinality fits. A body/node cap
 is independent of remaining work; the accounting model above and application workload profiles
 determine admission. Input/mutation work exhaustion returns fixed `requestTooLarge` without a
 partial candidate; response preparation has its fixed response-size/work error. Storage commit,

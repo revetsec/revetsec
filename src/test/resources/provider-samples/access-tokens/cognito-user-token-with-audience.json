@@ -1,0 +1,24 @@
+{
+  "issuer": "https://idp.example/us-east-1_Sample",
+  "audience": "https://api.example",
+  "untypedAccessTokens": true,
+  "requiredClaimValues": {"token_use": "access"},
+  "header": {"kid": "key", "alg": "RS256"},
+  "claims": {
+    "sub": "11111111-2222-4333-8444-555555555555",
+    "device_key": "sample-device",
+    "iss": "https://idp.example/us-east-1_Sample",
+    "client_id": "sampleclient",
+    "origin_jti": "sample-origin",
+    "event_id": "sample-event",
+    "token_use": "access",
+    "scope": "openid profile",
+    "auth_time": 1797422340,
+    "exp": 1797426000,
+    "iat": 1797422400,
+    "jti": "sample-jti",
+    "username": "sample-user",
+    "aud": "https://api.example"
+  },
+  "scopes": ["openid", "profile"]
+}

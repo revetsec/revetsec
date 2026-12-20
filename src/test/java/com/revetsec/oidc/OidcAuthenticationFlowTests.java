@@ -341,7 +341,7 @@ final class OidcAuthenticationFlowTests {
 	}
 
 	@Test
-	void normalCompletionResolvesRemoteKeysOnlyAfterTokenPost() throws Exception {
+	void normalCompletionLoadsRemoteKeysBeforeTheTokenPost() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			java.util.concurrent.atomic.AtomicInteger verified = new java.util.concurrent.atomic.AtomicInteger();
 			java.util.concurrent.atomic.AtomicInteger completed = new java.util.concurrent.atomic.AtomicInteger();
@@ -353,7 +353,7 @@ final class OidcAuthenticationFlowTests {
 			respond(server, "/jwks", 200, "application/json", TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).kid("key").alg("RS256").toKeySetJson());
 			assertEquals(0, server.getRequests().size()); assertInstanceOf(OidcAuthenticationResult.Succeeded.class, client.completeAuthenticationResult(callback(redirect), sealed(redirect), CALLBACK)).getAuthentication();
 			assertEquals(1, verified.get()); assertEquals(1, completed.get());
-			assertEquals(List.of("/token", "/jwks"), server.getRequests().stream().map(request -> request.getUri().getPath()).toList());
+			assertEquals(List.of("/jwks", "/token"), server.getRequests().stream().map(request -> request.getUri().getPath()).toList());
 		}
 	}
 
@@ -372,10 +372,12 @@ final class OidcAuthenticationFlowTests {
 					.totalDeadline(Duration.ofSeconds(1)).observer(slow).build();
 			AuthorizationRedirect redirect = client.beginAuthentication();
 			respond(server, "/token", 200, "application/json", response(sign(claims(server, nonce(redirect)), false), "Bearer"));
+			// The key set loaded before the exchange lacks the token's key, so verification wants to refresh it.
+			respond(server, "/jwks", 200, "application/json", TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_3072).kid("other").alg("RS256").toKeySetJson());
 			JwksUnavailableException failure = assertThrows(JwksUnavailableException.class,
 					() -> client.completeAuthenticationResult(callback(redirect), sealed(redirect), CALLBACK));
-			assertEquals(com.revetsec.ErrorCategory.TRANSPORT, failure.getCategory());
-			assertEquals(1, server.getHitCount("/token")); assertEquals(0, server.getHitCount("/jwks"));
+			assertEquals(JwksUnavailableException.Reason.NETWORK_FAILURE, failure.getReason());
+			assertEquals(1, server.getHitCount("/token")); assertEquals(1, server.getHitCount("/jwks"));
 			assertRedacted(failure.toString(), List.of(ACCESS, REFRESH, CODE, nonce(redirect)));
 		}
 	}
@@ -512,8 +514,7 @@ final class OidcAuthenticationFlowTests {
 			claims.remove("nonce");
 			String tokens = response(sign(claims, false), "bearer");
 			var grant = beginDevice(server, client);
-			// Credentials beside an error are never released.
-			respond(server, "/token", 200, "application/json", "{\"error\":\"authorization_pending\"" + details + "," + tokens.substring(1));
+			respond(server, "/token", 200, "application/json", "{\"error\":\"authorization_pending\"" + details + "}");
 			assertEquals(DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING,
 					assertInstanceOf(OidcDevicePollResult.Retryable.class, pollWhenDue(grant)).getReason());
 			respond(server, "/token", 200, "application/json", tokens.substring(0, tokens.length() - 1) + ",\"scope\":\"\"}");
@@ -523,8 +524,14 @@ final class OidcAuthenticationFlowTests {
 			assertEquals(Set.of(), authentication.getTokens().getGrantedScopes().orElseThrow());
 
 			var denied = beginDevice(server, client);
-			respond(server, "/token", 200, "application/json", "{\"error\":\"access_denied\"," + tokens.substring(1));
+			respond(server, "/token", 200, "application/json", "{\"error\":\"access_denied\"}");
 			assertEquals(OAuthEndpointError.ACCESS_DENIED, assertInstanceOf(OidcDevicePollResult.Rejected.class, pollWhenDue(denied)).getError());
+			// Credentials beside an error are never released, and the contradictory answer finishes the grant.
+			var contradictory = beginDevice(server, client);
+			respond(server, "/token", 200, "application/json", "{\"error\":\"authorization_pending\"," + tokens.substring(1));
+			assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED,
+					assertThrows(OAuthResponseException.class, () -> pollWhenDue(contradictory)).getReason());
+			assertInstanceOf(OidcDevicePollResult.Closed.class, contradictory.pollResult());
 			var expired = beginDevice(server, client);
 			respond(server, "/token", 200, "application/json", "{\"error\":\"expired_token\"}");
 			assertEquals(DeviceTokenPollResult.Reason.EXPIRED, assertInstanceOf(OidcDevicePollResult.Closed.class, pollWhenDue(expired)).getReason());
@@ -570,6 +577,7 @@ final class OidcAuthenticationFlowTests {
 				var claims = claims(server, "unused");
 				claims.remove("nonce");
 				respond(server, "/token", 200, "application/json", response(sign(claims, false), "Bearer"));
+				respond(server, "/jwks", 200, "application/json", TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).kid("key").alg("RS256").toKeySetJson());
 				var failure = assertThrows(OAuthConfigurationException.class, () -> pollWhenDue(grant));
 				assertEquals(OAuthException.Reason.CLOCK_UNAVAILABLE, failure.getReason());
 				assertNull(failure.getCause());
@@ -578,7 +586,7 @@ final class OidcAuthenticationFlowTests {
 				assertEquals(DeviceTokenPollResult.Reason.FINISHED,
 						assertInstanceOf(OidcDevicePollResult.Closed.class, grant.pollResult()).getReason());
 				assertEquals(1, server.getHitCount("/token"));
-				assertEquals(0, server.getHitCount("/jwks"));
+				assertEquals(scenario.remoteKeys() ? 1 : 0, server.getHitCount("/jwks"));
 			}
 		}
 	}

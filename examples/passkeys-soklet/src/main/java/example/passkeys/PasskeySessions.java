@@ -39,6 +39,7 @@ final class PasskeySessions {
     static final String COOKIE = "__Host-RevetsecPasskeyDemo";
     private static final Duration LIFETIME = Duration.ofMinutes(10);
     private static final Duration STEP_UP_LIFETIME = Duration.ofMinutes(1);
+    private static final Duration UPGRADE_LIFETIME = Duration.ofMinutes(1);
     private static final SecureRandom RANDOM = new SecureRandom();
     private final @NonNull Map<@NonNull String, @NonNull Session> entries = new LinkedHashMap<>();
     private final @NonNull Clock clock;
@@ -66,7 +67,7 @@ final class PasskeySessions {
             if (oldestAnonymous == null) throw new IllegalStateException("Session capacity reached");
             this.entries.remove(oldestAnonymous);
         }
-        Session session = fresh(false);
+        Session session = fresh(false, false);
         this.entries.put(session.id, session);
         return session;
     }
@@ -82,9 +83,49 @@ final class PasskeySessions {
     }
 
     synchronized @NonNull Session rotate(@NonNull Session previous, boolean authenticated) {
+        return replace(previous, fresh(authenticated, false));
+    }
+
+    /** The password was correct and the account's second factor is still missing. Nobody is signed in yet. */
+    synchronized @NonNull Session awaitSecondFactor(@NonNull Session previous) {
+        return replace(previous, fresh(false, true));
+    }
+
+    /**
+     * The passkey was accepted and the password is still missing. Nobody is signed in yet. The sealed sign-in is plain
+     * text that opens only with this binding, so a session store that several nodes share could hold both.
+     */
+    synchronized @NonNull Session awaitPassword(@NonNull Session previous, @NonNull String sealedSignIn,
+            @NonNull OperationBinding binding) {
+        return replace(previous, fresh(false, false, sealedSignIn, binding));
+    }
+
+    /** Call this only when every factor of the account was checked. It permits one automatic passkey creation. */
+    synchronized @NonNull Session signedInWithPassword(@NonNull Session previous) {
+        Session session = replace(previous, fresh(true, false));
+        session.upgradeBefore = this.clock.instant().plus(UPGRADE_LIFETIME);
+        return session;
+    }
+
+    synchronized boolean mayUpgrade(@NonNull Session session) {
+        return currentAuthenticated(session) && session.upgradeBefore != null
+                && this.clock.instant().isBefore(session.upgradeBefore);
+    }
+
+    synchronized boolean takeUpgrade(@NonNull Session session) {
+        boolean permitted = mayUpgrade(session);
+        session.upgradeBefore = null;
+        return permitted;
+    }
+
+    /** Ends every other session, for example after the password changed. */
+    synchronized void endOthers(@NonNull Session kept) {
+        this.entries.values().removeIf(session -> session != kept);
+    }
+
+    private @NonNull Session replace(@NonNull Session previous, @NonNull Session replacement) {
         cleanup();
         if (this.entries.get(previous.id) != previous) throw new IllegalStateException("Session expired");
-        Session replacement = fresh(authenticated);
         this.entries.remove(previous.id);
         this.entries.put(replacement.id, replacement);
         return replacement;
@@ -214,9 +255,14 @@ final class PasskeySessions {
                 .sameSite(ResponseCookie.SameSite.STRICT).maxAge(LIFETIME).build();
     }
 
-    private @NonNull Session fresh(boolean authenticated) {
-        return new Session(randomId(), randomId(), OperationBinding.fresh(),
-                this.clock.instant().plus(LIFETIME), authenticated, this.accountHandle);
+    private @NonNull Session fresh(boolean authenticated, boolean passwordVerified) {
+        return fresh(authenticated, passwordVerified, null, OperationBinding.fresh());
+    }
+
+    private @NonNull Session fresh(boolean authenticated, boolean passwordVerified,
+            @Nullable String sealedSignIn, @NonNull OperationBinding binding) {
+        return new Session(randomId(), randomId(), binding, this.clock.instant().plus(LIFETIME),
+                authenticated, passwordVerified, sealedSignIn, this.accountHandle);
     }
 
     private void cleanup() {
@@ -255,17 +301,24 @@ final class PasskeySessions {
         final @NonNull OperationBinding binding;
         final @NonNull Instant expiresAt;
         final boolean authenticated;
+        /** One factor of an unfinished sign-in: the password, or the passkey that still needs the password. */
+        final boolean passwordVerified;
+        final @Nullable String sealedSignIn;
         private final byte @NonNull [] accountHandle;
         private @Nullable PendingAction pending;
         private @Nullable AuthorizedAction grant;
+        private @Nullable Instant upgradeBefore;
 
         private Session(@NonNull String id, @NonNull String csrf, @NonNull OperationBinding binding,
-                @NonNull Instant expiresAt, boolean authenticated, byte @NonNull [] accountHandle) {
+                @NonNull Instant expiresAt, boolean authenticated, boolean passwordVerified,
+                @Nullable String sealedSignIn, byte @NonNull [] accountHandle) {
             this.id = id;
             this.csrf = csrf;
             this.binding = binding;
             this.expiresAt = expiresAt;
             this.authenticated = authenticated;
+            this.passwordVerified = passwordVerified;
+            this.sealedSignIn = sealedSignIn;
             this.accountHandle = accountHandle.clone();
         }
 

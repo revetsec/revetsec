@@ -60,6 +60,7 @@ import org.w3c.dom.Node;
 public final class SamlServiceProvider {
     private static final @NonNull String XML_DSIG_SECURE_VALIDATION =
             "org.jcp.xml.dsig.secureValidation";
+    private static final @NonNull String XML_ENCRYPTION = "http://www.w3.org/2001/04/xmlenc#";
     private final @NonNull String entityId;
     private final @NonNull URI assertionConsumerServiceUrl;
     private final @Nullable URI singleLogoutServiceUrl;
@@ -357,8 +358,14 @@ public final class SamlServiceProvider {
 
     /**
      * Validates a signed IdP-initiated HTTP-Redirect LogoutRequest. A successful result only
-     * identifies sessions; the application remains responsible for ending them. A request whose
-     * NameID is encrypted is rejected, so configure the IdP to send it unencrypted.
+     * identifies sessions; the application remains responsible for ending them.
+     * <p>
+     * An encrypted NameID ({@code EncryptedID}) is decrypted with the SP's decryption credentials,
+     * under the same algorithm rules as an encrypted assertion, and the result has the same form as
+     * for a plain NameID. Decryption runs only after the signature and every other message check have
+     * passed and the replay cache has recorded the request ID. A request that fails to decrypt is
+     * rejected and stays recorded, so the IdP must send a new request. An SP without a decryption
+     * credential rejects every request with an encrypted NameID.
      *
      * @param message parsed raw-query Redirect message
      * @param identityProvider approved IdP connection
@@ -393,7 +400,8 @@ public final class SamlServiceProvider {
     /**
      * Validates an IdP-initiated POST LogoutRequest whose XML signature covers its exact root.
      * The application matches the checked session fields and ends only matching local sessions.
-     * A request whose NameID is encrypted is rejected, so configure the IdP to send it unencrypted.
+     * An encrypted NameID is handled as for
+     * {@link #acceptLogoutRequestResult(SamlRedirectBindingMessage, SamlIdentityProvider)}.
      *
      * @param message parsed logout form message
      * @param identityProvider approved IdP connection
@@ -446,10 +454,12 @@ public final class SamlServiceProvider {
             return SamlLogoutRequestResult.Rejected.INSTANCE;
         if (root.hasAttributeNS(null, "NotOnOrAfter")) {
             Instant expires = SamlDateTime.parse(root.getAttributeNS(null, "NotOnOrAfter"));
-            if (expires == null || !now.isBefore(expires)) return SamlLogoutRequestResult.Rejected.INSTANCE;
+            // Only narrows the age window above, so replayExpiry outlives it at any configured skew.
+            Instant latest = expires == null ? null : plus(expires, clockSkew);
+            if (latest == null || !now.isBefore(latest)) return SamlLogoutRequestResult.Rejected.INSTANCE;
         }
         Element issuer = null;
-        Element nameId = null;
+        Element subject = null;
         List<String> sessionIndexes = new ArrayList<>();
         int phase = 0;
         boolean signatureSeen = false;
@@ -472,11 +482,9 @@ public final class SamlServiceProvider {
                 issuer = element;
                 phase = 1;
             } else if (SamlResponseStructure.ASSERTION.equals(element.getNamespaceURI())
-                    && "NameID".equals(element.getLocalName())) {
-                if (phase != 1 || !SamlResponseSemantics.scalarDeclarationAllowed(element,
-                        SamlResponseStructure.ASSERTION, "NameIDType"))
-                    return SamlLogoutRequestResult.Rejected.INSTANCE;
-                nameId = element;
+                    && ("NameID".equals(element.getLocalName()) || "EncryptedID".equals(element.getLocalName()))) {
+                if (phase != 1) return SamlLogoutRequestResult.Rejected.INSTANCE;
+                subject = element;
                 phase = 2;
             } else if (SamlResponseStructure.PROTOCOL.equals(element.getNamespaceURI())
                     && "SessionIndex".equals(element.getLocalName())) {
@@ -489,20 +497,14 @@ public final class SamlServiceProvider {
                 sessionIndexes.add(value);
             } else return SamlLogoutRequestResult.Rejected.INSTANCE;
         }
-        if (signatureSeen != enveloped || issuer == null || nameId == null || !identityProvider.getEntityId().equals(textOnly(issuer)))
+        if (signatureSeen != enveloped || issuer == null || subject == null || !identityProvider.getEntityId().equals(textOnly(issuer)))
             return SamlLogoutRequestResult.Rejected.INSTANCE;
         String format = issuer.getAttributeNS(null, "Format");
         if (!format.isEmpty() && !"urn:oasis:names:tc:SAML:2.0:nameid-format:entity".equals(format))
             return SamlLogoutRequestResult.Rejected.INSTANCE;
-        String name = textOnly(nameId);
-        if (name == null || name.isEmpty() || name.length() > 4096)
-            return SamlLogoutRequestResult.Rejected.INSTANCE;
-        String nameFormat = optionalNameIdField(nameId, "Format");
-        String nameQualifier = optionalNameIdField(nameId, "NameQualifier");
-        String spQualifier = optionalNameIdField(nameId, "SPNameQualifier");
-        String spProvidedId = optionalNameIdField(nameId, "SPProvidedID");
-        if (longField(nameFormat) || longField(nameQualifier) || longField(spQualifier)
-                || longField(spProvidedId))
+        boolean encrypted = "EncryptedID".equals(subject.getLocalName());
+        SamlNameId nameId = encrypted ? null : logoutNameId(subject);
+        if (encrypted ? decryptionCredentials.isEmpty() || !encryptedIdShapeAllowed(subject) : nameId == null)
             return SamlLogoutRequestResult.Rejected.INSTANCE;
         String replayKey;
         try { replayKey = logoutReplayKey(identityProvider, SamlRedirectBindingMessage.Kind.REQUEST, id); }
@@ -517,9 +519,48 @@ public final class SamlServiceProvider {
             return SamlLogoutRequestResult.Rejected.INSTANCE;
         if (mark != SamlReplayCache.MarkResult.MARKED)
             return SamlLogoutRequestResult.Unavailable.INSTANCE;
+        if (encrypted) {
+            // Admission comes first, so a captured message buys private-key work at most once. The message
+            // signature covered the ciphertext, as a Response signature does for an encrypted assertion.
+            Element decrypted = SamlInboundResponse.openEncryptedId(subject, decryptionKeys(), true,
+                    identityProvider.allowAesCbcEncryption(), random);
+            nameId = decrypted == null ? null : logoutNameId(decrypted);
+        }
+        if (nameId == null) return SamlLogoutRequestResult.Rejected.INSTANCE;
         return new SamlLogoutRequestResult.Accepted(new SamlLogoutRequest(identityProvider.getConnectionId(),
-                entityId, identityProvider.getEntityId(), id, relayState,
-                new SamlNameId(name, nameFormat, nameQualifier, spQualifier, spProvidedId), sessionIndexes));
+                entityId, identityProvider.getEntityId(), id, relayState, nameId, sessionIndexes));
+    }
+
+    /** Applies every logout NameID check, whether the element arrived in plain form or was decrypted. */
+    private static @Nullable SamlNameId logoutNameId(@NonNull Element nameId) {
+        if (!SamlResponseSemantics.scalarDeclarationAllowed(nameId, SamlResponseStructure.ASSERTION, "NameIDType"))
+            return null;
+        String name = textOnly(nameId);
+        if (name == null || name.isEmpty() || name.length() > 4096) return null;
+        String format = optionalNameIdField(nameId, "Format");
+        String nameQualifier = optionalNameIdField(nameId, "NameQualifier");
+        String spQualifier = optionalNameIdField(nameId, "SPNameQualifier");
+        String spProvidedId = optionalNameIdField(nameId, "SPProvidedID");
+        if (longField(format) || longField(nameQualifier) || longField(spQualifier) || longField(spProvidedId))
+            return null;
+        return new SamlNameId(name, format, nameQualifier, spQualifier, spProvidedId);
+    }
+
+    /** An EncryptedID holds one EncryptedData, then any EncryptedKey siblings, and nothing else. */
+    private static boolean encryptedIdShapeAllowed(@NonNull Element encryptedId) {
+        if (!SamlResponseSemantics.scalarDeclarationAllowed(encryptedId,
+                SamlResponseStructure.ASSERTION, "EncryptedElementType")) return false;
+        boolean dataSeen = false;
+        for (Node child = encryptedId.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (!(child instanceof Element element)) {
+                if (!ignorableStructuralNode(child)) return false;
+                continue;
+            }
+            if (!XML_ENCRYPTION.equals(element.getNamespaceURI())
+                    || !(dataSeen ? "EncryptedKey" : "EncryptedData").equals(element.getLocalName())) return false;
+            dataSeen = true;
+        }
+        return dataSeen;
     }
 
     /**
@@ -1062,7 +1103,7 @@ public final class SamlServiceProvider {
         return new SamlAuthenticationResult.StatusReceived(classification, authenticated);
     }
 
-    private static @Nullable String textOnly(@NonNull Element element) {
+    static @Nullable String textOnly(@NonNull Element element) {
         StringBuilder text = new StringBuilder();
         for (Node child = element.getFirstChild(); child != null; child = child.getNextSibling()) {
             if (child.getNodeType() != Node.TEXT_NODE) return null;
@@ -1233,7 +1274,8 @@ public final class SamlServiceProvider {
             return this;
         }
         /**
-         * Configures decryption credentials, including rollover keys.
+         * Configures the credentials that decrypt assertions, the NameID in an assertion and the NameID in
+         * an IdP-initiated logout request, including rollover keys.
          *
          * @param value credentials, or null to clear
          * @return this builder
@@ -1267,7 +1309,8 @@ public final class SamlServiceProvider {
             return this;
         }
         /**
-         * Configures this option.
+         * Sets the allowance for clock differences in the time checks on assertions and logout
+         * messages, including a logout request's {@code NotOnOrAfter}.
          *
          * @param value skew from zero to five minutes, or null for three minutes
          * @return this builder

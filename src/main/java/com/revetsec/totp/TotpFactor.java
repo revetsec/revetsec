@@ -60,7 +60,7 @@ public final class TotpFactor {
      * @since 1.0.0 */
     public @NonNull String getFactorId() { return this.factorId; }
 
-    /** The confirmed enrollment instant.
+    /** The instant at which the enrollment was confirmed, or at which the factor was imported.
      * @return enrolledAt
      * @since 1.0.0 */
     public @NonNull Instant getEnrolledAt() { return this.enrolledAt; }

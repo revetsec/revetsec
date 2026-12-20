@@ -50,6 +50,8 @@ import static java.util.Objects.requireNonNull;
 final class OAuthStoreRecordCodec {
  private static final @NonNull Set<@NonNull String> FIELDS =
    Set.of("schema", "issuer", "key", "version", "retainUntil", "payload");
+ /** Consuming workflows still enforce their configured, usually narrower authorization limits. */
+ private static final @NonNull OAuthServerIngressLimits BOUNDS = new OAuthServerIngressLimits(65536,65536,65536,4096,4096,1024,64,128,128);
  private final @NonNull String issuer;
  private final @NonNull String namespace;
  private final @NonNull StateSealer sealer;
@@ -90,6 +92,10 @@ final class OAuthStoreRecordCodec {
    @NonNull OAuthAuthorizationRecord record) {
   admittedCodec().requireInteractionCapacity(key, retainUntil, record);
  }
+ /** A new grant must still fit after its code, if any, was exchanged and after it was revoked. Performs no sealing or I/O. */
+ void requireGrantCapacity(@NonNull OAuthAuthorizationRecord created) { admittedCodec().requireGrantCapacity(created); }
+ /** A new access token of a client must still fit after its revocation. Performs no sealing or I/O. */
+ void requireClientTokenCapacity(@NonNull OAuthAuthorizationRecord issued) { admittedCodec().requireClientTokenCapacity(issued); }
  /** Normal admission opens only schema two; it supplies no worker-selected time fallback. */
  OAuthStoreRecordCodecV2.@NonNull Opened openAdmitted(@NonNull OAuthStoreEntry entry, @NonNull Clock authorityClock) {
   return admittedCodec().open(entry, authorityClock);
@@ -99,10 +105,9 @@ final class OAuthStoreRecordCodec {
    @NonNull StoreAdmission admission, @NonNull OAuthStoreEntry issuerRootEntry) {
   return admittedCodec().openPermanentFence(entry, admission, issuerRootEntry);
  }
+ @NonNull String oneUsePayload(@NonNull OAuthOneUseAssertion assertion) { return assertion.record(BOUNDS, 1024).toPayload(); }
  private @NonNull OAuthStoreRecordCodecV2 admittedCodec() {
-  // Consuming workflows still enforce their configured, usually narrower authorization limits.
-  OAuthServerIngressLimits bounds = new OAuthServerIngressLimits(65536,65536,65536,4096,4096,1024,64,128,128);
-  return new OAuthStoreRecordCodecV2(this.issuer,this.sealer,this.maximumRecordBytes,bounds,1024);
+  return new OAuthStoreRecordCodecV2(this.issuer,this.sealer,this.maximumRecordBytes,BOUNDS,1024);
  }
  @NonNull OAuthStoreEntry seal(@NonNull OAuthStoreKey key, @NonNull Instant retainUntil,
    @NonNull String payloadJson) {

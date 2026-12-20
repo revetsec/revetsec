@@ -424,6 +424,7 @@ class ScimM11PatchApplicationTests {
                 new BudgetCase(user("\"emails\":[{\"value\":\"a\"},{\"value\":\"b\"}]"),op(0,ScimPatchOperationType.REPLACE,"emails.value","\"new\"")),
                 new BudgetCase(user("\"emails\":[{\"value\":\"a\",\"primary\":true},{\"value\":\"b\"}]"),filtered(0,ScimPatchOperationType.REPLACE,"emails","value eq \"b\"",null,"{\"primary\":true}")),
                 new BudgetCase(user("\"name\":{\"givenName\":\"Ada\"}"),op(0,ScimPatchOperationType.REMOVE,"name.givenName",null)),
+                new BudgetCase(resource(custom,"\"rows\":[{\"code\":\"fixed\",\"note\":\"saved\",\"server\":\"kept\"}]"),filtered(0,ScimPatchOperationType.REPLACE,"rows","code eq \"fixed\" and note eq \"saved\"",null,"{\"code\":\"fixed\"}")),
                 new BudgetCase(resource(custom,"\"rows\":[{\"code\":\"fixed\",\"note\":\"saved\"}]"),op(0,ScimPatchOperationType.REPLACE,"rows","[{\"code\":\"fixed\",\"note\":\"saved\"}]")),
                 new BudgetCase(group("[{\"value\":\"a\"},{\"value\":\"b\",\"display\":\"saved\"}]"),op(0,ScimPatchOperationType.REMOVE,"members","[{\"value\":\"a\"}]")),
                 new BudgetCase(group("[{\"value\":\"a\",\"display\":\"saved\"}]"),op(0,ScimPatchOperationType.REPLACE,"members","[{\"value\":\"a\"},{\"value\":\"b\"}]")),
@@ -442,7 +443,7 @@ class ScimM11PatchApplicationTests {
         }
     }
 
-    @Test void selectorsAddressAllExistingSubattributesAndFilteredWholeComplexMergesRetainOmitted() {
+    @Test void selectorsAddressAllExistingSubattributesAndAFilteredReplacementKeepsItsSelectedType() {
         ScimResource old=user("\"emails\":[{\"value\":\"a\",\"type\":\"work\"},{\"value\":\"b\",\"type\":\"home\"}]");
         ScimPatchResult all=success(apply(old,request(old.getResourceType(),op(0,ScimPatchOperationType.REPLACE,"emails.value","\"new\""))));
         assertEquals(json("[{\"value\":\"new\",\"type\":\"work\"},{\"value\":\"new\",\"type\":\"home\"}]"),all.getResource().getDocument().find("emails").orElseThrow());

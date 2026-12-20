@@ -28,9 +28,10 @@ All these mutation families add a restricted, payload-free `ReconciliationRequir
 | `RecoveryCodeUseResult` | `WebAuthnAuthenticationResult` |
 | `RecoveryCodeRotationResult` | `WebAuthnCredentialRemovalResult` |
 | `TotpFactorRemovalResult` | `WebAuthnAccountDisableResult` |
-| `TotpEnrollmentCancellationResult` | — |
-| `TotpNamespaceInitializationResult` | — |
-| `TotpStoreResealResult` | — |
+| `TotpEnrollmentCancellationResult` | `WebAuthnReauthenticationResult` |
+| `TotpNamespaceInitializationResult` | `WebAuthnSecondFactorResult` |
+| `TotpStoreResealResult` | `WebAuthnUserVerificationResult` |
+| `TotpFactorImportResult` | `WebAuthnCredentialImportResult` |
 
 Handle each new branch deliberately in trusted application logic. `ReconciliationRequired` means the requested transition is known committed but its ordinary output cannot be released. `Indeterminate` means a relevant mutation is uncertain. Neither contains a proof, setup URI, recovery plaintext, credential or operation token. They may share a generic private/no-store 503 response, without a cookie, redirect, commit detail or `Retry-After`; keep the distinction in the already-authorized account, ceremony or management context.
 
@@ -59,8 +60,7 @@ Current source accepts explicitly configured canonical HTTPS origins on the RP h
 dot-delimited subdomains, with exact origin/port membership and the original RP-ID hash. Update
 all readers before enabling child-origin pending records; the WAR2 format is unchanged, while
 older readers reject those origins. Existing ceremonies retain their sealed origin snapshot.
-Broader SR-5 browser/provider qualification remains required. The store-time transition does not
-widen browser extension parsing.
+The store-time transition does not widen browser extension parsing.
 
 Beginning registration commits an expiring ceremony, not a permanent account fence or credential
 index. Its snapshot still predicates the account fence and index, including confirmed absence,
@@ -72,6 +72,8 @@ index together with ceremony consumption in one compare-and-commit. All absent/p
 are rechecked by the store. Competing first completions can retry only after a definite no-effect
 conflict, then preserve the established active fence and update the index without losing another
 credential. An index without its fence is inconsistent and cannot initialize a new active fence.
+Importing the first credential of an account writes the same three records in one compare-and-commit,
+under the same predicates and without a ceremony.
 Authentication and account-pinned reauthentication still require an existing active fence.
 
 Authorized account disable can establish a permanent disabled fence even before any credential

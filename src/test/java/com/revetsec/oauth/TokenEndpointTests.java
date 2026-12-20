@@ -93,9 +93,8 @@ final class TokenEndpointTests {
 			server.script("/token", TestHttpsServer.Script.fromResponse(json(200,
 					"{\"error\":\"invalid_grant\"}")));
 			OAuthClient client = client(server);
-			assertEquals("invalid_grant", assertThrows(OAuthErrorResponseException.class, () ->
-					client.requestClientCredentialsResult(TokenRequestOptions.builder().build()))
-					.getErrorCode().orElseThrow());
+			assertEquals(OAuthEndpointError.INVALID_GRANT, assertInstanceOf(OAuthTokenRequestResult.Rejected.class,
+					client.requestClientCredentialsResult(TokenRequestOptions.builder().build())).getError());
 			assertEquals(1, server.getHitCount("/token"));
 			server.script("/token", TestHttpsServer.Script.fromResponse(json(503,
 					"{\"error\":\"server_error\"}")));
@@ -120,18 +119,16 @@ final class TokenEndpointTests {
 							.body("{\"error\":\"invalid_client\"}").build(),
 					json(200, githubBody))));
 			OAuthClient client = client(server);
-			List<OAuthEndpointError> errors = List.of(OAuthEndpointError.INVALID_GRANT, OAuthEndpointError.INVALID_CLIENT);
-			List<Integer> statuses = List.of(400, 401);
+			// GitHub's bad_verification_code is not a registered error code.
+			List<OAuthEndpointError> errors = List.of(OAuthEndpointError.INVALID_GRANT, OAuthEndpointError.INVALID_CLIENT,
+					OAuthEndpointError.UNRECOGNIZED);
+			List<Integer> statuses = List.of(400, 401, 200);
 			for (int index = 0; index < errors.size(); index++) {
 				OAuthTokenRequestResult.Rejected error = assertInstanceOf(OAuthTokenRequestResult.Rejected.class,
 						client.requestClientCredentialsResult(TokenRequestOptions.builder().build()));
 				assertEquals(errors.get(index), error.getError());
 				assertEquals(statuses.get(index), error.getStatus());
 			}
-			OAuthErrorResponseException malformed = assertThrows(OAuthErrorResponseException.class,
-					() -> client.requestClientCredentialsResult(TokenRequestOptions.builder().build()));
-			assertEquals("bad_verification_code", malformed.getErrorCode().orElseThrow());
-			assertEquals(200, malformed.getStatus());
 			assertEquals(3, server.getHitCount("/token"));
 		}
 	}

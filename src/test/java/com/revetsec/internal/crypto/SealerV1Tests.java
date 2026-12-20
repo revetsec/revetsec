@@ -191,7 +191,7 @@ final class SealerV1Tests {
                 "revetsec/oidc-session/v1", "revetsec/oidc-logout-hint/v1", "revetsec/pending-oidc-logout/v1",
                 "revetsec/app/v1", "revetsec/as-record/v1",
                 "revetsec/as-client-metadata-cache/v1", "revetsec/webauthn-record/v1",
-                "revetsec/totp-record/v1"), labels);
+                "revetsec/webauthn-sign-in/v1", "revetsec/totp-record/v1"), labels);
 	}
 
 	// The unseal order (M1 plan): each step's failure is INVALID, with the same fixed message and no cause.

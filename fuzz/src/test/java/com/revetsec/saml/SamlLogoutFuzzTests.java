@@ -32,6 +32,7 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
@@ -229,6 +230,7 @@ public final class SamlLogoutFuzzTests {
                 .postSingleLogoutServiceUrl(URI.create(SLO))
                 .signingCredential(SP_CREDENTIAL)
                 .replayCache(InMemorySamlReplayCache.fromLimit(CLOCK, 8))
+                .clockSkew(Duration.ZERO) // The signed request-expired case ends one minute before CLOCK.
                 .clock(CLOCK).build();
     }
 

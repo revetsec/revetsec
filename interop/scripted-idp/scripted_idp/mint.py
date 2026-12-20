@@ -200,6 +200,45 @@ def _malform_encryption(wrapper, variant):
     return wrapper
 
 
+ENCRYPTION_OPTIONS = ("data_algorithm", "key_transport", "key_placement",
+                      "extra_encrypted_keys", "variant")
+
+
+def _encryption_options(encryption):
+    """Check the algorithm, key placement and variant fields of one encryption object."""
+    data_algorithm = {
+        "aes128-gcm": x.XENC11 + "aes128-gcm",
+        "aes192-gcm": x.XENC11 + "aes192-gcm",
+        "aes256-gcm": x.XENC11 + "aes256-gcm",
+        "aes128-cbc": x.XENC + "aes128-cbc",
+        "aes192-cbc": x.XENC + "aes192-cbc",
+        "aes256-cbc": x.XENC + "aes256-cbc",
+    }.get(encryption.get("data_algorithm", "aes256-gcm"))
+    transport = ENCRYPTION_TRANSPORTS.get(
+        encryption.get("key_transport", "rsa-oaep-sha256-mgf1sha256"))
+    if data_algorithm is None or transport is None:
+        raise SpecError("unsupported encryption algorithm")
+    key_placement = encryption.get("key_placement", "inline")
+    extra_keys = encryption.get("extra_encrypted_keys", 0)
+    if key_placement not in ("inline", "sibling-retrieval", "sibling-implicit") or \
+            not isinstance(extra_keys, int) or isinstance(extra_keys, bool) or \
+            extra_keys < 0 or extra_keys > 2 or key_placement == "inline" and extra_keys:
+        raise SpecError("invalid encrypted key placement")
+    variant = encryption.get("variant", "none")
+    if variant not in ("none", "mgf-under-mgf1p", "nonempty-oaep-params", "cipher-bit-flip"):
+        raise SpecError("invalid encryption variant")
+    return data_algorithm, transport, key_placement, extra_keys, variant
+
+
+def _encrypt(wrapper_tag, element, key_directory, options):
+    """Encrypt one element to the SP certificate inside the named SAML wrapper."""
+    data_algorithm, transport, key_placement, extra_keys, variant = options
+    wrapper = x.xmlsec_encrypt(x.wrapped(wrapper_tag, element), transport[0],
+                               _CertificateRecipient(key_directory), data_algorithm,
+                               transport[1], transport[2])
+    return _malform_encryption(_place_keys(wrapper, key_placement, extra_keys), variant)
+
+
 def mint_response(spec, key_directory):
     """Mint one response from an exact-schema JSON object; return serialized output fields."""
     spec = _object(spec, ("clock", "sp", "subject", "signing", "encryption", "ids"),
@@ -243,33 +282,12 @@ def mint_response(spec, key_directory):
     if digest is not None and digest not in DIGESTS:
         raise SpecError("invalid signing.digest")
     encryption = _object(spec.get("encryption", {}),
-                         ("assertion", "name_id", "data_algorithm", "key_transport",
-                          "key_placement", "extra_encrypted_keys", "variant"))
+                         ("assertion", "name_id") + ENCRYPTION_OPTIONS)
     encrypt_assertion = encryption.get("assertion", False)
     encrypt_name_id = encryption.get("name_id", False)
     if not isinstance(encrypt_assertion, bool) or not isinstance(encrypt_name_id, bool):
         raise SpecError("invalid encryption flag")
-    data_algorithm = {
-        "aes128-gcm": x.XENC11 + "aes128-gcm",
-        "aes192-gcm": x.XENC11 + "aes192-gcm",
-        "aes256-gcm": x.XENC11 + "aes256-gcm",
-        "aes128-cbc": x.XENC + "aes128-cbc",
-        "aes192-cbc": x.XENC + "aes192-cbc",
-        "aes256-cbc": x.XENC + "aes256-cbc",
-    }.get(encryption.get("data_algorithm", "aes256-gcm"))
-    transport = ENCRYPTION_TRANSPORTS.get(
-        encryption.get("key_transport", "rsa-oaep-sha256-mgf1sha256"))
-    if data_algorithm is None or transport is None:
-        raise SpecError("unsupported encryption algorithm")
-    key_placement = encryption.get("key_placement", "inline")
-    extra_keys = encryption.get("extra_encrypted_keys", 0)
-    if key_placement not in ("inline", "sibling-retrieval", "sibling-implicit") or \
-            not isinstance(extra_keys, int) or isinstance(extra_keys, bool) or \
-            extra_keys < 0 or extra_keys > 2 or key_placement == "inline" and extra_keys:
-        raise SpecError("invalid encrypted key placement")
-    variant = encryption.get("variant", "none")
-    if variant not in ("none", "mgf-under-mgf1p", "nonempty-oaep-params", "cipher-bit-flip"):
-        raise SpecError("invalid encryption variant")
+    encryption_options = _encryption_options(encryption)
     ids = _object(spec.get("ids", {}), ("response", "assertion"))
     response_id = _identifier(ids.get("response"), "ids.response")
     assertion_id = _identifier(ids.get("assertion"), "ids.assertion")
@@ -286,10 +304,7 @@ def mint_response(spec, key_directory):
                       NameQualifier=x.IDP, SPNameQualifier=entity_id)
     name_id.text = subject_name
     if encrypt_name_id:
-        recipient = _CertificateRecipient(key_directory)
-        person.append(_malform_encryption(_place_keys(x.xmlsec_encrypt(x.wrapped("EncryptedID", name_id), transport[0],
-                                  recipient, data_algorithm, transport[1], transport[2]),
-                                  key_placement, extra_keys), variant))
+        person.append(_encrypt("EncryptedID", name_id, key_directory, encryption_options))
     else:
         person.append(name_id)
     confirmation = x._sub(person, x.SAML, "SubjectConfirmation",
@@ -316,10 +331,7 @@ def mint_response(spec, key_directory):
     if placement in ("assertion", "both"):
         assertion = _sign(assertion, key_directory, algorithm, engine, digest)
     if encrypt_assertion:
-        recipient = _CertificateRecipient(key_directory)
-        assertion = _malform_encryption(_place_keys(x.xmlsec_encrypt(x.wrapped("EncryptedAssertion", assertion), transport[0],
-                                recipient, data_algorithm, transport[1], transport[2]),
-                                key_placement, extra_keys), variant)
+        assertion = _encrypt("EncryptedAssertion", assertion, key_directory, encryption_options)
     response = x._root(x.SAMLP, "Response", {"samlp": x.SAMLP, "saml": x.SAML},
                        ID=response_id, Version="2.0", IssueInstant=_format(now), Destination=acs)
     if request_id is not None:

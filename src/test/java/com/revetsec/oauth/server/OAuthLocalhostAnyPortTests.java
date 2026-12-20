@@ -159,7 +159,7 @@ final class OAuthLocalhostAnyPortTests {
   return Stream.of(false,true).flatMap(cimd->Stream.of("no-port","different-port","raw-query","wrong-verifier").map(fault->DynamicTest.dynamicTest(cimd+" "+fault,()->{
    Fixture f=new Fixture(document("http://localhost/callback?tenant=%2F"),cimd,false,false,true);String actual="http://localhost:49152/callback?tenant=%2F",code=f.code(actual);var rows=Map.copyOf(f.store.rows);int before=f.fetches.get();
    String supplied=switch(fault){case "no-port"->"http://localhost/callback?tenant=%2F";case "different-port"->"http://localhost:49153/callback?tenant=%2F";case "raw-query"->"http://localhost:49152/callback?tenant=%2f";default->actual;};
-   var rejected=assertInstanceOf(OAuthTokenResult.Rejected.class,f.redeem(code,supplied,fault.equals("wrong-verifier")?"Z".repeat(43):VERIFIER));assertEquals(OAuthServerException.Reason.INVALID_GRANT,rejected.getReason());assertEquals(rows,f.store.rows);assertEquals(before,f.fetches.get());success(f.redeem(code,actual,VERIFIER));
+   var rejected=assertInstanceOf(OAuthTokenResult.Rejected.class,f.redeem(code,supplied,fault.equals("wrong-verifier")?"Z".repeat(43):VERIFIER));assertEquals(fault.equals("wrong-verifier")?OAuthServerException.Reason.PKCE_MISMATCH:OAuthServerException.Reason.INVALID_GRANT,rejected.getReason());assertEquals(rows,f.store.rows);assertEquals(before,f.fetches.get());success(f.redeem(code,actual,VERIFIER));
   })));
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> falseAndNullDisableTheNewPolicy(){

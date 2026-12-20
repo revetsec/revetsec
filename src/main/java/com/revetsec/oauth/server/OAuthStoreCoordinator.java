@@ -93,7 +93,18 @@ final class OAuthStoreCoordinator {
   return session.finishRaw(List.of(OAuthStoreTransaction.Mutation.fromPut(entry)),false);
  }
  @NonNull OAuthStoreCommitReceipt initializeFreshIssuer(@NonNull Deadline deadline){return initializeFreshIssuerResult(deadline);}
- @NonNull Session begin(@NonNull Deadline deadline){return new Session(deadline,false,true);}
+ /**
+  * Starts an attempt for a request that presented assertions which may be used only once. Their records are looked up before
+  * any other record, in the given order. If one exists, the attempt ends here and nothing changes, so a replayed request
+  * can neither use a code or token nor end the grant it belongs to. Otherwise each commit of this session that changes a
+  * record also writes each proof of use, on condition that it is still absent.
+  * @param assertions the client's own one first, because who asks is decided before what is asked. Null stands for none
+  */
+ @NonNull Session begin(@NonNull Deadline deadline,@Nullable OAuthOneUseAssertion @NonNull ... assertions){
+  Session session=new Session(deadline,false,true);
+  for(OAuthOneUseAssertion assertion:assertions)session.use(assertion);
+  return session;
+ }
  @NonNull OAuthStoreFence establishNewSubject(@NonNull String subject,@NonNull Deadline deadline){
   OAuthStoreKey key=subjectKey(subject);
   for(int attempt=0;attempt<this.maximumAttempts;attempt++){
@@ -161,9 +172,11 @@ final class OAuthStoreCoordinator {
   private @Nullable StoreAdmission expectedAdmission;
   private StoreTimeObservation.@Nullable Healthy profile,lastObservation;
   private @Nullable Instant latestTime,validBefore;
+  private @Nullable OAuthOneUseAssertion earliestAssertion;
   private @Nullable OAuthIssuerRootV2 root;
   private @Nullable OAuthStoreEntry rootEntry;
   private boolean finished,requestedCommitted,mutationUnknown,expiryNoop;
+  private final @NonNull List<OAuthStoreTransaction.@NonNull Mutation> proofsOfUse=new ArrayList<>();
   void allowExpiryNoop(){this.expiryNoop=true;}
   private OAuthServerException.@NonNull Reason expiryReason=OAuthServerException.Reason.INVALID_GRANT;
   void expiresAs(OAuthServerException.@NonNull Reason reason){this.expiryReason=requireNonNull(reason);}
@@ -173,6 +186,23 @@ final class OAuthStoreCoordinator {
    this.deadline=requireNonNull(deadline);this.fenceOnly=fenceOnly;remaining(deadline);
    Operation scope=current(deadline);if(scope!=null){scope.release=null;scope.allowedRejection=false;}
    if(established){OAuthStoreEntry entry=read(codec.issuerKey()).orElseThrow(()->failure(CORRUPT_STATE));root(entry);}
+  }
+  /** As {@link #begin(Deadline, OAuthOneUseAssertion...)}, for an attempt that began before the client authenticated. Call it first. */
+  void use(@Nullable OAuthOneUseAssertion assertion){
+   if(assertion==null)return;
+   OAuthStoreKey key=codec.key(OAuthStoreKey.Kind.CONSUMED_ASSERTION,assertion.id());
+   boolean used=read(key).isPresent();
+   if(used || !effectiveNow().isBefore(assertion.validBefore())){
+    this.finished=true;
+    OAuthServerObserver.AssertionRejectionReason reason=used ? OAuthServerObserver.AssertionRejectionReason.REPLAYED : OAuthServerObserver.AssertionRejectionReason.TIME;
+    throw switch(assertion.purpose()){
+     case CLIENT_AUTHENTICATION -> OAuthServerAdmissionFailure.clientAssertion(reason);
+     case IDENTITY_ASSERTION -> OAuthServerAdmissionFailure.identityAssertion(reason);
+    };
+   }
+   if(this.earliestAssertion==null || assertion.validBefore().isBefore(this.earliestAssertion.validBefore()))
+    this.earliestAssertion=assertion;
+   this.proofsOfUse.add(crypto(()->OAuthStoreTransaction.Mutation.fromPut(seal(key,assertion.retain(),codec.oneUsePayload(assertion)))));
   }
   private @NonNull StoreAdmission admission(){return requireNonNull(this.expectedAdmission);}
   private StoreTimeObservation.@NonNull Healthy profile(){return requireNonNull(this.profile);}
@@ -257,11 +287,26 @@ final class OAuthStoreCoordinator {
   @NonNull OAuthStoreCommitStatus barrier(){return commit(List.of());}
   @NonNull OAuthStoreCommitStatus commit(@NonNull List<OAuthStoreTransaction.@NonNull Mutation> mutations){
    for(OAuthStoreTransaction.Mutation mutation:mutations)if(mutation.getKey().equals(codec.issuerKey())){this.finished=true;throw OAuthStoreFormat.invalid();}
-   OAuthStoreCommitReceipt receipt=finishRaw(mutations,false);OAuthStoreCommitStatus status=receipt.getStatus();
+   List<OAuthStoreTransaction.Mutation> changes=new ArrayList<>(mutations);
+   // A barrier changes nothing, so it uses nothing up.
+   OAuthOneUseAssertion proof=mutations.isEmpty()?null:this.earliestAssertion;
+   Instant releaseBefore=this.validBefore;
+   if(proof!=null){
+    requireBefore(proof.validBefore());
+    changes.addAll(this.proofsOfUse);
+   }
+   OAuthStoreCommitReceipt receipt=finishRaw(changes,false);OAuthStoreCommitStatus status=receipt.getStatus();
    if(status==OAuthStoreCommitStatus.UNKNOWN){if(mutations.isEmpty())throw failure(UNAVAILABLE);throw failure(COMMIT_OUTCOME_UNKNOWN);}
    if(status!=OAuthStoreCommitStatus.COMMITTED){
     if(status==OAuthStoreCommitStatus.CONFLICT)return status;
     if(status==OAuthStoreCommitStatus.TIME_EXPIRED){
+     if(proof!=null && proof.validBefore().equals(this.validBefore)){
+      OAuthServerObserver.AssertionRejectionReason reason=OAuthServerObserver.AssertionRejectionReason.TIME;
+      throw switch(proof.purpose()){
+       case CLIENT_AUTHENTICATION -> OAuthServerAdmissionFailure.clientAssertion(reason);
+       case IDENTITY_ASSERTION -> OAuthServerAdmissionFailure.identityAssertion(reason);
+      };
+     }
      if(this.expiryNoop){this.validBefore=null;finalTimed();return status;}
      if(this.expiryReason==OAuthServerException.Reason.TOKEN_REVOKED)throw OAuthServerClientAdmission.failure(OAuthServerAdmissionFailure.Reason.INVALID_TOKEN);
      if(this.expiryReason==OAuthServerException.Reason.INVALID_GRANT)throw OAuthServerClientAdmission.failure(OAuthServerAdmissionFailure.Reason.INVALID_GRANT);
@@ -270,6 +315,9 @@ final class OAuthStoreCoordinator {
     throw failure(UNAVAILABLE);
    }
    if(!validTimedReceipt(receipt))throw effectFailure();
+   // The assertion had to be valid at the commit, and now it is used up. Withholding the result would protect nothing, and a
+   // client that repeats a refresh with its old token would lose the grant.
+   this.validBefore=releaseBefore;
    finalTimed();return status;
   }
   @NonNull OAuthStoreCommitStatus commitRejection(@NonNull List<OAuthStoreTransaction.@NonNull Mutation> changes){

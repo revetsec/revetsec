@@ -23,7 +23,7 @@
 #   keycloak  Keycloak 26.7.x: start-dev, start-dev + realm import,
 #             production-like `start` with TLS, and the same with realm import
 #   oidf      OpenID Foundation conformance suite release-v5.3.1 (compose)
-#   node      node-oidc-provider 9.12.x, built from ../node-oidc-provider
+#   node      node-oidc-provider 9.16.x, built from ../node-oidc-provider
 #
 # Nothing is pushed anywhere. Every container, network and anonymous volume the
 # script creates is removed on exit, including on failure or Ctrl-C. Images

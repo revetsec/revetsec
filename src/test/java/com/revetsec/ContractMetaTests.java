@@ -48,7 +48,7 @@ import java.util.stream.Stream;
 final class ContractMetaTests {
 	private static final String BANNED_CALLS = "com/revetsec/BannedCallsFixture.java";
 	private static final String INTERNAL_HTTP_USERS = "com.revetsec.internal.http may be used only by "
-			+ "[com.revetsec.internal.oauth, com.revetsec.jose, com.revetsec.oauth, com.revetsec.oauth.server, com.revetsec.oidc]";
+			+ "[com.revetsec.internal.jwks, com.revetsec.internal.oauth, com.revetsec.jose, com.revetsec.oauth, com.revetsec.oauth.server, com.revetsec.oidc]";
 	private static final String SIGNATURE_NAME_FIXTURE = "com/revetsec/internal/crypto/SignatureNameFixture.java";
 	private static final String PROVIDED_ANNOTATION_FIXTURE = "com/revetsec/ProvidedAnnotationFixture.java";
 	private static final String TEST_HOOK_CALLER_FIXTURE = "com/revetsec/jose/TestHookCallerFixture.java";
@@ -57,6 +57,7 @@ final class ContractMetaTests {
 	private static final String ML_DSA_NAME_FIXTURE = "com/revetsec/internal/crypto/MlDsaNameFixture.java";
 	private static final String JWS_ALGORITHM_FIXTURE = "com/revetsec/jose/JwsAlgorithm.java";
 	private static final String VERIFICATION_KEY_FIXTURE = "com/revetsec/internal/jose/VerificationKeyFixture.java";
+	private static final String DPOP_CALLER_FIXTURE = "com/revetsec/oauth/DpopCallerFixture.java";
 
 	/**
 	 * Reviewed-exception lists for the public-api fixture, in place of the real ones: entries in the binary-name form
@@ -518,6 +519,10 @@ final class ContractMetaTests {
 		// and jose/JwsSigner.java, which do the same unreported.
 		expect(expected, "verification-key-construction", VERIFICATION_KEY_FIXTURE, 32, 33, 34);
 		expect(expected, "ml-dsa-verification-caller", VERIFICATION_KEY_FIXTURE, 35, 36);
+		// INV-O13: the stub validators, oauth/DpopAccessTokenValidator.java and oauth/DpopProof.java do the same unreported.
+		expect(expected, "dpop-bound-token-caller", DPOP_CALLER_FIXTURE, 33, 34, 35);
+		expect(expected, "dpop-confirmation-release", DPOP_CALLER_FIXTURE, 36, 37, 38);
+		expect(expected, "embedded-key-verification", DPOP_CALLER_FIXTURE, 39, 40);
 		expected.addAll(List.of(
 				MUTABLE_STATIC_ALLOWLIST + " entry \"com.revetsec.MutableStaticFixture$LookupTable#VALUES\"",
 				MUTABLE_STATIC_ALLOWLIST + " entry \"com.revetsec.MutableStaticFixture.LookupTable#UNLISTED\"",

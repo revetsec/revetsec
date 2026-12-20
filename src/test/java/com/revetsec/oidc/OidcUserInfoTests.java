@@ -166,19 +166,19 @@ final class OidcUserInfoTests {
 
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> rejectsRemoteHeaderAndWrongAlgorithmBeforeKeyIo() {
-		return Stream.of("at+jwt", "jku", "crit", "none", "wrong alg", "JWE").map(name -> DynamicTest.dynamicTest(name, () -> {
+		return Stream.of("at+jwt", "jwk", "crit", "none", "wrong alg", "JWE").map(name -> DynamicTest.dynamicTest(name, () -> {
 			try (TestHttpsServer server = TestHttpsServer.start()) {
 				OidcAuthentication auth = authenticate(server, builder(server).build(), ACCESS, 300);
 				OidcClient client = builder(server).jwksSource(null).userInfoSignedResponseAlgorithm(JwsAlgorithm.RS256).build();
 				TestJws.Builder token = TestJws.withAlgorithm(Algorithm.RS256).kid("key").payload(JsonText.object(new ArrayList<>(claims(server).entrySet())));
 				switch (name) {
-					case "at+jwt" -> token.typ("at+jwt"); case "jku" -> token.headerMember("jku", JsonText.string(server.uri("/attack").toString()));
+					case "at+jwt" -> token.typ("at+jwt"); case "jwk" -> token.headerMember("jwk", TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).toJson());
 					case "crit" -> token.headerMember("crit", "[\"extension\"]").headerMember("extension", "true");
 					case "none" -> token.alg("none"); case "wrong alg" -> token.alg("ES256"); default -> { }
 				}
 				String compact = token.sign(Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()); if (name.equals("JWE")) compact += ".e30.e30";
 				respond(server, 200, "application/jwt", compact); OidcUserInfoResult.Rejected failure = assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(auth));
-				assertTrue(failure.getJoseReason().isPresent()); assertEquals(0, server.getHitCount("/jwks")); assertEquals(0, server.getHitCount("/attack")); assertRedacted(failure.toString());
+				assertTrue(failure.getJoseReason().isPresent()); assertEquals(0, server.getHitCount("/jwks")); assertRedacted(failure.toString());
 			}
 		}));
 	}
@@ -242,7 +242,7 @@ final class OidcUserInfoTests {
 			TimeUnit.SECONDS.sleep(1);
 			assertEquals(NOW, CLOCK.instant());
 			respond(server, 200, "application/json", json());
-			for (var result : List.of(client.fetchUserInfoResult(auth), client.fetchUserInfoResult(auth, refreshed)))
+			for (var result : List.of(client.fetchUserInfoResult(auth), client.fetchUserInfoResult(refreshed)))
 				assertEquals(OidcValidationException.Reason.USERINFO_ACCESS_TOKEN_EXPIRED,
 						assertInstanceOf(OidcUserInfoResult.Rejected.class, result).getReason());
 			assertEquals(0, server.getHitCount("/userinfo"));
@@ -274,7 +274,7 @@ final class OidcUserInfoTests {
 			for (JwsAlgorithm algorithm : List.of(JwsAlgorithm.HS256, JwsAlgorithm.HS384, JwsAlgorithm.HS512)) assertThrows(IllegalArgumentException.class, () -> builder(server).userInfoSignedResponseAlgorithm(algorithm).build());
 			OidcProviderMetadata restricted = metadata(server).userInfoSigningAlgValuesSupported(Set.of("ES256")).build();
 			assertThrows(IllegalArgumentException.class, () -> OidcClient.withProviderMetadata(restricted).clientId("client").redirectUri(CALLBACK).userInfoSignedResponseAlgorithm(JwsAlgorithm.RS256).jwksSource(keys()).build());
-			discovery(server, "[\"ES256\"]"); assertEquals(OAuthException.Reason.METADATA_INVALID, assertThrows(OAuthException.class, () -> lazy(server).userInfoSignedResponseAlgorithm(JwsAlgorithm.RS256).build().fetchUserInfoResult(auth)).getReason());
+			discovery(server, "[\"ES256\"]"); assertEquals(OAuthException.Reason.USERINFO_ALGORITHM_UNSUPPORTED, assertThrows(OAuthException.class, () -> lazy(server).userInfoSignedResponseAlgorithm(JwsAlgorithm.RS256).build().fetchUserInfoResult(auth)).getReason());
 			assertEquals(0, server.getHitCount("/userinfo"));
 			OidcClient restored = builder(server).userInfoSignedResponseAlgorithm(JwsAlgorithm.RS256).userInfoSignedResponseAlgorithm(null).build(); respond(server, 200, "application/json", json()); assertFalse(assertInstanceOf(OidcUserInfoResult.Succeeded.class, restored.fetchUserInfoResult(auth)).getUserInfo().isSigned());
 		}
@@ -282,12 +282,27 @@ final class OidcUserInfoTests {
 
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> malformedAdvertisedUserInfoAlgorithmsHaveNoDefaults() {
-		return Stream.of("null", "[]", "[1]", "[\"RS256\",\"RS256\"]", "[\"\"]", "\"RS256\"").map(value -> DynamicTest.dynamicTest(value, () -> {
+		return Stream.of("null", "[1]", "[\"\"]", "\"RS256\"").map(value -> DynamicTest.dynamicTest(value, () -> {
 			try (TestHttpsServer server = TestHttpsServer.start()) {
 				OidcAuthentication auth = authenticate(server, builder(server).build(), ACCESS, 300); discovery(server, value);
 				assertEquals(OAuthException.Reason.DOCUMENT_MALFORMED, assertThrows(OAuthException.class, () -> lazy(server).build().fetchUserInfoResult(auth)).getReason()); assertEquals(0, server.getHitCount("/userinfo"));
 			}
 		}));
+	}
+
+	@Test
+	void anEmptyAdvertisedUserInfoAlgorithmListCountsAsAbsentAndKeyLocationsAreIgnored() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			OidcAuthentication auth = authenticate(server, builder(server).build(), ACCESS, 300); discovery(server, "[]");
+			OidcClient client = lazy(server).userInfoSignedResponseAlgorithm(JwsAlgorithm.RS256).build();
+			TestJws.Builder token = TestJws.withAlgorithm(Algorithm.RS256).kid("key").headerMember("jku", JsonText.string(server.uri("/attack").toString()))
+					.payload(JsonText.object(new ArrayList<>(claims(server).entrySet())));
+			respond(server, 200, "application/jwt", token.sign(Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()));
+			assertTrue(assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(auth)).getUserInfo().isSigned());
+			respond(server, 200, "application/jwt", token.sign(Fixture.NEGATIVE_ATTACKER_RSA_2048.getPrivateKey()));
+			assertEquals(Optional.of(JoseException.Reason.SIGNATURE_MISMATCH), assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(auth)).getJoseReason());
+			assertEquals(0, server.getHitCount("/attack"));
+		}
 	}
 
 	@Test
@@ -437,15 +452,15 @@ final class OidcUserInfoTests {
 			OidcProviderMetadata provider = metadata(server).build(); respond(server, 503, "application/json", "{}");
 			OAuthErrorResponseException failure = null;
 			for (int call = 0; call < 3; call++)
-				failure = assertThrows(OAuthErrorResponseException.class, () -> endpoint.fetch(provider, keys(), auth,
+				failure = assertThrows(OAuthErrorResponseException.class, () -> endpoint.fetch(provider, keys(), auth.getTokens(), auth.getIssuer(), auth.getSubject(),
 						"client", null, Duration.ZERO, Set.of(), com.revetsec.internal.http.Deadline.fromNow(Duration.ofSeconds(15))));
-			OAuthErrorResponseException cached = assertThrows(OAuthErrorResponseException.class, () -> endpoint.fetch(provider, keys(), auth,
+			OAuthErrorResponseException cached = assertThrows(OAuthErrorResponseException.class, () -> endpoint.fetch(provider, keys(), auth.getTokens(), auth.getIssuer(), auth.getSubject(),
 					"client", null, Duration.ZERO, Set.of(), com.revetsec.internal.http.Deadline.fromNow(Duration.ofSeconds(15))));
 			assertNotSame(failure, cached); assertEquals(Objects.requireNonNull(failure).getStatus(), cached.getStatus());
 			assertEquals(3, server.getHitCount("/userinfo")); nanos.addAndGet(Duration.ofSeconds(11).toNanos());
 			for (int call = 0; call < 2; call++) {
 				respond(server, 200, "application/json", json());
-				assertEquals(SUBJECT, endpoint.fetch(provider, keys(), auth, "client", null, Duration.ZERO, Set.of(),
+				assertEquals(SUBJECT, endpoint.fetch(provider, keys(), auth.getTokens(), auth.getIssuer(), auth.getSubject(), "client", null, Duration.ZERO, Set.of(),
 						com.revetsec.internal.http.Deadline.fromNow(Duration.ofSeconds(15))).getSubject());
 			}
 			assertEquals(5, server.getHitCount("/userinfo"));
@@ -471,7 +486,8 @@ final class OidcUserInfoTests {
 				var endpoint = new UserInfoEndpoint(com.revetsec.internal.http.HttpExchange.fromHttpClient(TestTls.httpClient(),
 						com.revetsec.OutboundUriPolicy.defaultInstance(), false), Duration.ofSeconds(10), clock, OidcObserver.disabledInstance(),
 						new UserInfoAttemptGate(Duration.ofSeconds(1), nanos::get));
-				java.util.function.Supplier<OidcUserInfo> fetch = () -> endpoint.fetch(provider, keys(), authentication, "client",
+				java.util.function.Supplier<OidcUserInfo> fetch = () -> endpoint.fetch(provider, keys(), authentication.getTokens(), authentication.getIssuer(),
+						authentication.getSubject(), "client",
 						null, Duration.ZERO, Set.of(), com.revetsec.internal.http.Deadline.fromNow(Duration.ofSeconds(15)));
 				respond(server, 429, "application/json", "{}");
 				assertEquals(429, assertThrows(OAuthErrorResponseException.class, fetch::get).getStatus());
@@ -559,7 +575,7 @@ final class OidcUserInfoTests {
 			server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
 					"{\"access_token\":\"TEST-ONLY-refreshed-userinfo\",\"token_type\":\"Bearer\",\"expires_in\":300}")));
 			OidcRefresh refreshed = assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(auth.getTokens().getRefreshToken().orElseThrow(), stored)).getRefresh();
-			respond(server, 200, "application/json", json()); assertEquals(SUBJECT, assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(auth, refreshed)).getUserInfo().getSubject());
+			respond(server, 200, "application/json", json()); assertEquals(SUBJECT, assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(refreshed)).getUserInfo().getSubject());
 			assertTrue(refreshed.getIdToken().isEmpty()); assertSame(stored, refreshed.getSessionReference());
 			assertEquals(Optional.of("Bearer TEST-ONLY-refreshed-userinfo"), server.getRequests("/userinfo").get(0).getHeader("Authorization"));
 			assertEquals(OidcValidationException.Reason.USERINFO_ACCESS_TOKEN_EXPIRED, assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(auth)).getReason());
@@ -567,22 +583,58 @@ final class OidcUserInfoTests {
 	}
 
 	@Test
-	void refreshFromAnotherLoginCannotBeAttachedToOriginalIdentityBeforeAnyIo() throws Exception {
+	void userInfoAfterARefreshNeedsOnlyTheStoredReference() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
-			AtomicReference<OidcValidationException> rejected = new AtomicReference<>();
-			OidcClient client = builder(server).observer(new OidcObserver() {
-				@Override public void didRejectUserInfo(@NonNull OidcValidationException failure) { rejected.set(failure); }
-			}).build();
-			OidcAuthentication first = authenticate(server, client, ACCESS, 300), second = authenticate(server, client, ACCESS, 300);
-			server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
-					"{\"access_token\":\"TEST-ONLY-refreshed-userinfo\",\"token_type\":\"Bearer\"}")));
-			OidcRefresh refreshed = assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(second.getTokens().getRefreshToken().orElseThrow(), second.getSessionReference())).getRefresh();
-			int before = server.getRequests().size();
-			OidcUserInfoResult.Rejected failure = assertInstanceOf(OidcUserInfoResult.Rejected.class, lazy(server).build().fetchUserInfoResult(first, refreshed));
-			assertEquals(OidcValidationException.Reason.USERINFO_AUTHENTICATION_MISMATCH, failure.getReason());
-			OidcUserInfoResult.Rejected observed = assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(first, refreshed)); assertEquals(observed.getReason(),java.util.Objects.requireNonNull(rejected.get()).getReason());
-			assertEquals(before, server.getRequests().size()); assertSafeFailure(failure);
+			OidcSessionReference stored = assertInstanceOf(OidcSessionReferenceParseResult.Succeeded.class, OidcSessionReference.fromSerializedFormResult(
+					authenticate(server, builder(server).build(), ACCESS, 300).getSessionReference().toSerializedForm())).getReference();
+			// A new client, as after a restart. Its provider returns an ID token with one refresh and none with the other.
+			OidcClient restarted = builder(server).build();
+			Map<String, String> claims = claims(server);
+			claims.put("iat", Long.toString(NOW.getEpochSecond())); claims.put("exp", Long.toString(NOW.plusSeconds(300).getEpochSecond()));
+			for (String idToken : List.of("", ",\"id_token\":" + JsonText.string(sign(claims, false)))) {
+				OidcRefresh refreshed = refresh(server, restarted, stored, idToken);
+				respond(server, 200, "application/json", "{\"sub\":" + JsonText.string(SUBJECT) + ",\"email\":" + JsonText.string(EMAIL) + "}");
+				// Any client of the same issuer and registration can use the result, such as one on another node.
+				for (OidcClient client : List.of(restarted, builder(server).build())) {
+					OidcUserInfo info = assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(refreshed)).getUserInfo();
+					assertEquals(SUBJECT, info.getSubject()); assertEquals(server.getBaseUri().toString(), info.getIssuer());
+				}
+				respond(server, 200, "application/json", "{\"sub\":\"other\"}");
+				OidcUserInfoResult.Rejected other = assertInstanceOf(OidcUserInfoResult.Rejected.class, restarted.fetchUserInfoResult(refreshed));
+				assertEquals(OidcValidationException.Reason.USERINFO_SUBJECT_MISMATCH, other.getReason()); assertSafeFailure(other);
+			}
+			for (TestHttpsServer.RecordedRequest request : server.getRequests("/userinfo"))
+				assertEquals(Optional.of("Bearer TEST-ONLY-refreshed-userinfo"), request.getHeader("Authorization"));
 		}
+	}
+
+	@Test
+	void aRefreshOfAnotherIssuerOrClientIsRefusedBeforeAnyRequest() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			AtomicReference<OidcValidationException> observed = new AtomicReference<>();
+			OidcObserver observer = new OidcObserver() {
+				@Override public void didRejectUserInfo(@NonNull OidcValidationException failure) { observed.set(failure); }
+			};
+			OidcClient client = builder(server).build();
+			OidcRefresh refreshed = refresh(server, client, authenticate(server, client, ACCESS, 300).getSessionReference(), "");
+			int before = server.getRequests().size();
+			for (OidcClient other : List.of(lazy(server).clientId("other").trustedAudiences(Set.of("client")).observer(observer).build(),
+					OidcClient.withIssuer(server.uri("/other-issuer").toString()).clientId("client").redirectUri(CALLBACK)
+							.httpClient(TestTls.httpClient()).clock(CLOCK).observer(observer).build())) {
+				observed.set(null);
+				OidcUserInfoResult.Rejected failure = assertInstanceOf(OidcUserInfoResult.Rejected.class, other.fetchUserInfoResult(refreshed));
+				assertEquals(OidcValidationException.Reason.USERINFO_AUTHENTICATION_MISMATCH, failure.getReason()); assertSafeFailure(failure);
+				assertEquals(failure.getReason(), Objects.requireNonNull(observed.get()).getReason());
+			}
+			assertEquals(before, server.getRequests().size());
+		}
+	}
+
+	private static @NonNull OidcRefresh refresh(@NonNull TestHttpsServer server, @NonNull OidcClient client, @NonNull OidcSessionReference reference,
+			@NonNull String idToken) {
+		server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
+				"{\"access_token\":\"TEST-ONLY-refreshed-userinfo\",\"token_type\":\"Bearer\",\"expires_in\":300" + idToken + "}")));
+		return assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(RefreshToken.fromValue(REFRESH), reference)).getRefresh();
 	}
 
 	@TestFactory
@@ -611,11 +663,12 @@ final class OidcUserInfoTests {
 					}
 				});
 				assertNotEquals(auth.getSessionReference().toSerializedForm(), stored.toSerializedForm());
+				assertTrue(auth.getSessionReference().matchesOriginalReference(stored));
 				server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
 						"{\"access_token\":\"TEST-ONLY-refreshed-userinfo\",\"token_type\":\"Bearer\",\"expires_in\":300}")));
 				OidcRefresh refreshed = assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(auth.getTokens().getRefreshToken().orElseThrow(), stored)).getRefresh();
 				respond(server, 200, "application/json", json());
-				assertEquals(SUBJECT, assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(auth, refreshed)).getUserInfo().getSubject());
+				assertEquals(SUBJECT, assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(refreshed)).getUserInfo().getSubject());
 				assertEquals(Optional.of("Bearer TEST-ONLY-refreshed-userinfo"), server.getRequests("/userinfo").get(0).getHeader("Authorization"));
 				assertEquals(1, server.getHitCount("/userinfo"));
 			}
@@ -623,18 +676,15 @@ final class OidcUserInfoTests {
 	}
 
 	@TestFactory
-	@NonNull Stream<@NonNull DynamicTest> everyOriginalContinuityFieldIsRequiredBeforeUserInfoIo() {
+	@NonNull Stream<@NonNull DynamicTest> aChangedContinuityFieldNoLongerMatchesTheOriginalReference() {
 		return Stream.of("client_id", "nonce_digest", "iss", "sub", "aud", "iat", "azp", "auth_time", "sid", "remove azp", "remove auth_time", "remove sid")
 				.map(field -> DynamicTest.dynamicTest(field, () -> {
 					try (TestHttpsServer server = TestHttpsServer.start()) {
-						AtomicReference<OidcValidationException> observed = new AtomicReference<>();
-						OidcClient client = builder(server).trustedAudiences(Set.of("other")).observer(new OidcObserver() {
-							@Override public void didRejectUserInfo(@NonNull OidcValidationException failure) { observed.set(failure); }
-						}).build();
+						OidcClient client = builder(server).trustedAudiences(Set.of("other")).build();
 						Map<String, String> originalClaims = new LinkedHashMap<>(Map.of("azp", "\"client\"", "sid", "\"TEST-ONLY-session\"", "auth_time", Long.toString(NOW.getEpochSecond())));
 						if (field.equals("client_id")) originalClaims.put("aud", "[\"client\",\"other\"]");
-						OidcAuthentication auth = authenticate(server, client, ACCESS, 300, originalClaims);
-						OidcSessionReference changed = storedReference(auth.getSessionReference(), envelope -> {
+						OidcSessionReference original = authenticate(server, client, ACCESS, 300, originalClaims).getSessionReference();
+						OidcSessionReference changed = storedReference(original, envelope -> {
 							if (field.equals("client_id")) envelope.put(field, JsonString.fromValue("other"));
 							if (field.equals("nonce_digest")) envelope.put(field, JsonString.fromValue(OidcSessionReference.digest("other nonce")));
 						}, fields -> {
@@ -643,11 +693,7 @@ final class OidcUserInfoTests {
 							else if (field.equals("iat") || field.equals("auth_time")) fields.put(field, JsonNumber.fromValue(NOW.plusSeconds(1).getEpochSecond()));
 							else if (!field.equals("nonce_digest") && !field.equals("client_id")) fields.put(field, JsonString.fromValue("other"));
 						});
-						OidcRefresh refreshed = new OidcRefresh(auth.getTokens(), null, auth.getTokens().getRefreshToken().orElseThrow(), changed);
-						int before = server.getRequests().size();
-						OidcUserInfoResult.Rejected failure = assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(auth, refreshed));
-						assertEquals(OidcValidationException.Reason.USERINFO_AUTHENTICATION_MISMATCH, failure.getReason());
-						assertEquals(failure.getReason(),java.util.Objects.requireNonNull(observed.get()).getReason()); assertEquals(before, server.getRequests().size()); assertSafeFailure(failure);
+						assertFalse(original.matchesOriginalReference(changed));
 					}
 					}));
 	}
@@ -669,11 +715,11 @@ final class OidcUserInfoTests {
 			server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200,
 					"{\"access_token\":\"TEST-ONLY-refreshed-userinfo\",\"token_type\":\"Bearer\"}")));
 			OidcRefresh refreshed = assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(auth.getTokens().getRefreshToken().orElseThrow(), auth.getSessionReference())).getRefresh();
-			respond(server, 200, "application/jwt", sign(claims(server), false)); assertTrue(assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(auth, refreshed)).getUserInfo().isSigned());
+			respond(server, 200, "application/jwt", sign(claims(server), false)); assertTrue(assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(refreshed)).getUserInfo().isSigned());
 			respond(server, 200, "application/json", json());
-			assertEquals(OidcValidationException.Reason.USERINFO_FORMAT_MISMATCH, assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(auth, refreshed)).getReason());
+			assertEquals(OidcValidationException.Reason.USERINFO_FORMAT_MISMATCH, assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(refreshed)).getReason());
 			Map<String,String> changed = claims(server); changed.put("sub", "\"other\""); respond(server, 200, "application/jwt", sign(changed, false));
-			assertEquals(OidcValidationException.Reason.USERINFO_SUBJECT_MISMATCH, assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(auth, refreshed)).getReason());
+			assertEquals(OidcValidationException.Reason.USERINFO_SUBJECT_MISMATCH, assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(refreshed)).getReason());
 		}
 	}
 

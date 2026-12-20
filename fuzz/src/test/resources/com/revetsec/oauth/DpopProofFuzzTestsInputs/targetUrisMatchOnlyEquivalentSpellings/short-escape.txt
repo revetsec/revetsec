@@ -1,0 +1,2 @@
+/a%4
+https://api.example.com/a%4

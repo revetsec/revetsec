@@ -41,7 +41,6 @@ public abstract class DiscoveryCacheCancellationChecks {
     protected abstract @NonNull Cache create(@NonNull TestHttpsServer server, @NonNull Clock clock);
     protected abstract @NonNull String metadataPath();
     protected abstract @NonNull String cacheClassName();
-    protected boolean waitersRetryCancelledDiscovery() { return true; }
 
     protected static @NonNull String document(@NonNull TestHttpsServer server) {
         String issuer = server.getBaseUri().toString();
@@ -193,18 +192,28 @@ public abstract class DiscoveryCacheCancellationChecks {
                 assertEquals(OAuthException.Reason.INTERRUPTED, cancelled.getReason());
                 assertTrue(leader.interrupted.get());
                 assertFalse(first.interrupted.get()); assertFalse(second.interrupted.get());
-                if (waitersRetryCancelledDiscovery()) {
-                    assertSame(first.value(), second.value());
-                    assertSame(first.value(), cache.get(deadline()));
-                } else {
-                    OAuthException one = first.failure(), two = second.failure();
-                    assertEquals(OAuthException.Reason.NETWORK_FAILURE, one.getReason());
-                    assertEquals(one.getReason(), two.getReason());
-                    assertNotSame(cancelled, one); assertNotSame(one, two);
-                    assertNotNull(assertDoesNotThrow(() -> cache.get(deadline())));
-                }
+                assertSame(first.value(), second.value());
+                assertSame(first.value(), cache.get(deadline()));
                 assertEquals(2, server.getHitCount(metadataPath()));
             } finally { held.release(); leader.stop(); first.stop(); second.stop(); }
+        }
+    }
+
+    @Test protected void aLeaderOutOfTimeLeavesItsFollowerALookupOfItsOwn() throws Exception {
+        try (TestHttpsServer server = TestHttpsServer.start()) {
+            Cache cache = create(server, Clock.fixed(NOW, ZoneOffset.UTC));
+            TestHttpsServer.HeldScript held = hold(server, 200);
+            Capture leader = new Capture(() -> cache.get(Deadline.fromNow(Duration.ofMillis(1_500))));
+            Capture follower = new Capture(() -> cache.get(deadline()));
+            try {
+                leader.start(); assertTrue(held.awaitHeldCount(1, Duration.ofSeconds(1)));
+                follower.start(); awaitFollower(follower);
+                scriptSuccess(server);
+                leader.join(); follower.join();
+                assertEquals(OAuthException.Reason.NETWORK_FAILURE, leader.failure().getReason());
+                assertSame(follower.value(), cache.get(deadline()));
+                assertEquals(2, server.getHitCount(metadataPath()));
+            } finally { held.release(); leader.stop(); follower.stop(); }
         }
     }
 

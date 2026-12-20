@@ -193,7 +193,9 @@ public final class OidcApplication {
                 "Cache-Control", List.of("no-store"), "Referrer-Policy", List.of("no-referrer"))).cookies(cookies).build();
     }
 
-    /** Starts a single browser-bound flow after the application's origin and CSRF checks.
+    /** Starts a single browser-bound flow after the application's origin and CSRF checks. A new sign-in replaces an
+     * earlier one that never returned, for example because the user pressed Back at the provider. It is refused only
+     * while a callback is completing.
      * @param request untrusted request
      * @return redirect or fixed error
      * @since 1.0.0
@@ -203,9 +205,14 @@ public final class OidcApplication {
         Session session = sessionFor(request);
         if (!mutationAllowed(request, session)) return failure(403, "Invalid request");
         BrowserBinding binding = BrowserBinding.fresh();
+        List<ResponseCookie> replaced;
         synchronized (this.sessions) {
-            if (this.sessions.get(session.id) != session || session.binding != null || session.identity != null)
+            if (this.sessions.get(session.id) != session || session.completingLogin || session.identity != null)
                 return failure(409, "Sign in already started");
+            // Only the newest attempt can complete. The old callback no longer matches the session or the store.
+            replaced = session.flowCookieName == null ? List.of() : List.of(cookie(session.flowCookieName, "", Duration.ZERO));
+            if (session.binding != null) this.pending.discardBinding(session.binding.toSecretString());
+            session.flowCookieName = null;
             session.binding = binding;
             session.pendingUntil = this.clock.instant().plus(Duration.ofMinutes(5));
         }
@@ -214,34 +221,35 @@ public final class OidcApplication {
                     .responseMode(this.responseMode).build());
             if (!(start instanceof AuthorizationStartResult.Prepared prepared)) {
                 clearPending(session, binding);
-                return failure(503, "Sign in is unavailable");
+                return failure(503, "Sign in is unavailable", replaced);
             }
             AuthorizationRedirect redirect = prepared.getRedirect();
             if (!this.authorizationOrigins.contains(BrowserRequestOriginPolicy.originForEndpoint(redirect.getAuthorizationUri()))) {
                 clearPending(session, binding);
-                return failure(503, "Check the configured authorization origins");
+                return failure(503, "Check the configured authorization origins", replaced);
             }
             String flowCookieName = redirect.getPerFlowCookieName();
             synchronized (this.sessions) {
                 cleanup();
                 if (this.sessions.get(session.id) != session || session.binding != binding)
-                    return failure(400, "Sign in expired");
+                    return failure(400, "Sign in expired", replaced);
                 if (redirect.getPendingAuthorization().saveToResult(this.pending, binding)
                         != com.revetsec.oauth.PendingAuthorizationSaveResult.SAVED) {
                     clearPending(session, binding);
-                    return failure(503, "Please try again later");
+                    return failure(503, "Please try again later", replaced);
                 }
                 if (redirect.getRemainingPushedRequestUriLifetime().filter(Duration::isZero).isPresent()) {
                     clearPending(session, binding);
-                    return failure(503, "Sign in expired. Please start again.");
+                    return failure(503, "Sign in expired. Please start again.", replaced);
                 }
                 session.flowCookieName = flowCookieName;
             }
-            return SokletOAuth.redirect(redirect.getAuthorizationUri(), Set.of(cookie(flowCookieName,
-                    binding.toSecretString(), Duration.ofMinutes(5))));
+            Set<ResponseCookie> cookies = new HashSet<>(replaced);
+            cookies.add(cookie(flowCookieName, binding.toSecretString(), Duration.ofMinutes(5)));
+            return SokletOAuth.redirect(redirect.getAuthorizationUri(), cookies);
         } catch (RevetsecException exception) {
             clearPending(session, binding);
-            return failure(503, "Please try again later");
+            return failure(503, "Please try again later", replaced);
         }
     }
 

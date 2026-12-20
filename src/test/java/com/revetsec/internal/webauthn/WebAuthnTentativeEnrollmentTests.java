@@ -92,7 +92,7 @@ final class WebAuthnTentativeEnrollmentTests {
     }
     @Test void indexWithoutFenceCannotBeAdmittedByBegin() {
         F f=new F();f.seed(Map.of(f.index(HANDLE),f.indexBytes(HANDLE)));
-        var before=f.source.records();assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.engine.beginRegistration(HANDLE,BINDING).status());assertSameRecords(before,f.source.records());
+        var before=f.source.records();assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING).status());assertSameRecords(before,f.source.records());
     }
     @Test void indexWithoutFenceCannotBeReactivatedByCompletion() throws Exception {
         F f=new F();var request=f.seedPending(Map.of(f.index(HANDLE),f.indexBytes(HANDLE)));var before=f.source.records();
@@ -125,8 +125,8 @@ final class WebAuthnTentativeEnrollmentTests {
     }
     @Test void disableBeforeEnrollmentIsPermanentAndNeverReopened() throws Exception {
         F f=new F();assertEquals(WebAuthnEngine.ManagementStatus.DISABLED,f.engine.disableAccount(HANDLE).status());var fence=f.record(f.fence(HANDLE));
-        assertEquals(WebAuthnEngine.Status.REJECTED,f.engine.beginRegistration(HANDLE,BINDING).status());f.advance(Duration.ofDays(1));
-        assertEquals(WebAuthnEngine.Status.REJECTED,f.engine.beginRegistration(HANDLE,BINDING).status());assertFalse(f.active(HANDLE));assertArrayEquals(fence.getVersion(),f.record(f.fence(HANDLE)).getVersion());
+        assertEquals(WebAuthnEngine.Status.REJECTED,f.engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING).status());f.advance(Duration.ofDays(1));
+        assertEquals(WebAuthnEngine.Status.REJECTED,f.engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING).status());assertFalse(f.active(HANDLE));assertArrayEquals(fence.getVersion(),f.record(f.fence(HANDLE)).getVersion());
     }
     @Test void disableOfTentativeAccountBlocksItsPendingCompletion() throws Exception {
         F f=new F();var request=f.begin(HANDLE);assertEquals(WebAuthnEngine.ManagementStatus.DISABLED,f.engine.disableAccount(HANDLE).status());var before=f.source.records();
@@ -134,7 +134,7 @@ final class WebAuthnTentativeEnrollmentTests {
     }
     @Test void disableWinningBeginRacePreventsCeremonyCommit() {
         F f=new F();f.store.before=write->{f.store.before=null;assertEquals(WebAuthnEngine.ManagementStatus.DISABLED,f.engine.disableAccount(HANDLE).status());};
-        assertEquals(WebAuthnEngine.Status.REJECTED,f.engine.beginRegistration(HANDLE,BINDING).status());
+        assertEquals(WebAuthnEngine.Status.REJECTED,f.engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING).status());
         assertTrue(f.source.records().keySet().stream().noneMatch(k->k.getKind()==WebAuthnStoreKey.Kind.CEREMONY));assertFalse(f.source.records().containsKey(f.index(HANDLE)));
     }
     @Test void disableWinningCompletionRacePreventsAllCredentialMutations() throws Exception {
@@ -156,10 +156,10 @@ final class WebAuthnTentativeEnrollmentTests {
     @Test void competingFirstCompletionRespectsConfiguredCredentialLimit() throws Exception {
         F f=new F(65536,1);var one=f.begin(HANDLE);var two=f.begin(HANDLE);byte[] second={7,8,9};
         f.store.before=write->{f.store.before=null;assertEquals(WebAuthnEngine.Status.SUCCEEDED,f.complete(two,second).status());};
-        assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.complete(one,ID).status());
+        assertEquals(WebAuthnRejectionReason.CREDENTIAL_LIMIT_REACHED,f.complete(one,ID).reason());
         assertEquals(1,f.ids(HANDLE).size());assertTrue(f.ids(HANDLE).contains(second));assertFalse(f.ids(HANDLE).contains(ID));
         assertFalse(f.pending(one).isConsumed());assertTrue(f.pending(two).isConsumed());assertFalse(f.source.records().containsKey(f.credential(ID)));
-        assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.engine.beginRegistration(HANDLE,BINDING).status());
+        assertEquals(WebAuthnRejectionReason.CREDENTIAL_LIMIT_REACHED,f.engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING).reason());
     }
     @Test void existingLegacyActiveFenceIsPreservedAcrossBeginAndCompletion() throws Exception {
         F f=new F();f.seed(Map.of(f.fence(HANDLE),f.fenceBytes(HANDLE,true)));var before=f.record(f.fence(HANDLE));
@@ -168,7 +168,7 @@ final class WebAuthnTentativeEnrollmentTests {
     }
     @Test void malformedFenceCannotBeReplacedByARegistration() throws Exception {
         F f=new F();var request=f.seedPending(Map.of(f.fence(HANDLE),new byte[]{1}));var before=f.source.records();
-        assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.engine.beginRegistration(HANDLE,BINDING).status());assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.complete(request,ID).status());assertSameRecords(before,f.source.records());
+        assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING).status());assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.complete(request,ID).status());assertSameRecords(before,f.source.records());
     }
     @Test void uncertainAppliedCompletionRetainsAccountFactWithoutProof() throws Exception {
         F f=new F();var request=f.begin(HANDLE);f.store.unknown=true;var result=f.complete(request,ID);
@@ -207,7 +207,7 @@ final class WebAuthnTentativeEnrollmentTests {
         F(){this(65536);}
         F(int capacity){this(capacity,64);}
         F(int capacity,int excluded){source=new ScriptedWebAuthnStore(BASE,capacity,268435456L);store=new RecordingStore(source);engine=new WebAuthnEngine(NS,RP,Set.of(ORIGIN),store,sealer,budget->new WebAuthnRecoveryGate.Permit(){@Override public @NonNull Boolean isCurrent(){return true;}@Override public void close(){}},worker,WebAuthnSettings.builder().maximumExcludedCredentials(excluded).build());try{pair=KeyPairGenerator.getInstance("Ed25519").generateKeyPair();}catch(java.security.GeneralSecurityException e){throw new IllegalStateException(e);}}
-        WebAuthnEngine.@NonNull Request begin(byte @NonNull [] handle){var r=engine.beginRegistration(handle,BINDING);assertEquals(WebAuthnEngine.Status.PREPARED,r.status());return Objects.requireNonNull(r.request());}
+        WebAuthnEngine.@NonNull Request begin(byte @NonNull [] handle){var r=engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, handle,BINDING);assertEquals(WebAuthnEngine.Status.PREPARED,r.status());return Objects.requireNonNull(r.request());}
         WebAuthnEngine.@NonNull Finish complete(WebAuthnEngine.@NonNull Request request,byte @NonNull [] id){return engine.completeRegistration(request.ceremonyId(),BINDING,registrationJson(pair,id,Base64Url.encode(request.challenge())));}
         @NonNull WebAuthnStoreKey root(){return WebAuthnStoreKey.forNamespaceClock(NS,RP);}
         @NonNull WebAuthnStoreKey fence(byte @NonNull [] h){return WebAuthnStoreKey.forAccountFence(NS,RP,h);}
@@ -222,7 +222,7 @@ final class WebAuthnTentativeEnrollmentTests {
         @NonNull WebAuthnCeremonyState pending(WebAuthnEngine.@NonNull Request r) throws WebAuthnRecordException{return new WebAuthnCeremonyRecordCodec(NS,RP,records).decode(ceremonyKey(r),record(ceremonyKey(r)).getSealedBytes(),worker);}
         void advance(@NonNull Duration amount){source.advance(amount);worker.time.set(source.authorityTime());}
         void seed(@NonNull Map<@NonNull WebAuthnStoreKey,byte @NonNull []> rows){Map<WebAuthnStoreKey,WebAuthnStoreEntry.Present> values=new HashMap<>();int n=1;for(var e:rows.entrySet())values.put(e.getKey(),WebAuthnStoreEntry.Present.fromVersionAndSealedBytes(new byte[]{(byte)n++},e.getValue()));values.put(root(),WebAuthnStoreEntry.Present.fromVersionAndSealedBytes(new byte[]{99},records.sealNamespace(root(),source.admission().getAuthorityId(),BASE)));source.seedClosedMigration(values);}
-        WebAuthnEngine.@NonNull Request seedPending(@NonNull Map<@NonNull WebAuthnStoreKey,byte @NonNull []> rows){var request=new F().begin(HANDLE);byte[] id=request.ceremonyId(),challenge=request.challenge();var state=WebAuthnCeremonyState.registration(id,challenge,BINDING,Set.of(ORIGIN),HANDLE,BASE,BASE.plusSeconds(300));var encoded=new WebAuthnCeremonyRecordCodec(NS,RP,records).encode(state,BASE);Map<WebAuthnStoreKey,byte[]> all=new HashMap<>(rows);all.put(encoded.key(),encoded.sealedBytes());seed(all);return request;}
+        WebAuthnEngine.@NonNull Request seedPending(@NonNull Map<@NonNull WebAuthnStoreKey,byte @NonNull []> rows){var request=new F().begin(HANDLE);byte[] id=request.ceremonyId(),challenge=request.challenge();var state=WebAuthnCeremonyState.registration(WebAuthnCeremonyState.Kind.REGISTRATION, id,challenge,BINDING,Set.of(ORIGIN),HANDLE,BASE,BASE.plusSeconds(300));var encoded=new WebAuthnCeremonyRecordCodec(NS,RP,records).encode(state,BASE);Map<WebAuthnStoreKey,byte[]> all=new HashMap<>(rows);all.put(encoded.key(),encoded.sealedBytes());seed(all);return request;}
     }
     private static byte @NonNull [] registrationJson(@NonNull KeyPair pair, byte @NonNull [] credentialId,
             @NonNull String challenge) {

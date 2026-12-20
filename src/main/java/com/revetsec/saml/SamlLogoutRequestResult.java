@@ -45,7 +45,8 @@ public sealed interface SamlLogoutRequestResult permits SamlLogoutRequestResult.
         public @NonNull SamlLogoutRequest getRequest() { return request; }
     }
     /**
-     * A malformed, untrusted, expired or replayed request.
+     * A malformed, untrusted, expired or replayed request, or one whose encrypted NameID could not be
+     * used. The reason is not distinguished.
      *
      * @since 1.0.0
      */

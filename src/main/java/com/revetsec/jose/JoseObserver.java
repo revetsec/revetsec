@@ -88,7 +88,8 @@ public interface JoseObserver {
 	}
 
 	/**
-	 * Called when a key set fetch failed, by the one caller that fetched it.
+	 * Called when a key set fetch failed, by the one caller that fetched it. The exception's
+	 * {@link JwksUnavailableException#getReason() reason} says why, such as a key set over a configured limit.
 	 *
 	 * @param jwksUri          the key set's URI, cut to its scheme, host, port and path
 	 * @param exception        the failure, the same instance that caller receives unless it is served stale keys

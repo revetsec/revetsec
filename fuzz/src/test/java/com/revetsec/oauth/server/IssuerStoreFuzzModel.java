@@ -58,6 +58,7 @@ final class IssuerStoreFuzzModel {
 			JsonObject opened = openedCodec.open(candidate, openedClock);
 			assertTrue(expected, "substituted address/version/retention/ciphertext/namespace/key must reject");
 			assertEquals(text, opened.find("text").map(com.revetsec.json.JsonString.class::cast).map(com.revetsec.json.JsonString::getValue).orElseThrow());
+			assertThrows(IllegalArgumentException.class, () -> record(kind, identifier, opened), "an authentic envelope is not yet a record of its kind");
 			assertEquals(kind.name(), opened.find("kind").map(com.revetsec.json.JsonString.class::cast).map(com.revetsec.json.JsonString::getValue).orElseThrow());
 		} catch (IllegalArgumentException failure) { assertFalse(expected, "authentic unexpired envelope must open"); }
 	}
@@ -66,8 +67,17 @@ final class IssuerStoreFuzzModel {
 		@NonNull String identifier) {
 		if (kind == OAuthStoreKey.Kind.ISSUER_STATE) return codec.subjectKey("alternate");
 		if (kind == OAuthStoreKey.Kind.SUBJECT_STATE) return codec.issuerKey();
-		OAuthStoreKey.Kind other = kind == OAuthStoreKey.Kind.GRANT ? OAuthStoreKey.Kind.CODE : OAuthStoreKey.Kind.GRANT;
-		return codec.key(other, identifier);
+		return codec.key(switch (kind) {
+			case GRANT -> OAuthStoreKey.Kind.CODE;
+			// The tokens of users and of machines have the same kind of identifier. Only the record kind tells them apart.
+			case ACCESS_TOKEN -> OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN;
+			case CLIENT_ACCESS_TOKEN -> OAuthStoreKey.Kind.ACCESS_TOKEN;
+			default -> OAuthStoreKey.Kind.GRANT;
+		}, identifier);
+	}
+	private static void record(OAuthStoreKey.@NonNull Kind kind, @NonNull String identifier, @NonNull JsonObject payload) {
+		if (permanent(kind)) OAuthStoreFence.decode(payload, kind);
+		else OAuthAuthorizationRecord.decode(kind, identifier, payload, OAuthServerIngressLimits.fromDefaults(), 255);
 	}
 	private static boolean permanent(OAuthStoreKey.@NonNull Kind kind) {
 		return kind == OAuthStoreKey.Kind.ISSUER_STATE || kind == OAuthStoreKey.Kind.SUBJECT_STATE;

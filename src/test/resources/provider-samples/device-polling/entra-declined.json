@@ -1,0 +1,7 @@
+{
+  "polls": [
+    {"status": 400, "contentType": "application/json", "body": {"error": "authorization_pending"}},
+    {"status": 400, "contentType": "application/json", "body": {"error": "authorization_declined"}}
+  ],
+  "answers": ["AUTHORIZATION_PENDING"]
+}

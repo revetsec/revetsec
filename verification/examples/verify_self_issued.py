@@ -124,6 +124,8 @@ def main():
     if args.repository_tail: command.append("-Dmaven.repo.local.tail=" + str(args.repository_tail.resolve()))
     run("core-install", command + ["-DskipTests", "clean", "install"], core)
     core_version = artifact_names.project_version(core / "pom.xml")
+    # The example's tests use the kit built from the same core source.
+    run("testkit-install", command + ["-f", "testkit/pom.xml", "-DskipTests", "clean", "install"], core)
     run("adapter-install", command + ["-Drevetsec.version=" + core_version, "-DskipTests", "clean", "install"], adapter)
     run("example-verify", command + ["clean", "verify"], example)
     test_cp = example / "target/test-classpath.txt"

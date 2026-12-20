@@ -1,0 +1,15 @@
+{
+  "preset": "entra",
+  "resourceType": "Group",
+  "request": "create",
+  "body": {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:Group",
+      "http://schemas.microsoft.com/2006/11/ResourceManagement/ADSCIM/2.0/Group"
+    ],
+    "externalId": "sample-group",
+    "displayName": "Sample Group",
+    "meta": {"resourceType": "Group"}
+  },
+  "resource": {"displayName": "Sample Group", "externalId": "sample-group"}
+}

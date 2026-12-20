@@ -357,6 +357,45 @@ final class ScriptedIdpSsoIT {
         assertTrue(verifiedMessages >= 2, "POST LogoutRequest and LogoutResponse must pass libxmlsec and OASIS XSD");
     }
 
+    @Test void encryptedNameIdLogoutRequestsIdentifyTheSubjectOverBothBindings() throws Exception {
+        SamlIdentityProvider identityProvider = postLogoutIdentityProvider();
+        SamlServiceProvider sp = postLogoutServiceProvider();
+        for (String binding : List.of("redirect", "post"))
+            for (String placement : List.of("inline", "sibling-retrieval", "sibling-implicit"))
+                for (String algorithm : List.of("aes128-gcm", "aes256-gcm", "aes256-cbc")) {
+                    HttpResponse<String> issued = json("POST", "/control/logout-requests", JsonObject.builder()
+                            .put("binding", binding)
+                            .put("clock", JsonObject.builder().put("now", "2026-09-01T00:00:00Z").build())
+                            .put("sp", JsonObject.builder().put("entity_id", SP_ENTITY).put("slo_url", SLO.toString()).build())
+                            .put("subject", JsonObject.builder().put("name_id", "encrypted-logout-user")
+                                    .put("session_index", "encrypted-logout-session").build())
+                            .put("encryption", JsonObject.builder().put("data_algorithm", algorithm)
+                                    .put("key_placement", placement).build()).build());
+                    assertEquals(200, issued.statusCode(), issued.body());
+                    JsonObject message = jsonBody(issued);
+                    assertFalse(message.find("xml").filter(JsonString.class::isInstance).map(JsonString.class::cast)
+                            .map(JsonString::getValue).orElseThrow().contains("encrypted-logout-user"));
+                    String wire = message.find(binding.equals("post") ? "form_body" : "raw_query")
+                            .filter(JsonString.class::isInstance).map(JsonString.class::cast)
+                            .map(JsonString::getValue).orElseThrow();
+                    SamlLogoutRequestResult result = binding.equals("post")
+                            ? sp.acceptLogoutRequestResult(logoutPostForm(wire), identityProvider)
+                            : sp.acceptLogoutRequestResult(assertInstanceOf(SamlRedirectBindingParseResult.Parsed.class,
+                                    SamlRedirectBindingMessage.fromRawQueryResult(wire)).getMessage(), identityProvider);
+                    String description = binding + " " + placement + " " + algorithm;
+                    // This connection has not opted in to CBC.
+                    if (algorithm.endsWith("-cbc")) {
+                        assertInstanceOf(SamlLogoutRequestResult.Rejected.class, result, description);
+                        continue;
+                    }
+                    SamlLogoutRequest accepted = assertInstanceOf(SamlLogoutRequestResult.Accepted.class, result,
+                            description).getRequest();
+                    assertEquals("encrypted-logout-user", accepted.getNameId().getValue(), description);
+                    assertEquals(SP_ENTITY, accepted.getNameId().getSpNameQualifier().orElseThrow(), description);
+                    assertEquals(List.of("encrypted-logout-session"), accepted.getSessionIndexes(), description);
+                }
+    }
+
     @Test void independentlySignedPostLogoutRequestsKeepStrictSemanticsAndSharedReplayProtection() throws Exception {
         SamlIdentityProvider identityProvider = postLogoutIdentityProvider();
         SamlServiceProvider sp = postLogoutServiceProvider();
@@ -382,7 +421,7 @@ final class ScriptedIdpSsoIT {
                 xml.replace("<a:Issuer>https://idp.scripted-idp.test/</a:Issuer>",
                         "<a:Issuer>https://attacker.test/</a:Issuer>"),
                 xml.replace("2026-09-01T00:00:00Z", "2026-09-01T00:10:00Z"),
-                xml.replace("NotOnOrAfter=\"2026-09-01T00:05:00Z\"", "NotOnOrAfter=\"2026-09-01T00:00:00Z\""),
+                xml.replace("NotOnOrAfter=\"2026-09-01T00:05:00Z\"", "NotOnOrAfter=\"2026-08-31T23:58:00Z\""),
                 xml.replace("</p:LogoutRequest>", "<a:NameID>attacker</a:NameID></p:LogoutRequest>"))) {
             assertNotEquals(xml, altered);
             SamlPostBindingMessage signed = signPostLogoutFixture(altered, relay);
@@ -451,9 +490,13 @@ final class ScriptedIdpSsoIT {
         SamlCredential signing = SamlCredential.fromPem(
                 Files.readString(Path.of("src/test/resources/fixtures/keys/sp-signing-rsa-2048-key.pem")),
                 Files.readString(Path.of("src/test/resources/fixtures/keys/sp-signing-rsa-2048-cert.pem")));
+        SamlCredential encryption = SamlCredential.fromPem(
+                Files.readString(Path.of("src/test/resources/fixtures/keys/sp-encryption-rsa-2048-key.pem")),
+                Files.readString(Path.of("src/test/resources/fixtures/keys/sp-encryption-rsa-2048-cert.pem")));
         return SamlServiceProvider.withEntityId(SP_ENTITY).assertionConsumerServiceUrl(ACS)
                 .singleLogoutServiceUrl(SLO).postSingleLogoutServiceUrl(SLO).signingCredential(signing)
-                .replayCache(InMemorySamlReplayCache.fromLimit(CLOCK, 32)).clock(CLOCK).build();
+                .decryptionCredentials(List.of(encryption))
+                .replayCache(InMemorySamlReplayCache.fromLimit(CLOCK, 128)).clock(CLOCK).build();
     }
 
     private static @NonNull SamlIdentityProvider postLogoutIdentityProvider() throws Exception {
@@ -651,7 +694,7 @@ final class ScriptedIdpSsoIT {
                         "<a:Issuer>https://attacker.test/</a:Issuer>"),
                 originalXml.replace("2026-09-01T00:00:00Z", "2026-09-01T00:10:00Z"),
                 originalXml.replace("NotOnOrAfter=\"2026-09-01T00:05:00Z\"",
-                        "NotOnOrAfter=\"2026-09-01T00:00:00Z\""),
+                        "NotOnOrAfter=\"2026-08-31T23:58:00Z\""),
                 originalXml.replace("</p:LogoutRequest>",
                         "<a:NameID>attacker</a:NameID></p:LogoutRequest>"),
                 originalXml.replace("</p:LogoutRequest>",

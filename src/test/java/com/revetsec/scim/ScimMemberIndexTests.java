@@ -97,15 +97,21 @@ final class ScimMemberIndexTests {
         }
         assertTrue(succeeded);
     }
-    @Test void longCommonPrefixesChargeBothInputAndLookupKeyWork() {
-        for (int count : new int[] {1, 64}) {
-            List<JsonValue> rows = new ArrayList<>();
-            for (int i = 0; i < count; i++) rows.add(row("x".repeat(100) + i));
-            long build = minimum(rows, false), complete = minimum(rows, true);
-            long inputCharacters = rows.stream().map(JsonObject.class::cast).mapToLong(value -> ((JsonString) value.find("value").orElseThrow()).getValue().length()).sum();
-            assertTrue(build >= inputCharacters);
-            assertTrue(complete - build >= 100, "lookup must charge key work, not only build work");
+    @Test void longCommonPrefixesCostNothingExtraToIndexAndAHitChargesItsFullComparison() {
+        List<JsonValue> plain = new ArrayList<>(), prefixed = new ArrayList<>(), colliding = new ArrayList<>();
+        for (int i = 0; i < 64; i++) {
+            plain.add(row("m" + i)); prefixed.add(row("x".repeat(100) + i));
+            StringBuilder id = new StringBuilder("x".repeat(100));
+            for (int bit = 0; bit < 6; bit++) id.append((i & 1 << bit) == 0 ? "Aa" : "BB");
+            colliding.add(row(id.toString()));
         }
+        // The first insertion compares the key with itself. After that, different hashes settle each comparison for one unit.
+        long build = minimum(prefixed, false);
+        assertTrue(build <= 2 * 102 + 1 + 64 * 12, "prefixed build " + build);
+        assertTrue(build - 2 * 102 <= minimum(plain, false) * 2, "a shared prefix must not add to each comparison");
+        assertTrue(minimum(prefixed, true) - build >= 2 * 100, "a hit must charge its exact comparison, not only the build");
+        // Equal hashes fall back to the characters, and every character read is charged.
+        assertTrue(minimum(colliding, false) >= 63 * 2 * 100, "colliding IDs must charge the prefix they make the index read");
     }
     private static long minimum(@NonNull List<@NonNull JsonValue> rows, boolean lookup) {
         long low = 0, high = 1_000_000;

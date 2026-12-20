@@ -28,11 +28,12 @@ import static java.util.Objects.requireNonNull;
 
 /** Engine-created proof of a committed credential enrollment for an app-approved account.
  * This does not create an application session. It does not say whether the credential is discoverable:
- * the request requires a discoverable credential, but not every browser reports whether it created one.
+ * the request for a passkey requires a discoverable credential, but not every browser reports whether it created one.
  * A completed sign-in shows that the credential can be used without a credential list.
  * @since 1.0.0 */
 @Immutable
 public final class WebAuthnRegistration {
+    private final @NonNull WebAuthnRegistrationMode mode;
     private final @NonNull String credentialNamespace;
     private final @NonNull String relyingPartyId;
     private final byte @NonNull [] userHandle;
@@ -41,9 +42,11 @@ public final class WebAuthnRegistration {
     private final boolean backupEligible;
     private final boolean backedUp;
     private final boolean userVerifiedAtRegistration;
-    WebAuthnRegistration(@NonNull String credentialNamespace, @NonNull String relyingPartyId,
+    WebAuthnRegistration(@NonNull WebAuthnRegistrationMode mode, @NonNull String credentialNamespace,
+            @NonNull String relyingPartyId,
             byte @NonNull [] userHandle, byte @NonNull [] credentialId, byte @NonNull [] aaguid,
             boolean backupEligible, boolean backedUp, boolean userVerifiedAtRegistration) {
+        this.mode = requireNonNull(mode);
         this.credentialNamespace = requireNonNull(credentialNamespace);
         this.relyingPartyId = requireNonNull(relyingPartyId);
         this.userHandle = requireNonNull(userHandle).clone();
@@ -58,6 +61,10 @@ public final class WebAuthnRegistration {
         this.backedUp = backedUp;
         this.userVerifiedAtRegistration = userVerifiedAtRegistration;
     }
+    /** Returns the mode that the application chose when it started this registration.
+     * @return the registration mode
+     * @since 1.2.0 */
+    public @NonNull WebAuthnRegistrationMode getMode() { return this.mode; }
     /** Returns the configured namespace.
      * @return namespace
      * @since 1.0.0 */
@@ -88,7 +95,9 @@ public final class WebAuthnRegistration {
      * @since 1.0.0 */
     public @NonNull Boolean isBackedUp() { return Boolean.valueOf(this.backedUp); }
     /** Returns whether user verification was observed when this credential was registered.
-     * This release requires user verification for every registration, so the value is always {@code true}.
+     * The value is always {@code true} for {@link WebAuthnRegistrationMode#PASSKEY}. If it is {@code false} for
+     * {@link WebAuthnRegistrationMode#PASSKEY_UPGRADE}, see
+     * {@link WebAuthnAuthentication#isUserVerificationEstablished()}.
      * @return registration user-verification fact
      * @since 1.0.0 */
     public @NonNull Boolean isUserVerifiedAtRegistration() {

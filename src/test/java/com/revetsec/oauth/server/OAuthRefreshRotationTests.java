@@ -131,6 +131,9 @@ final class OAuthRefreshRotationTests {
  private static void invalid(@NonNull Executable call) {
   var e=assertThrows(OAuthServerAdmissionFailure.class,call);assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_GRANT,e.reason());assertNull(e.getCause());assertEquals("OAuth server admission failed.",e.getMessage());
  }
+ private static void reused(@NonNull Executable call) {
+  var e=assertThrows(OAuthServerAdmissionFailure.class,call);assertEquals(OAuthServerAdmissionFailure.Reason.REFRESH_REUSE,e.reason());assertNull(e.getCause());assertEquals("OAuth server admission failed.",e.getMessage());
+ }
  private static void unavailable(@NonNull Executable call) { var e=assertThrows(OAuthServerAdmissionFailure.class,call);assertEquals(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,e.reason());assertNull(e.getCause()); }
  private static void failed(OAuthStoreFailure.@NonNull Reason reason,@NonNull Executable call) { var e=assertThrows(OAuthStoreFailure.class,call);assertEquals(reason,e.reason());assertNull(e.getCause()); }
  private @NonNull OAuthRefreshRotation rotation(boolean enabled, @NonNull Duration lifetime,
@@ -165,6 +168,9 @@ final class OAuthRefreshRotationTests {
   assertEquals(4,transaction.getMutations().size());assertEquals(6,transaction.getConditions().size());
   assertEquals(2,transaction.getConditions().stream().filter(c->c.getExpectedVersion().isEmpty()).count());
   assertTrue(transaction.getConditions().stream().anyMatch(c->c.getKey().getKind()==OAuthStoreKey.Kind.SUBJECT_STATE));
+  // The grant holds the redirect URI that the user approved, so a refresh needs no row of the authorization code.
+  assertTrue(transaction.getConditions().stream().noneMatch(c->c.getKey().getKind()==OAuthStoreKey.Kind.CODE));
+  assertEquals(before.text("redirect"),record(OAuthStoreKey.Kind.GRANT).text("redirect"));
   var after=record(OAuthStoreKey.Kind.GRANT);assertEquals(before.horizon(),after.horizon());assertEquals(before.expires(),after.expires());assertEquals(before.maximumAccessLifetime(),after.maximumAccessLifetime());assertEquals(before.scopes(LIMITS),after.scopes(LIMITS));
   assertEquals("USED",refreshRecord(old).text("status"));assertEquals(oldExpiry,refreshRecord(old).expires());assertEquals(before.horizon(),refreshRecord(old).retention());
   assertNotEquals(old,refresh(response));assertEquals(OAuthServerCredential.refreshDigest(refresh(response)),after.text("refreshId"));assertEquals("ACTIVE",refreshRecord(refresh(response)).text("status"));
@@ -178,13 +184,13 @@ final class OAuthRefreshRotationTests {
   assertEquals("read",body(narrow).find("scope").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());assertNotNull(validate(token(initial)));
  }
  @Test void usedRefreshRevokesEveryAccessAndRefreshDescendantWithoutReemission() {
-  var a=issued();var b=rotate(refresh(a));var c=rotate(refresh(b));invalid(()->rotate(refresh(a)));
+  var a=issued();var b=rotate(refresh(a));var c=rotate(refresh(b));reused(()->rotate(refresh(a)));
   assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));for(var r:List.of(a,b,c))inactive(()->validate(token(r)));invalid(()->rotate(refresh(c)));
-  int rows=this.store.rows.size();invalid(()->rotate(refresh(a)));assertEquals(rows,this.store.rows.size());assertTrue(requireNonNull(this.store.lastTransaction).getMutations().isEmpty());
+  int rows=this.store.rows.size();reused(()->rotate(refresh(a)));assertEquals(rows,this.store.rows.size());assertTrue(requireNonNull(this.store.lastTransaction).getMutations().isEmpty());
  }
  @Test void racingLoserReloadsUsedRefreshAndRevokesWinner() {
   var initial=issued();OAuthTokenResponse[] winner=new OAuthTokenResponse[1];this.store.beforeCommit=()->winner[0]=rotate(refresh(initial));
-  invalid(()->rotate(refresh(initial)));var won=requireNonNull(winner[0]);assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));inactive(()->validate(token(won)));invalid(()->rotate(refresh(won)));
+  reused(()->rotate(refresh(initial)));var won=requireNonNull(winner[0]);assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));inactive(()->validate(token(won)));invalid(()->rotate(refresh(won)));
   assertEquals(2,this.store.rows.keySet().stream().filter(k->k.getKind()==OAuthStoreKey.Kind.ACCESS_TOKEN).count());
  }
  @Test void rotationBetweenRefreshAndGrantReadsIsRetriedInsteadOfReportedAsCorruption() {
@@ -192,7 +198,7 @@ final class OAuthRefreshRotationTests {
   this.store.beforeReadKey=key->{
    if(key.getKind()==OAuthStoreKey.Kind.GRANT && ++grantReads[0]==2){this.store.beforeReadKey=null;winner[0]=rotate(old);}
   };
-  invalid(()->rotate(old));assertNotNull(winner[0]);assertTrue(grantReads[0]>=2);
+  reused(()->rotate(old));assertNotNull(winner[0]);assertTrue(grantReads[0]>=2);
   assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));inactive(()->validate(token(requireNonNull(winner[0]))));
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> wrongBindingCannotConsumeOrInvalidateActiveOrUsedCredential() {
@@ -205,15 +211,19 @@ final class OAuthRefreshRotationTests {
   })));
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> invalidRequestedScopesNeverConsumeOrRevoke() {
-  return Stream.of("admin","","read "," read","read  write","x".repeat(129),"é").flatMap(scope->Stream.of(false,true).map(used->DynamicTest.dynamicTest(scope+" used="+used,()->{
+  return Stream.of("admin"," ","read "," read","read  write","x".repeat(129),"é").flatMap(scope->Stream.of(false,true).map(used->DynamicTest.dynamicTest(scope+" used="+used,()->{
    var t=new OAuthRefreshRotationTests();String credential=refresh(t.issued());if(used)t.rotate(credential);var before=Map.copyOf(t.store.rows);
    var e=assertThrows(OAuthServerAdmissionFailure.class,()->t.rotate(credential,Map.of("scope",scope),allow()));assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_SCOPE,e.reason());assertEquals(before,t.store.rows);
   })));
  }
+ @Test void emptyScopeMeansOmittedScope() {
+  var narrow=rotate(refresh(issued()),Map.of("scope","read"),allow());
+  assertEquals("read write",body(rotate(refresh(narrow),Map.of("scope",""),allow())).find("scope").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());
+ }
  @Test void usedReplayRecognizedAfterIdleExpiryAndAfterAbsoluteExpiryUntilH() {
   var initial=issued();String old=refresh(initial);Instant idle=refreshRecord(old).expires();var next=rotate(old);this.clock.time=idle; this.store.authorityNow=this.clock.time;
-  invalid(()->rotate(old));assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
-  this.clock.time=record(OAuthStoreKey.Kind.GRANT).expires().plusSeconds(1); this.store.authorityNow=this.clock.time;invalid(()->rotate(old));assertTrue(requireNonNull(this.store.lastTransaction).getMutations().isEmpty());
+  reused(()->rotate(old));assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
+  this.clock.time=record(OAuthStoreKey.Kind.GRANT).expires().plusSeconds(1); this.store.authorityNow=this.clock.time;reused(()->rotate(old));assertTrue(requireNonNull(this.store.lastTransaction).getMutations().isEmpty());
   this.clock.time=record(OAuthStoreKey.Kind.GRANT).horizon(); this.store.authorityNow=this.clock.time;int commits=this.store.commits;invalid(()->rotate(old));assertEquals(commits,this.store.commits);assertNotEquals(old,refresh(next));
  }
  @Test void expiredUnusedRefreshNeverIssuesEvenWhenRetained() {
@@ -231,14 +241,13 @@ final class OAuthRefreshRotationTests {
   String current=refresh(issued()),first=current;Instant absolute=record(OAuthStoreKey.Kind.GRANT).expires();
   while(this.clock.time.plusSeconds(43200).isBefore(absolute)){this.clock.time=this.clock.time.plusSeconds(43200); this.store.authorityNow=this.clock.time;current=refresh(rotate(current));}
   this.clock.time=absolute.minusSeconds(1); this.store.authorityNow=this.clock.time;var last=rotate(current);assertEquals(absolute,refreshRecord(refresh(last)).expires());
-  this.clock.time=absolute.plusSeconds(1); this.store.authorityNow=this.clock.time;assertNotNull(validate(token(last)));invalid(()->rotate(first));inactive(()->validate(token(last)));
+  this.clock.time=absolute.plusSeconds(1); this.store.authorityNow=this.clock.time;assertNotNull(validate(token(last)));reused(()->rotate(first));inactive(()->validate(token(last)));
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> continuingAuthorityReductionTerminatesOriginalRefreshContract() {
-  return Stream.of("deny","empty","narrow","noRefresh","serverScopes","serverMissing","disabled","largerPin","largerMargins").map(mode->DynamicTest.dynamicTest(mode,()->{
+  return Stream.of("deny","empty","narrow","noRefresh","serverScopes","serverMissing","disabled").map(mode->DynamicTest.dynamicTest(mode,()->{
    var t=new OAuthRefreshRotationTests();var initial=t.issued();String old=refresh(initial);var policy=(OAuthGrantPolicy)(c,b)->mode.equals("deny")?OAuthAuthorizationDecision.deniedInstance():decision("subject",mode.equals("empty")?Set.of():mode.equals("narrow")?Set.of("read"):Set.of("read","write"),!mode.equals("noRefresh"));
    var resources=mode.equals("serverMissing")?Map.of("https://other.example/mcp",Set.of("read")):mode.equals("serverScopes")?Map.of(RESOURCE,Set.of("read")):resources();
-   var retention=mode.equals("largerPin")?new OAuthGrantRetention(Duration.ofMinutes(6),Duration.ofSeconds(30),Duration.ofSeconds(10),Duration.ofSeconds(60)):mode.equals("largerMargins")?new OAuthGrantRetention(Duration.ofMinutes(5),Duration.ofSeconds(30),Duration.ofSeconds(10),Duration.ofMinutes(5)):t.retention;
-   var engine=t.rotation(!mode.equals("disabled"),mode.equals("largerPin")?Duration.ofMinutes(6):Duration.ofMinutes(5),retention,signer(),3);
+   var engine=t.rotation(!mode.equals("disabled"),Duration.ofMinutes(5),t.retention,signer(),3);
    invalid(()->engine.rotate(refreshRequest(old,Map.of("scope","read")),(id,b)->Optional.of(client()),resources,policy,deadline()));assertEquals("REVOKED",t.record(OAuthStoreKey.Kind.GRANT).text("status"));inactive(()->t.validate(token(initial)));assertEquals(1,t.store.rows.keySet().stream().filter(k->k.getKind()==OAuthStoreKey.Kind.ACCESS_TOKEN).count());
   }));
  }
@@ -278,7 +287,7 @@ final class OAuthRefreshRotationTests {
   return Stream.of(false,true).map(applied->DynamicTest.dynamicTest("applied="+applied,()->{
    var t=new OAuthRefreshRotationTests();String old=refresh(t.issued());int commits=t.store.commits;t.store.unknownAfter=applied;t.store.unknownBefore=!applied;
    failed(OAuthStoreFailure.Reason.COMMIT_OUTCOME_UNKNOWN,()->t.rotate(old));assertEquals(commits+1,t.store.commits);t.store.unknownBefore=false;t.store.unknownAfter=false;
-   assertEquals(applied?"USED":"ACTIVE",t.refreshRecord(old).text("status"));if(applied){invalid(()->t.rotate(old));assertEquals("REVOKED",t.record(OAuthStoreKey.Kind.GRANT).text("status"));}else assertNotNull(t.rotate(old));
+   assertEquals(applied?"USED":"ACTIVE",t.refreshRecord(old).text("status"));if(applied){reused(()->t.rotate(old));assertEquals("REVOKED",t.record(OAuthStoreKey.Kind.GRANT).text("status"));}else assertNotNull(t.rotate(old));
   }));
  }
  @Test void conflictsReloadFreshAuthenticationAndPolicyUnderOneBudget() {
@@ -333,6 +342,11 @@ final class OAuthRefreshRotationTests {
    var before=Map.copyOf(t.store.rows);failed(OAuthStoreFailure.Reason.CORRUPT_STATE,()->t.rotate(old));assertEquals(before,t.store.rows);
   }));
  }
+ @Test void refreshNeedsNoCodeRecordAndStillChecksTheApprovedRedirect() {
+  String old=refresh(issued());this.store.rows.remove(entry(OAuthStoreKey.Kind.CODE).getKey());String next=refresh(rotate(old));
+  replace(OAuthStoreKey.Kind.GRANT,changed(payload(OAuthStoreKey.Kind.GRANT),"redirect",JsonString.fromValue("https://other.example/callback")));
+  int commits=this.store.commits;invalid(()->rotate(next));assertEquals(commits,this.store.commits);
+ }
  @Test void policyCannotCompletePastIdleExpiryOrOriginalDeadline() {
   String old=refresh(issued());Instant expiry=refreshRecord(old).expires();int commits=this.store.commits;
   invalid(()->rotate(old,Map.of(),(c,b)->{this.clock.time=expiry; this.store.authorityNow=this.clock.time;return decision("subject",Set.of("read","write"),true);}));assertEquals(commits,this.store.commits);
@@ -340,7 +354,7 @@ final class OAuthRefreshRotationTests {
  }
  @Test void lateCommitDoesNotReturnCredentialsAndLaterReplayRevokesAppliedWinner() {
   String old=refresh(issued());Instant expiry=refreshRecord(old).expires();this.store.afterCommit=()->{this.clock.time=expiry; this.store.authorityNow=this.clock.time;};
-  failed(OAuthStoreFailure.Reason.COMMIT_CONFIRMED_NOT_ADMITTED,()->rotate(old));assertEquals("USED",refreshRecord(old).text("status"));invalid(()->rotate(old));assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
+  failed(OAuthStoreFailure.Reason.COMMIT_CONFIRMED_NOT_ADMITTED,()->rotate(old));assertEquals("USED",refreshRecord(old).text("status"));reused(()->rotate(old));assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
  }
  @Test void accessExpiryCannotBePassedBySlowRefreshCommit() {
   String old=refresh(issued());this.store.afterCommit=()->{this.clock.time=NOW.plusSeconds(301); this.store.authorityNow=this.clock.time;};
@@ -398,7 +412,7 @@ final class OAuthRefreshRotationTests {
   var first=this.first.redeem(basic(request(code,Map.of()),"secret"),(id,b)->Optional.of(registered),resources(),allow(),deadline());String old=refresh(first);
   var next=rotation().rotate(basic(refreshRequest(old,Map.of()),"secret"),(id,b)->Optional.of(registered),resources(),allow(),deadline());
   int count=this.store.commits;var bad=assertThrows(OAuthServerAdmissionFailure.class,()->rotation().rotate(basic(refreshRequest(old,Map.of()),"bad"),(id,b)->Optional.of(registered),resources(),allow(),deadline()));assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,bad.reason());assertEquals(count,this.store.commits);assertEquals("ACTIVE",record(OAuthStoreKey.Kind.GRANT).text("status"));
-  invalid(()->rotation().rotate(basic(refreshRequest(old,Map.of()),"secret"),(id,b)->Optional.of(registered),resources(),allow(),deadline()));assertEquals(4,checks[0]);for(byte b:requireNonNull(captured[0]))assertEquals(0,b);inactive(()->validate(token(next)));
+  reused(()->rotation().rotate(basic(refreshRequest(old,Map.of()),"secret"),(id,b)->Optional.of(registered),resources(),allow(),deadline()));assertEquals(4,checks[0]);for(byte b:requireNonNull(captured[0]))assertEquals(0,b);inactive(()->validate(token(next)));
  }
  private static @NonNull OAuthServerRequest basic(@NonNull OAuthServerRequest request,@NonNull String secret) {
   // Build explicit form from checked request values; do not serialize decoded Basic secrets into stored state.
@@ -417,7 +431,7 @@ final class OAuthRefreshRotationTests {
   String old=refresh(issued());this.store.conflicts=1;int[] calls={0};invalid(()->rotate(old,Map.of(),(c,b)->{calls[0]++;return OAuthAuthorizationDecision.deniedInstance();}));assertEquals(2,calls[0]);assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
  }
  @Test void replayRevocationConflictReloadsAndStillRequiresCommittedBarrier() {
-  String old=refresh(issued());rotate(old);this.store.conflicts=1;invalid(()->rotate(old));assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));this.store.conflicts=1;invalid(()->rotate(old));assertTrue(requireNonNull(this.store.lastTransaction).getMutations().isEmpty());
+  String old=refresh(issued());rotate(old);this.store.conflicts=1;reused(()->rotate(old));assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));this.store.conflicts=1;reused(()->rotate(old));assertTrue(requireNonNull(this.store.lastTransaction).getMutations().isEmpty());
  }
  @Test void revokedActiveRefreshRequiresBarrierAndNeverContinuingPolicy() {
   String old=refresh(issued());var g=record(OAuthStoreKey.Kind.GRANT);replace(OAuthStoreKey.Kind.GRANT,json(g.terminated(LIMITS,255).toPayload().getBytes(StandardCharsets.UTF_8)));invalid(()->rotate(old,Map.of(),(c,b)->{throw new AssertionError("must not be invoked");}));assertTrue(requireNonNull(this.store.lastTransaction).getMutations().isEmpty());
@@ -429,7 +443,7 @@ final class OAuthRefreshRotationTests {
  }
  @Test void usedReplayRevokesEvenAfterCurrentServerDisablesRefreshAndScopes() {
   String old=refresh(issued());rotate(old);var engine=rotation(false,Duration.ofMinutes(5),this.retention,signer(),3);
-  invalid(()->engine.rotate(refreshRequest(old,Map.of()),(id,b)->Optional.of(client()),Map.of("https://other.example/mcp",Set.of("other")),(c,b)->{throw new AssertionError("no replay policy callback");},deadline()));assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
+  reused(()->engine.rotate(refreshRequest(old,Map.of()),(id,b)->Optional.of(client()),Map.of("https://other.example/mcp",Set.of("other")),(c,b)->{throw new AssertionError("no replay policy callback");},deadline()));assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
  }
  @Test void boundedResponseFailureHappensBeforeAnyRotationMutation() {
   byte[] key=new byte[32];for(int n=0;n<32;n++)key[n]=(byte)(n+1);

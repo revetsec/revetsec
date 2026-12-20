@@ -56,6 +56,9 @@ final class IntrospectionResponseTests {
             assertThrows(OAuthResponseException.class,()->validate(json));
         })));
     }
+    @TestFactory @NonNull Stream<@NonNull DynamicTest> scopeIsOneStringAndNeverAnArray() {
+        return Stream.of("[]","[\"read\"]","[\"read\",\"write\"]").map(v->DynamicTest.dynamicTest(v,()->assertThrows(OAuthResponseException.class,()->validate("{\"active\":true,\"aud\":\"resource\",\"scope\":"+v+"}"))));
+    }
     @TestFactory @NonNull Stream<@NonNull DynamicTest> timestampsAreIntegralNumbersInInstantRange() {
         return Stream.of("exp","iat","nbf").flatMap(n->Stream.of("\"1800000000\"","1e999","999999999999999999999999","31556889864403200").map(v->DynamicTest.dynamicTest(n+v,()->assertThrows(OAuthResponseException.class,()->validate("{\"active\":true,\"aud\":\"resource\","+JsonText.string(n)+":"+v+"}")))));
     }

@@ -3840,6 +3840,246 @@
         1
       ],
       "meaning": "active key 1; client 1; resource 1; scope set 3; subject form 7; authorization-code issuance; lifetime 1; bounded suffix 3"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-00.bin",
+      "bytes": 7,
+      "controls": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0
+      ],
+      "meaning": "active key 0; client 0; resource 0; scope set 0; subject form 0; machine token beside authorization-code issuance; lifetime 0; user named like the machine",
+      "sha256": "7cdf3561aa5365ab3ecf426ba80d9b8a15369ad0e7fd3e4b303052cfce7e7ce7"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-01.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        1,
+        1,
+        1,
+        2,
+        0
+      ],
+      "meaning": "active key 1; client 0; resource 1; scope set 1; subject form 1; machine token beside authorization-code issuance; lifetime 0; user named like the machine",
+      "sha256": "e18e7c39d984602f4be3a11e93cbc0b99912c4976a1b896c29719a1841750a48"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-02.bin",
+      "bytes": 10,
+      "controls": [
+        0,
+        1,
+        0,
+        2,
+        2,
+        2,
+        0
+      ],
+      "meaning": "active key 0; client 1; resource 0; scope set 2; subject form 2; machine token beside authorization-code issuance; lifetime 0; user named like the machine",
+      "sha256": "c91e92255321a6d8ac576af4938b5b0fa38f08267b30e08401ec9f60197c5a95"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-03.bin",
+      "bytes": 11,
+      "controls": [
+        1,
+        1,
+        1,
+        3,
+        3,
+        2,
+        0
+      ],
+      "meaning": "active key 1; client 1; resource 1; scope set 3; subject form 3; machine token beside authorization-code issuance; lifetime 0; user named like the machine",
+      "sha256": "6f3bd1e48857e20414651a78563aec333af44e9abff872df725d74eaa861a7d1"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-04.bin",
+      "bytes": 7,
+      "controls": [
+        0,
+        0,
+        1,
+        1,
+        4,
+        2,
+        1
+      ],
+      "meaning": "active key 0; client 0; resource 1; scope set 1; subject form 4; machine token beside authorization-code issuance; lifetime 1; user named like the machine",
+      "sha256": "674702f4e7964660e02a14bbbbef9c6d1b59529d7ab3b5246604172afdad65dd"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-05.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        0,
+        2,
+        5,
+        2,
+        1
+      ],
+      "meaning": "active key 1; client 0; resource 0; scope set 2; subject form 5; machine token beside authorization-code issuance; lifetime 1; user named like the machine",
+      "sha256": "545c4b4996f3c4c060afa7cbd771027b38e579226f0ff94ff7cd0df8b4dc40e4"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-06.bin",
+      "bytes": 10,
+      "controls": [
+        0,
+        1,
+        1,
+        3,
+        6,
+        2,
+        1
+      ],
+      "meaning": "active key 0; client 1; resource 1; scope set 3; subject form 6; machine token beside authorization-code issuance; lifetime 1; user named like the machine",
+      "sha256": "621e4a5f20a054203ba5c386cc2d11ded022fc30cb1b939044b684e12cb9a1e8"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-07.bin",
+      "bytes": 11,
+      "controls": [
+        1,
+        1,
+        0,
+        0,
+        7,
+        2,
+        1
+      ],
+      "meaning": "active key 1; client 1; resource 0; scope set 0; subject form 7; machine token beside authorization-code issuance; lifetime 1; user named like the machine",
+      "sha256": "7160f41a649c6ce9ddc19d88e0def281bee7a20ced9bdb75785e9878073f5e01"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-08.bin",
+      "bytes": 8,
+      "controls": [
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "meaning": "active key 0; client 0; resource 0; scope set 2; subject form 0; machine token beside authorization-code issuance; lifetime 2; user named like the browser client",
+      "sha256": "cecc8c295682b160288e32e21dbdcc2b4ea2201068209dc2ac62176a69ddd072"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-09.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        1,
+        3,
+        1,
+        2,
+        2
+      ],
+      "meaning": "active key 1; client 0; resource 1; scope set 3; subject form 1; machine token beside authorization-code issuance; lifetime 2; user named like the browser client",
+      "sha256": "6dd28cf38035b0ed2abf32f6fb461929809f3d83045f8d9ad587b62f01526a3f"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-10.bin",
+      "bytes": 10,
+      "controls": [
+        0,
+        1,
+        0,
+        0,
+        2,
+        2,
+        2
+      ],
+      "meaning": "active key 0; client 1; resource 0; scope set 0; subject form 2; machine token beside authorization-code issuance; lifetime 2; user named like the browser client",
+      "sha256": "d0e37a54a25728f1d86e3269c3ee3d2b98b14331c2681259afe911d40b8a2bbc"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-11.bin",
+      "bytes": 11,
+      "controls": [
+        1,
+        1,
+        1,
+        1,
+        3,
+        2,
+        2
+      ],
+      "meaning": "active key 1; client 1; resource 1; scope set 1; subject form 3; machine token beside authorization-code issuance; lifetime 2; user named like the browser client",
+      "sha256": "c342f08faaffef764afccd19b638d0b1e3236e254dd92f04fd0e0c31afee7f23"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-12.bin",
+      "bytes": 8,
+      "controls": [
+        0,
+        0,
+        1,
+        3,
+        4,
+        2,
+        3
+      ],
+      "meaning": "active key 0; client 0; resource 1; scope set 3; subject form 4; machine token beside authorization-code issuance; lifetime 3; user named like the browser client",
+      "sha256": "5c55da83ad7e13d902d7926870b9b09bab4f4e0a5fe0b60b7441452e7cb2fc50"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-13.bin",
+      "bytes": 9,
+      "controls": [
+        1,
+        0,
+        0,
+        0,
+        5,
+        2,
+        3
+      ],
+      "meaning": "active key 1; client 0; resource 0; scope set 0; subject form 5; machine token beside authorization-code issuance; lifetime 3; user named like the browser client",
+      "sha256": "0102941d478919172c7a42f4a13582d7c25f406b92cd315c9f88428f1f78a0f2"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-14.bin",
+      "bytes": 10,
+      "controls": [
+        0,
+        1,
+        1,
+        1,
+        6,
+        2,
+        3
+      ],
+      "meaning": "active key 0; client 1; resource 1; scope set 1; subject form 6; machine token beside authorization-code issuance; lifetime 3; user named like the browser client",
+      "sha256": "e33aee234fc15fbbb7f32f2e4ae4ed1f6a205960844c3edfd9e70f6b03db2314"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerSigningFuzzTestsInputs/accessTokensMatchFixedProfileAndIndependentSignature/machine-15.bin",
+      "bytes": 11,
+      "controls": [
+        1,
+        1,
+        0,
+        2,
+        7,
+        2,
+        3
+      ],
+      "meaning": "active key 1; client 1; resource 0; scope set 2; subject form 7; machine token beside authorization-code issuance; lifetime 3; user named like the browser client",
+      "sha256": "d646fff0563901d8d2ea68ec3c7f9790d229248ac115e48940ffa5a5b88b4733"
     }
   ]
 }

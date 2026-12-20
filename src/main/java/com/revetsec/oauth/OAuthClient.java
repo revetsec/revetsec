@@ -62,8 +62,8 @@ import java.util.function.Supplier;
 import static java.util.Objects.requireNonNull;
 
 /**
- * OAuth 2.0 authorization-code, client-credentials, refresh and revocation client. Code authorization always uses
- * fresh PKCE S256. Discovery is lazy; constructing a client does no network I/O and starts no thread. Browser
+ * OAuth 2.0 authorization-code, client-credentials, device, JWT bearer, token-exchange, refresh and revocation client.
+ * Code authorization always uses fresh PKCE S256. Discovery is lazy; constructing a client does no network I/O and starts no thread. Browser
  * callbacks must be supplied with a pending source and the exact callback URI selected by trusted application
  * routing, never reconstructed from request headers. Tokens are raw credentials, not verified identity results.
  *
@@ -86,7 +86,7 @@ public final class OAuthClient {
 		@Override public void checkHmacAuthentication(@NonNull ClientAuthentication authentication, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> algorithms) { authentication.checkHmac(algorithms); }
 		@Override public @NonNull OAuthException endpointFailure(OAuthException.@NonNull Reason reason) {
 			return switch (reason) {
-				case METADATA_INVALID, PROMPT_UNSUPPORTED -> OAuthValidationException.fromReason(reason);
+				case METADATA_INVALID, PROMPT_UNSUPPORTED, ID_TOKEN_ALGORITHM_UNSUPPORTED, USERINFO_ALGORITHM_UNSUPPORTED -> OAuthValidationException.fromReason(reason);
 				case ISSUER_MISMATCH -> OAuthConfigurationException.fromReason(reason);
 				case DOCUMENT_MALFORMED -> OAuthResponseException.fromReason(reason);
 				case ISSUER_POLICY_UNAVAILABLE, CLOCK_UNAVAILABLE -> OAuthConfigurationException.fromReason(reason);
@@ -190,11 +190,11 @@ public final class OAuthClient {
 		this.observer = builder.observer;
         this.resourceSettings = new ResourceSettings(this.issuer, this.staticMetadata, exchange, builder.outboundUriPolicy,
                 builder.allowInsecureLoopback, builder.requestTimeout, builder.totalDeadline, builder.clock,
-                builder.minimumTimeToLive, builder.defaultTimeToLive, builder.maximumTimeToLive, builder.discoveryCooldown);
+                builder.minimumTimeToLive, builder.defaultTimeToLive, builder.maximumTimeToLive, builder.discoveryCooldown, builder.discoveryMaximumStaleness);
 		this.cache = builder.staticMetadata == null ? new AuthorizationServerCache(URI.create(builder.issuer),
 				exchange, builder.outboundUriPolicy, builder.allowInsecureLoopback, builder.requestTimeout,
 				builder.clock, builder.observer, builder.minimumTimeToLive, builder.defaultTimeToLive,
-				builder.maximumTimeToLive, builder.discoveryCooldown) : null;
+				builder.maximumTimeToLive, builder.discoveryCooldown, builder.discoveryMaximumStaleness) : null;
 	}
 
 	/**
@@ -221,11 +221,14 @@ public final class OAuthClient {
 	}
 
 	/**
-	 * Loads metadata now, under the same cache and deadline policy as normal use. A static client does no I/O.
+	 * Loads metadata now, under the same cache and deadline policy as normal use, except that it fails when only an
+	 * expired document is available. A static client does no I/O.
 	 *
 	 * @since 1.0.0
 	 */
-	public void warmUp() { metadata(Deadline.fromNow(this.totalDeadline)); }
+	public void warmUp() {
+		if (this.cache != null) this.cache.warmUp(Deadline.fromNow(this.totalDeadline));
+	}
 
 	/**
 	 * Starts a browser code flow with client-default scopes and resources.
@@ -495,7 +498,7 @@ public final class OAuthClient {
 				new IllegalStateException("The authorization server has no device authorization endpoint."));
 		Map<String, String> headers = new HashMap<>();
 		Map<String, String> authentication = new HashMap<>();
-		ClientAssertionPreparation.Prepared assertion = null;
+		ClientAssertion assertion = null;
 		if (this.googleDeviceAuthorizationCompatibility) {
 			authentication.put("client_id", this.clientId);
 		} else {
@@ -517,7 +520,8 @@ public final class OAuthClient {
 				form.body(), headers, deadline, assertion, null, start);
 		try {
 			if (response.status() != 200) throw TokenResponseParser.error(response, () -> OAuthClock.read(this.clock), this.googleDeviceAuthorizationCompatibility);
-			DeviceAuthorization authorization = DeviceAuthorization.parse(this, metadata, requestedScopes, response, start.nanos);
+			DeviceAuthorization authorization = DeviceAuthorization.parse(this, metadata, requestedScopes, response, start.nanos,
+					() -> OAuthClock.read(this.clock));
 			ClientAssertionPreparation.checkActive(deadline);
 			return authorization.canStartPolling() ? new DeviceAuthorizationResult.Started(authorization)
 					: DeviceAuthorizationResult.Expired.INSTANCE;
@@ -609,6 +613,90 @@ public final class OAuthClient {
 		}
 	}
 
+	/**
+	 * Presents a token that another party issued as an RFC 7523 JWT bearer grant, and returns issued tokens or a fixed
+	 * endpoint client rejection. Two uses are Microsoft Entra's on-behalf-of flow, where an API presents the access token
+	 * it received (add {@code requested_token_use=on_behalf_of} as an additional parameter), and redeeming the token of a
+	 * {@link OAuthTokenExchangeResult.SecurityTokenIssued} at another authorization server.
+	 * <p>
+	 * The token is sent to the authorization server of this client, which must be the one that issued the token or one that
+	 * is meant to accept it. Revetsec does not compare them. The client's own scopes and resources are not applied: only
+	 * what {@code options} names is requested. The server may accept an assertion once, so after
+	 * {@link OAuthEndpointError#INVALID_GRANT} get a new one. Transport, metadata, malformed responses and transient
+	 * endpoint failures remain exceptions. No request is automatically retried.
+	 *
+	 * @param assertion the token to present; its type is not sent
+	 * @param options scope, resource and safe additional form options
+	 * @return the token-request outcome
+	 * @throws IllegalStateException if this is a public client, before any request is sent
+	 * @since 1.2.0
+	 */
+	@CheckReturnValue
+	public @NonNull OAuthTokenRequestResult requestJwtBearerResult(@NonNull SecurityToken assertion,
+			@NonNull TokenRequestOptions options) {
+		requireNonNull(assertion);
+		requireNonNull(options);
+		OAuthRequestWriter form = new OAuthRequestWriter().add("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+				.add("assertion", assertion.value());
+		try {
+			return OAuthTokenRequestResult.fromTokens(presentedTokenRequest(form, options, null).toTokenResponse());
+		} catch (OAuthErrorResponseException failure) {
+			if (!isEndpointRejection(failure)) throw failure;
+			return OAuthTokenRequestResult.fromEndpoint(failure);
+		}
+	}
+
+	/**
+	 * Exchanges one token for another (RFC 8693), for example the access token that a caller presented to this API for one
+	 * that a second API accepts. Validate the caller's token first; this method does not.
+	 * <p>
+	 * The token is sent to the authorization server of this client, which must be the one that issued the token or one that
+	 * is meant to accept it. Revetsec does not compare them.
+	 * <p>
+	 * The issued token is released only when the server reports exactly the requested type, or an access token when none
+	 * was requested. The client's own scopes and resources are not applied: only what {@code options} names is requested.
+	 * Transport, metadata, malformed responses and transient endpoint failures remain exceptions. No request is
+	 * automatically retried, and nothing is cached. If you cache an issued token, the key must cover the complete subject
+	 * token and every target and scope, never only the user.
+	 *
+	 * @param request the tokens, requested type and audiences
+	 * @param options scope, resource and safe additional form options
+	 * @return the exchange outcome
+	 * @throws IllegalStateException if this is a public client, before any request is sent
+	 * @throws IllegalArgumentException if {@code options} has an additional {@code audience} parameter; use
+	 *                                  {@link TokenExchangeRequest.Builder#audiences}
+	 * @since 1.2.0
+	 */
+	@CheckReturnValue
+	public @NonNull OAuthTokenExchangeResult requestTokenExchangeResult(@NonNull TokenExchangeRequest request,
+			@NonNull TokenRequestOptions options) {
+		SecurityTokenType expected = requireNonNull(request).expectedTokenType();
+		if (requireNonNull(options).getAdditionalParameters().containsKey("audience"))
+			throw new IllegalArgumentException("A token exchange takes its audiences from the request.");
+		OAuthRequestWriter form = new OAuthRequestWriter().add("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange");
+		request.writeTo(form);
+		try {
+			return OAuthTokenExchangeResult.fromPayload(presentedTokenRequest(form, options, expected), expected);
+		} catch (OAuthErrorResponseException failure) {
+			if (!isEndpointRejection(failure)) throw failure;
+			return OAuthTokenExchangeResult.fromEndpoint(failure);
+		}
+	}
+
+	/** Sends a grant built from a presented token. The client's scopes and resources describe its own sign-in, so they stay out. */
+	private @NonNull TokenEndpointPayload presentedTokenRequest(@NonNull OAuthRequestWriter form, @NonNull TokenRequestOptions options,
+			@Nullable SecurityTokenType issuedTokenType) {
+		if (this.clientAuthentication.isPublicClient())
+			throw new IllegalStateException("A public client cannot present another party's token.");
+		Deadline deadline = Deadline.fromNow(this.totalDeadline);
+		AuthorizationServerMetadata metadata = assertionMetadata(deadline, OAuthEndpoint.TOKEN);
+		options.getScopes().ifPresent(scopes -> {
+			if (!scopes.isEmpty()) form.add("scope", String.join(" ", new TreeSet<>(scopes)));
+		});
+		form.resources(options.getResources()).addAll(options.getAdditionalParameters());
+		return tokenPayloadRequest(metadata, form, options.getScopes().orElse(null), deadline, Set.of(), null, issuedTokenType);
+	}
+
 	private static boolean isEndpointRejection(@NonNull OAuthErrorResponseException failure) {
 		return failure.isEndpointRejection();
 	}
@@ -681,7 +769,7 @@ public final class OAuthClient {
 				new IllegalStateException("The authorization server has no revocation endpoint."));
 		Map<String, String> headers = new HashMap<>();
 		Map<String, String> authentication = new HashMap<>();
-		ClientAssertionPreparation.Prepared assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
+		ClientAssertion assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
 				metadata.getRevocationEndpointAuthMethodsSupported().orElse(null), metadata.getRevocationEndpointAuthSigningAlgValuesSupported().orElse(null),
 				metadata.getTokenEndpoint()), OAuthEndpoint.REVOCATION, deadline, this.observer);
 		if (assertion == null) this.clientAuthentication.apply(this.clientId, headers, authentication);
@@ -700,7 +788,7 @@ public final class OAuthClient {
 			@NonNull OAuthRequestWriter form, @NonNull Deadline deadline) {
 		Map<String, String> headers = new HashMap<>();
 		Map<String, String> authentication = new HashMap<>();
-		ClientAssertionPreparation.Prepared assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
+		ClientAssertion assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
 				metadata.getTokenEndpointAuthMethodsSupported().orElse(null), metadata.getTokenEndpointAuthSigningAlgValuesSupported().orElse(null),
 				metadata.getTokenEndpoint()), OAuthEndpoint.PUSHED_AUTHORIZATION, deadline, this.observer);
 		if (assertion == null) this.clientAuthentication.apply(this.clientId, headers, authentication);
@@ -733,10 +821,16 @@ public final class OAuthClient {
 	private @NonNull TokenEndpointPayload tokenPayloadRequest(@NonNull AuthorizationServerMetadata metadata, @NonNull OAuthRequestWriter form,
 			@Nullable Set<@NonNull String> requestedScopes, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms,
 			HttpExchange.@Nullable Submission submission) {
+		return tokenPayloadRequest(metadata, form, requestedScopes, deadline, hmacAlgorithms, submission, null);
+	}
+
+	private @NonNull TokenEndpointPayload tokenPayloadRequest(@NonNull AuthorizationServerMetadata metadata, @NonNull OAuthRequestWriter form,
+			@Nullable Set<@NonNull String> requestedScopes, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms,
+			HttpExchange.@Nullable Submission submission, @Nullable SecurityTokenType issuedTokenType) {
 		URI endpoint = metadata.getTokenEndpoint();
 		Map<String, String> headers = new HashMap<>();
 		Map<String, String> authentication = new HashMap<>();
-		ClientAssertionPreparation.Prepared assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
+		ClientAssertion assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
 				metadata.getTokenEndpointAuthMethodsSupported().orElse(null), metadata.getTokenEndpointAuthSigningAlgValuesSupported().orElse(null),
 				metadata.getTokenEndpoint()), OAuthEndpoint.TOKEN, deadline, this.observer);
 		String secret;
@@ -749,8 +843,10 @@ public final class OAuthClient {
 		RawResponse response = send(endpoint, OAuthEndpoint.TOKEN, ResponseProfile.TOKEN,
 				form.body(), headers, deadline, assertion, submission, start);
 		try {
-			return TokenResponseParser.parsePayload(response, requireNonNull(start.instant), start.nanos, requestedScopes, () -> OAuthClock.read(this.clock))
-					.withClientSecret(hmacAlgorithms.isEmpty() ? null : secret);
+			TokenEndpointPayload payload = TokenResponseParser.parsePayload(response, requireNonNull(start.instant), start.nanos,
+					requestedScopes, () -> OAuthClock.read(this.clock));
+			if (issuedTokenType != null) payload.requireIssuedTokenType(issuedTokenType);
+			return payload.withClientSecret(hmacAlgorithms.isEmpty() ? null : secret);
 		} catch (OAuthException failure) {
 			URI safe = AuthorizationServerCache.reduced(endpoint);
 			ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(
@@ -768,7 +864,7 @@ public final class OAuthClient {
 
 	private @NonNull RawResponse send(@NonNull URI endpoint, @NonNull OAuthEndpoint kind, @NonNull ResponseProfile profile,
 			@NonNull String formBody, @NonNull Map<@NonNull String, @NonNull String> headers, @NonNull Deadline deadline,
-			ClientAssertionPreparation.@Nullable Prepared assertion, HttpExchange.@Nullable Submission submission, @Nullable RequestStart start) {
+			@Nullable ClientAssertion assertion, HttpExchange.@Nullable Submission submission, @Nullable RequestStart start) {
 		URI safe = AuthorizationServerCache.reduced(endpoint);
 		ObserverDispatch.dispatch(this.observer, observer -> observer.willRequestEndpoint(kind, safe));
 		long started = System.nanoTime();
@@ -808,7 +904,7 @@ public final class OAuthClient {
 		catch (OAuthException failure) { assertionMetadataFailure(role, failure, this.observer); throw failure; }
 	}
 	void assertionMetadataFailure(@NonNull OAuthEndpoint role, @NonNull OAuthException failure, @NonNull OAuthObserver targetObserver) {
-		if (!this.clientAuthentication.isPrivateKeyJwt()) return;
+		if (!this.clientAuthentication.usesAssertion()) return;
 		useAssertionAudience(targetObserver);
 		ObserverDispatch.dispatch(targetObserver, observer -> observer.didFailClientAssertionPreparation(role, failure));
 	}
@@ -816,17 +912,21 @@ public final class OAuthClient {
 		if (this.clientAuthentication.assertionAudience() == ClientAssertionAudience.TOKEN_ENDPOINT)
 			ObserverDispatch.dispatch(targetObserver, observer -> observer.didUseClientAssertionAudience(ClientAssertionAudience.TOKEN_ENDPOINT));
 	}
-	private ClientAssertionPreparation.@Nullable Prepared prepareAuthentication(@NonNull ResourceServerMetadata target,
+	private @Nullable ClientAssertion prepareAuthentication(@NonNull ResourceServerMetadata target,
 			@NonNull OAuthEndpoint role, @NonNull Deadline deadline, @NonNull OAuthObserver targetObserver) {
-		if (!this.clientAuthentication.isPrivateKeyJwt()) return null;
+		if (!this.clientAuthentication.usesAssertion()) return null;
 		useAssertionAudience(targetObserver);
-		try { return ClientAssertionPreparation.prepare(this.clientAuthentication, this.clientId, target, role, this.resourceSettings, secureRandom(), deadline); }
+		try {
+			return this.clientAuthentication.isPrivateKeyJwt()
+					? ClientAssertionPreparation.prepare(this.clientAuthentication, this.clientId, target, role, this.resourceSettings, secureRandom(), deadline)
+					: SuppliedClientAssertion.prepare(this.clientAuthentication, target, role, this.resourceSettings, deadline);
+		}
 		catch (OAuthException failure) {
 			ObserverDispatch.dispatch(targetObserver, observer -> observer.didFailClientAssertionPreparation(role, failure));
 			throw failure;
 		}
 	}
-	private void addAssertion(@NonNull Map<@NonNull String, @NonNull String> form, ClientAssertionPreparation.@NonNull Prepared assertion) {
+	private void addAssertion(@NonNull Map<@NonNull String, @NonNull String> form, @NonNull ClientAssertion assertion) {
 		form.put("client_id", this.clientId);
 		form.put("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer");
 		form.put("client_assertion", assertion.value());
@@ -838,7 +938,7 @@ public final class OAuthClient {
 
     record ResourceSettings(@NonNull String issuer, @Nullable AuthorizationServerMetadata metadata, @NonNull HttpExchange exchange,
             @NonNull OutboundUriPolicy policy, boolean allowLoopback, @NonNull Duration requestTimeout, @NonNull Duration totalDeadline, @NonNull Clock clock,
-            @NonNull Duration minimumTtl, @NonNull Duration defaultTtl, @NonNull Duration maximumTtl, @NonNull Duration cooldown) {
+            @NonNull Duration minimumTtl, @NonNull Duration defaultTtl, @NonNull Duration maximumTtl, @NonNull Duration cooldown, @NonNull Duration maximumStaleness) {
         @Override public @NonNull String toString() { return "ResourceSettings{data=<redacted>}"; }
     }
 	boolean usesGoogleDeviceAuthorizationCompatibility() { return this.googleDeviceAuthorizationCompatibility; }
@@ -846,7 +946,7 @@ public final class OAuthClient {
     @NonNull ResourceSettings resourceSettings() { return this.resourceSettings; }
     void requireIntrospectionAuthentication(@Nullable Set<@NonNull String> methods) {
         if (this.clientAuthentication.isPublicClient()) throw new IllegalArgumentException("Introspection requires confidential client authentication.");
-        if (!this.clientAuthentication.isPrivateKeyJwt() && methods != null && !methods.contains(this.clientAuthentication.methodName())) throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID);
+        if (!this.clientAuthentication.usesAssertion() && methods != null && !methods.contains(this.clientAuthentication.methodName())) throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID);
     }
     @SuppressWarnings("ReferenceEquality") // Observer delivery deduplicates the same instance, never equal values.
     @NonNull OAuthObserver resourceObserver(@NonNull AccessTokenObserver resource) {
@@ -855,6 +955,7 @@ public final class OAuthClient {
             @Override public void willRequestEndpoint(@NonNull OAuthEndpoint kind, @NonNull URI uri) { endpointObservers(resource, o -> o.willRequestEndpoint(kind, uri)); }
             @Override public void didRequestEndpoint(@NonNull OAuthEndpoint kind, @NonNull URI uri, @NonNull Integer status, @NonNull Duration elapsed) { endpointObservers(resource, o -> o.didRequestEndpoint(kind, uri, status, elapsed)); }
             @Override public void didFailEndpoint(@NonNull OAuthEndpoint kind, @NonNull URI uri, @NonNull OAuthException failure, @NonNull Duration elapsed) { endpointObservers(resource, o -> o.didFailEndpoint(kind, uri, failure, elapsed)); }
+            @Override public void didServeStaleMetadata(@NonNull URI uri, @NonNull Duration remaining) { endpointObservers(resource, o -> o.didServeStaleMetadata(uri, remaining)); }
             @Override public void didUseClientAssertionAudience(@NonNull ClientAssertionAudience audience) { endpointObservers(resource, o -> o.didUseClientAssertionAudience(audience)); }
             @Override public void didFailClientAssertionPreparation(@NonNull OAuthEndpoint kind, @NonNull OAuthException failure) { endpointObservers(resource, o -> o.didFailClientAssertionPreparation(kind, failure)); }
         };
@@ -867,7 +968,7 @@ public final class OAuthClient {
     @NonNull RawResponse introspectionRequest(@NonNull BearerToken token, @NonNull ResourceServerMetadata target, @NonNull Deadline deadline, @NonNull AccessTokenObserver resource) {
         Map<String, String> headers = new HashMap<>(); Map<String, String> authentication = new HashMap<>();
         URI endpoint = target.endpoint();
-        ClientAssertionPreparation.Prepared assertion = prepareAuthentication(target, OAuthEndpoint.INTROSPECTION, deadline, resourceObserver(resource));
+        ClientAssertion assertion = prepareAuthentication(target, OAuthEndpoint.INTROSPECTION, deadline, resourceObserver(resource));
         if (assertion == null) this.clientAuthentication.apply(this.clientId, headers, authentication);
         else addAssertion(authentication, assertion);
         if (this.clientAuthentication.isUnencodedBasic()) endpointObservers(resource, OAuthObserver::didUseUnencodedBasic);
@@ -976,6 +1077,7 @@ public final class OAuthClient {
 		private @NonNull Duration defaultTimeToLive = Limits.DISCOVERY_DEFAULT_TIME_TO_LIVE.getDefaultDuration();
 		private @NonNull Duration maximumTimeToLive = Limits.DISCOVERY_MAXIMUM_TIME_TO_LIVE.getDefaultDuration();
 		private @NonNull Duration discoveryCooldown = Limits.DISCOVERY_COOLDOWN.getDefaultDuration();
+		private @NonNull Duration discoveryMaximumStaleness = Limits.DISCOVERY_MAXIMUM_STALENESS.getDefaultDuration();
 
 		private Builder(@NonNull String issuer, @Nullable AuthorizationServerMetadata staticMetadata) {
 			this.issuer = issuer;
@@ -1222,6 +1324,22 @@ public final class OAuthClient {
 		 */
 		public @NonNull Builder discoveryCooldown(@Nullable Duration value) {
 			this.discoveryCooldown = value == null ? Limits.DISCOVERY_COOLDOWN.getDefaultDuration() : Limits.DISCOVERY_COOLDOWN.require(value); return this;
+		}
+
+		/**
+		 * Sets how long after it expires a discovery document may still answer while refetches fail. It answers only
+		 * after the provider could not be reached in time or answered 429 or 5xx, and while the next attempt waits or is
+		 * under way. Any other failed refetch, such as a 403, a redirect or a document that fails a check, ends its use
+		 * at once, and so does a clock that is set back. An endpoint the provider moves during such an outage is
+		 * followed late, by at most this long. {@code warmUp()} never accepts an expired document.
+		 * A {@link TokenIntrospectionClient} built over this client uses the same setting.
+		 *
+		 * @param value from zero, which never uses an expired document, to 24 hours; null restores the default, 12 hours
+		 * @return this builder
+		 * @since 1.2.0
+		 */
+		public @NonNull Builder discoveryMaximumStaleness(@Nullable Duration value) {
+			this.discoveryMaximumStaleness = value == null ? Limits.DISCOVERY_MAXIMUM_STALENESS.getDefaultDuration() : Limits.DISCOVERY_MAXIMUM_STALENESS.require(value); return this;
 		}
 
 		/**

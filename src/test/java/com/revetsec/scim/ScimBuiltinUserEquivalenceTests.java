@@ -258,12 +258,12 @@ class ScimBuiltinUserEquivalenceTests {
                     .flatMap(extension -> extension.find("manager")).isEmpty());
         }
     }
-    @Test void explicitScalarManagerCompatibilityIsEquivalentAndEveryPresetStillRejectsIt() {
-        ScimCompatibility scalar=ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR)).build();
+    @Test void scalarManagerCompatibilityIsEquivalentAndTheStrictAndOktaPresetsStillRejectIt() {
+        ScimCompatibility scalar=ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES)).build();
         for (ScimSchema user:variants(ScimSchema.userInstance())) for (ScimSchema enterprise:variants(ScimSchema.enterpriseUserInstance())) {
             ScimResourceType type=type(user,enterprise); JsonObject body=document(type,JsonObject.builder().put("MANAGER","manager-A").build());
-            for (ScimCompatibility preset:List.of(ScimCompatibility.strictInstance(),ScimCompatibility.microsoftEntraIdInstance(),ScimCompatibility.oktaInstance())) {
-                assertFalse(preset.getFeatures().contains(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR));
+            for (ScimCompatibility preset:List.of(ScimCompatibility.strictInstance(),ScimCompatibility.oktaInstance())) {
+                assertFalse(preset.getFeatures().contains(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES));
                 ScimServiceProvider strict=provider(type,preset,null);
                 assertSame(ScimError.invalidValueInstance(),assertInstanceOf(ScimResourceParseResult.Rejected.class,strict.parseResourceResult(type,bytes(body))).getError());
                 assertSame(ScimError.invalidValueInstance(),assertInstanceOf(ScimPatchParseResult.Rejected.class,parsePatch(strict,type,
@@ -276,15 +276,15 @@ class ScimBuiltinUserEquivalenceTests {
             ScimServiceProvider provider=provider(type,scalar,observer);
             ScimResource created=created(provider,type,body);
             assertEquals("manager-A",ScimEnterpriseUser.fromResource(created).getManager().orElseThrow().find("value").filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElseThrow());
-            assertEquals(List.of(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR),features); features.clear();
+            assertEquals(List.of(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES),features); features.clear();
             ScimPatchRequest request=patch(provider,type,extensionId(type)+":MANAGER",JsonString.fromValue("manager-B"));
             ScimResource changed=assertInstanceOf(ScimPatchApplicationResult.Succeeded.class,provider.applyPatchResult(created,request)).getPatchResult().getResource();
             assertEquals("manager-B",ScimEnterpriseUser.fromResource(changed).getManager().orElseThrow().find("value").filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElseThrow());
-            assertEquals(List.of(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR),features);
+            assertEquals(List.of(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES),features);
             features.clear();
             ScimResource replaced=assertInstanceOf(ScimResourceParseResult.Succeeded.class,provider.parseReplacementResult(type,created,bytes(body))).getResource();
             assertEquals("manager-A",ScimEnterpriseUser.fromResource(replaced).getManager().orElseThrow().find("value").filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElseThrow());
-            assertEquals(List.of(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR),features);
+            assertEquals(List.of(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES),features);
             assertSame(ScimError.invalidValueInstance(),assertInstanceOf(ScimResourceParseResult.Rejected.class,
                     provider.parseResourceResult(type,bytes(document(type,JsonObject.builder().put("manager","bulkId:temporary").build())))).getError());
         }
@@ -394,7 +394,7 @@ class ScimBuiltinUserEquivalenceTests {
     }
     @Test void equivalentEnterpriseExtensionWorksOnACustomCoreWithoutInventingPrimarySchemaSemantics() {
         ScimSchema custom=ScimSchema.withId("urn:example:custom:empty").name("Custom").build();
-        ScimCompatibility scalar=ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR)).build();
+        ScimCompatibility scalar=ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES)).build();
         for (ScimSchema enterprise:variants(ScimSchema.enterpriseUserInstance())) {
             ScimResourceType type=type(custom,enterprise); ScimServiceProvider provider=provider(type,scalar,null);
             JsonObject body=JsonObject.builder().put("schemas",JsonArray.fromElements(List.of(JsonString.fromValue(custom.getId()),JsonString.fromValue(enterprise.getId()))))
@@ -448,7 +448,7 @@ class ScimBuiltinUserEquivalenceTests {
             assertDoesNotThrow(() -> ScimResource.withResourceType(type).document(JsonObject.fromMembers(fields)).build());
             assertThrows(IllegalArgumentException.class,() -> ScimUser.fromResource(resource));
             assertThrows(IllegalArgumentException.class,() -> ScimEnterpriseUser.fromResource(resource));
-            ScimServiceProvider scalar=provider(type,ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR)).build(),null);
+            ScimServiceProvider scalar=provider(type,ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES)).build(),null);
             assertSame(ScimError.invalidValueInstance(),assertInstanceOf(ScimResourceParseResult.Rejected.class,
                     scalar.parseResourceResult(type,bytes(document(type,JsonObject.builder().put("manager","manager-A").build())))).getError());
         }

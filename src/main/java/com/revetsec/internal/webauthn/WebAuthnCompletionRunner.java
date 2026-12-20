@@ -17,6 +17,7 @@
 package com.revetsec.internal.webauthn;
 
 import com.revetsec.webauthn.WebAuthnRecoveryGate;
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import com.revetsec.webauthn.WebAuthnStoreSnapshot;
 import com.revetsec.webauthn.WebAuthnStoreWrite;
 import org.jspecify.annotations.NonNull;
@@ -71,85 +72,83 @@ final class WebAuthnCompletionRunner {
         var first = attempt.read(this.planner.firstKeys(ceremonyId));
         if (!first.isAvailable()) return Completion.failure(Outcome.UNAVAILABLE);
         WebAuthnStoreSnapshot firstSnapshot = first.getSnapshot();
-        Optional<WebAuthnCompletionPlanner.RegistrationInspection> inspected;
+        WebAuthnCompletionPlanner.RegistrationInspection inspected;
         try {
             inspected = this.planner.inspectRegistration(firstSnapshot, ceremonyId,
                     browserBinding, responseBody, attempt.authorityClock());
         } catch (WebAuthnResponseException failure) {
-            return Completion.failure(Outcome.REJECTED);
+            return Completion.rejected(failure.reason());
         } catch (WebAuthnRecordException failure) {
             return Completion.failure(Outcome.UNAVAILABLE);
         }
-        if (inspected.isEmpty()) return Completion.failure(Outcome.REJECTED);
-        if (!attempt.pinCeremony(inspected.orElseThrow().pending())) return Completion.failure(Outcome.REJECTED);
-        var expanded = attempt.readExpanded(inspected.orElseThrow().expandedKeys());
+        if (!attempt.pinCeremony(inspected.pending()))
+            return Completion.rejected(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
+        var expanded = attempt.readExpanded(inspected.expandedKeys());
         if (!expanded.isAvailable()) return Completion.failure(Outcome.UNAVAILABLE);
         WebAuthnStoreSnapshot snapshot = expanded.getSnapshot();
         WebAuthnCompletionPlanner.Preparation preparation;
         try {
-            preparation = this.planner.prepareRegistration(inspected.orElseThrow(), snapshot, attempt.authorityClock());
+            preparation = this.planner.prepareRegistration(inspected, snapshot, attempt.authorityClock());
         } catch (WebAuthnResponseException failure) {
-            return Completion.failure(Outcome.REJECTED);
+            return Completion.rejected(failure.reason());
         } catch (WebAuthnRecordException failure) {
             return Completion.failure(Outcome.UNAVAILABLE);
         }
-        Outcome outcome = finish(attempt, preparation, inspected.orElseThrow().expiresAt());
-        return outcome == Outcome.COMMITTED_NO_PROOF
-                ? Completion.verified(new VerifiedFact(WebAuthnCeremonyState.Kind.REGISTRATION,
-                inspected.orElseThrow().approvedHandle(), inspected.orElseThrow().credentialId(),
-                inspected.orElseThrow().aaguid(), inspected.orElseThrow().backupEligible(),
-                inspected.orElseThrow().backedUp(), true, null))
-                : Completion.failure(outcome);
+        return finish(attempt, preparation, inspected.expiresAt(), () -> new VerifiedFact(
+                inspected.kind(), inspected.approvedHandle(), inspected.credentialId(),
+                inspected.aaguid(), inspected.backupEligible(), inspected.backedUp(), inspected.userVerified(),
+                preparation.userVerificationEstablished(), attempt.committedAt()));
     }
 
     @NonNull Outcome completeAuthentication(byte @NonNull [] ceremonyId,
             byte @NonNull [] browserBinding, byte @NonNull [] responseBody) {
-        return completeAuthenticationFact(ceremonyId, browserBinding, responseBody).outcome();
+        return completeAuthenticationFact(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, null, null, null,
+                ceremonyId, browserBinding, responseBody).outcome();
     }
 
-    @NonNull Completion completeAuthenticationFact(byte @NonNull [] ceremonyId,
-            byte @NonNull [] browserBinding, byte @NonNull [] responseBody) {
+    @NonNull Completion completeAuthenticationFact(WebAuthnCeremonyState.@NonNull Kind kind,
+            byte @Nullable [] expectedHandle, @Nullable String expectedPurpose, byte @Nullable [] firstFactorId,
+            byte @NonNull [] ceremonyId, byte @NonNull [] browserBinding, byte @NonNull [] responseBody) {
+        requireNonNull(kind);
         requireNonNull(ceremonyId);
         requireNonNull(browserBinding);
         requireNonNull(responseBody);
         var attempt = this.coordinator.begin();
-        return withAdmission(attempt, () -> completeAuthenticationAdmitted(
-                attempt, ceremonyId, browserBinding, responseBody));
+        return withAdmission(attempt, () -> completeAuthenticationAdmitted(attempt, kind, expectedHandle,
+                expectedPurpose, firstFactorId, ceremonyId, browserBinding, responseBody));
     }
 
     private @NonNull Completion completeAuthenticationAdmitted(
-            WebAuthnStoreCoordinator.@NonNull Attempt attempt, byte @NonNull [] ceremonyId,
-            byte @NonNull [] browserBinding, byte @NonNull [] responseBody) {
+            WebAuthnStoreCoordinator.@NonNull Attempt attempt, WebAuthnCeremonyState.@NonNull Kind kind,
+            byte @Nullable [] expectedHandle, @Nullable String expectedPurpose, byte @Nullable [] firstFactorId,
+            byte @NonNull [] ceremonyId, byte @NonNull [] browserBinding, byte @NonNull [] responseBody) {
         var first = attempt.read(this.planner.firstKeys(ceremonyId));
         if (!first.isAvailable()) return Completion.failure(Outcome.UNAVAILABLE);
         WebAuthnStoreSnapshot firstSnapshot = first.getSnapshot();
-        Optional<WebAuthnCompletionPlanner.AuthenticationInspection> inspected;
+        WebAuthnCompletionPlanner.AuthenticationInspection inspected;
         try {
-            inspected = this.planner.inspectAuthentication(firstSnapshot, ceremonyId,
-                    browserBinding, responseBody, attempt.authorityClock());
+            inspected = this.planner.inspectAuthentication(kind, expectedHandle, expectedPurpose, firstFactorId,
+                    firstSnapshot, ceremonyId, browserBinding, responseBody, attempt.authorityClock());
         } catch (WebAuthnResponseException failure) {
-            return Completion.failure(Outcome.REJECTED);
+            return Completion.rejected(failure.reason());
         } catch (WebAuthnRecordException failure) {
             return Completion.failure(Outcome.UNAVAILABLE);
         }
-        if (inspected.isEmpty()) return Completion.failure(Outcome.REJECTED);
-        if (!attempt.pinCeremony(inspected.orElseThrow().pending())) return Completion.failure(Outcome.REJECTED);
-        var expanded = attempt.readExpanded(inspected.orElseThrow().expandedKeys());
+        if (!attempt.pinCeremony(inspected.pending()))
+            return Completion.rejected(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
+        var expanded = attempt.readExpanded(inspected.expandedKeys());
         if (!expanded.isAvailable()) return Completion.failure(Outcome.UNAVAILABLE);
         WebAuthnStoreSnapshot snapshot = expanded.getSnapshot();
         WebAuthnCompletionPlanner.Preparation preparation;
         try {
-            preparation = this.planner.prepareAuthentication(inspected.orElseThrow(), snapshot, attempt.authorityClock());
+            preparation = this.planner.prepareAuthentication(inspected, snapshot, attempt.authorityClock());
         } catch (WebAuthnRecordException failure) {
             return Completion.failure(Outcome.UNAVAILABLE);
         }
-        Outcome outcome = finish(attempt, preparation, inspected.orElseThrow().expiresAt());
-        return outcome == Outcome.COMMITTED_NO_PROOF
-                ? Completion.verified(new VerifiedFact(inspected.orElseThrow().kind(),
-                inspected.orElseThrow().userHandle(), inspected.orElseThrow().credentialId(),
-                null, inspected.orElseThrow().backupEligible(), inspected.orElseThrow().backedUp(),
-                false, inspected.orElseThrow().actionPurpose()))
-                : Completion.failure(outcome);
+        return finish(attempt, preparation, inspected.expiresAt(), () -> new VerifiedFact(
+                inspected.kind(), inspected.userHandle(), inspected.credentialId(),
+                null, inspected.backupEligible(), inspected.backedUp(), inspected.userVerified(),
+                preparation.userVerificationEstablished(), attempt.committedAt()));
     }
 
     /** The permit covers preparation, commitment, final admission and release eligibility. */
@@ -215,29 +214,30 @@ final class WebAuthnCompletionRunner {
         }
     }
 
-    private @NonNull Outcome finish(WebAuthnStoreCoordinator.@NonNull Attempt attempt,
-            WebAuthnCompletionPlanner.@NonNull Preparation preparation,@NonNull Instant expiresAt) {
+    /** The fact is created only after a confirmed commit. */
+    private @NonNull Completion finish(WebAuthnStoreCoordinator.@NonNull Attempt attempt,
+            WebAuthnCompletionPlanner.@NonNull Preparation preparation,@NonNull Instant expiresAt,
+            @NonNull Supplier<@NonNull VerifiedFact> fact) {
         return switch(preparation.status()){
             case CANDIDATE -> {
                 Instant action=attempt.actionUpper();
                 Instant upper=expiresAt.isBefore(action)?expiresAt:action;
                 yield switch(attempt.commit(preparation.write().orElseThrow().getMutations(),upper)){
-                    case COMMITTED -> Outcome.COMMITTED_NO_PROOF;
-                    case INDETERMINATE -> Outcome.INDETERMINATE;
-                    case RECONCILIATION_REQUIRED -> Outcome.RECONCILIATION_REQUIRED;
-                    case TIME_EXPIRED -> expiresAt.isAfter(action) ? Outcome.UNAVAILABLE : Outcome.REJECTED;
-                    case CAPACITY -> Outcome.CAPACITY;
-                    case CONFLICT,UNAVAILABLE -> Outcome.UNAVAILABLE;
+                    case COMMITTED -> Completion.verified(fact.get());
+                    case INDETERMINATE -> Completion.failure(Outcome.INDETERMINATE);
+                    case RECONCILIATION_REQUIRED -> Completion.failure(Outcome.RECONCILIATION_REQUIRED);
+                    case TIME_EXPIRED -> expiresAt.isAfter(action) ? Completion.failure(Outcome.UNAVAILABLE)
+                            : Completion.rejected(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
+                    case CAPACITY -> Completion.failure(Outcome.CAPACITY);
+                    case CONFLICT,UNAVAILABLE -> Completion.failure(Outcome.UNAVAILABLE);
                 };
             }
-            case REJECTED -> Outcome.REJECTED;
-            case COUNTER_RISK -> Outcome.COUNTER_RISK;
-            case CAPACITY -> Outcome.CAPACITY;
-            case UNAVAILABLE -> Outcome.UNAVAILABLE;
+            case REJECTED -> Completion.rejected(requireNonNull(preparation.reason()));
+            case UNAVAILABLE -> Completion.failure(Outcome.UNAVAILABLE);
         };
     }
 
-    enum Outcome { COMMITTED_NO_PROOF, REJECTED, COUNTER_RISK, CAPACITY, UNAVAILABLE, INDETERMINATE, RECONCILIATION_REQUIRED }
+    enum Outcome { COMMITTED_NO_PROOF, REJECTED, CAPACITY, UNAVAILABLE, INDETERMINATE, RECONCILIATION_REQUIRED }
 
     /** Internal fact released only after a timely confirmed write and a current admission permit. */
     @Immutable
@@ -248,11 +248,12 @@ final class WebAuthnCompletionRunner {
         private final byte @Nullable [] aaguid;
         private final boolean backupEligible;
         private final boolean backedUp;
-        private final boolean userVerifiedAtRegistration;
-        private final @Nullable String actionPurpose;
+        private final boolean userVerified;
+        private final boolean userVerificationEstablished;
+        private final @NonNull Instant committedAt;
         private VerifiedFact(WebAuthnCeremonyState.@NonNull Kind kind, byte @NonNull [] userHandle,
                 byte @NonNull [] credentialId, byte @Nullable [] aaguid, boolean backupEligible,
-                boolean backedUp, boolean userVerifiedAtRegistration, @Nullable String actionPurpose) {
+                boolean backedUp, boolean userVerified, boolean userVerificationEstablished, @NonNull Instant committedAt) {
             this.kind = requireNonNull(kind);
             this.userHandle = requireNonNull(userHandle).clone();
             this.credentialId = requireNonNull(credentialId).clone();
@@ -260,8 +261,9 @@ final class WebAuthnCompletionRunner {
             this.aaguid = aaguid == null ? null : aaguid.clone();
             this.backupEligible = backupEligible;
             this.backedUp = backedUp;
-            this.userVerifiedAtRegistration = userVerifiedAtRegistration;
-            this.actionPurpose = actionPurpose;
+            this.userVerified = userVerified;
+            this.userVerificationEstablished = userVerificationEstablished;
+            this.committedAt = requireNonNull(committedAt);
         }
         WebAuthnCeremonyState.@NonNull Kind kind() { return this.kind; }
         byte @NonNull [] userHandle() { return this.userHandle.clone(); }
@@ -269,8 +271,11 @@ final class WebAuthnCompletionRunner {
         byte @Nullable [] aaguid() { return this.aaguid == null ? null : this.aaguid.clone(); }
         boolean backupEligible() { return this.backupEligible; }
         boolean backedUp() { return this.backedUp; }
-        boolean userVerifiedAtRegistration() { return this.userVerifiedAtRegistration; }
-        @Nullable String actionPurpose() { return this.actionPurpose; }
+        /** Whether this response showed user verification. */
+        boolean userVerified() { return this.userVerified; }
+        /** Whether the credential record says so, which a passkey sign-in alone never changes. */
+        boolean userVerificationEstablished() { return this.userVerificationEstablished; }
+        @NonNull Instant committedAt() { return this.committedAt; }
         @Override public @NonNull String toString() { return "VerifiedFact{identity=<redacted>}"; }
     }
 
@@ -278,20 +283,28 @@ final class WebAuthnCompletionRunner {
     @Immutable
     static final class Completion {
         private final @NonNull Outcome outcome;
+        private final @Nullable WebAuthnRejectionReason reason;
         private final @Nullable VerifiedFact fact;
-        private Completion(@NonNull Outcome outcome, @Nullable VerifiedFact fact) {
+        private Completion(@NonNull Outcome outcome, @Nullable WebAuthnRejectionReason reason,
+                @Nullable VerifiedFact fact) {
             this.outcome = requireNonNull(outcome);
+            this.reason = reason;
             this.fact = fact;
         }
         private static @NonNull Completion verified(@NonNull VerifiedFact fact) {
-            return new Completion(Outcome.COMMITTED_NO_PROOF, requireNonNull(fact));
+            return new Completion(Outcome.COMMITTED_NO_PROOF, null, requireNonNull(fact));
+        }
+        private static @NonNull Completion rejected(@NonNull WebAuthnRejectionReason reason) {
+            return new Completion(Outcome.REJECTED, requireNonNull(reason), null);
         }
         private static @NonNull Completion failure(@NonNull Outcome outcome) {
-            if (outcome == Outcome.COMMITTED_NO_PROOF)
-                throw new IllegalArgumentException("Verified outcome requires a fact");
-            return new Completion(outcome, null);
+            if (outcome == Outcome.COMMITTED_NO_PROOF || outcome == Outcome.REJECTED)
+                throw new IllegalArgumentException("Outcome requires a fact or a reason");
+            return new Completion(outcome, null, null);
         }
         @NonNull Outcome outcome() { return this.outcome; }
+        /** Present only for REJECTED. */
+        @Nullable WebAuthnRejectionReason reason() { return this.reason; }
         @NonNull Optional<@NonNull VerifiedFact> fact() { return Optional.ofNullable(this.fact); }
         @Override public @NonNull String toString() { return "Completion{" + this.outcome + ", identity=<redacted>}"; }
     }

@@ -1546,7 +1546,7 @@ final class RedactionTests {
 					rs256(withSecretSubject).headerMember("b64", "false").withSignature(rsaSignature));
 			rejected("a sentinel zip", JoseException.Reason.COMPRESSED_PAYLOAD, standard, rs256(claims())
 					.headerMember("zip", JsonText.string(SECRET)).withSignature(rsaSignature));
-			rejected("a jku with a sentinel", JoseException.Reason.UNTRUSTED_KEY_REFERENCE, standard, rs256(claims())
+			rejected("a jku with a sentinel", JoseException.Reason.SIGNATURE_MISMATCH, standard, rs256(claims())
 					.headerMember("jku", JsonText.string("https://keys.example.com/" + SECRET)).withSignature(rsaSignature));
 			rejected("an embedded jwk with sentinel members", JoseException.Reason.UNTRUSTED_KEY_REFERENCE, standard,
 					rs256(claims()).headerMember("jwk", TestJwk.withFixture(Fixture.NEGATIVE_ATTACKER_RSA_2048)
@@ -1658,10 +1658,10 @@ final class RedactionTests {
 					+ JsonText.string(SECRET) + ":2}");
 			malformed.put("text that is not JSON", "{" + JsonText.string(SECRET) + ":");
 			malformed.put("a sentinel with an unpaired surrogate", "{\"keys\":[],\"note\":\"" + SECRET + "\uD800\"}");
-			malformed.put("more keys than the limit", TestJwk.keySet(Collections.nCopies(101,
+			malformed.put("more keys than the limit", TestJwk.keySet(Collections.nCopies(501,
 					TestJwk.octWithK(Sentinels.SYMMETRIC_KEY).kid(SECRET).toJson())));
 			malformed.put("a document over the size limit", "{\"keys\":[],\"note\":"
-					+ JsonText.string(SECRET.repeat(256 * 1_024 / SECRET.length() + 1)) + "}");
+					+ JsonText.string(SECRET.repeat(1_024 * 1_024 / SECRET.length() + 1)) + "}");
 			malformed.forEach((name, text) -> {
 				add(Group.KEY_SETS, "KEY_SET, " + name + ": the document carries a sentinel", text, Check.PRESENT);
 				add(Group.KEY_SETS, "KEY_SET, " + name + ": the rejected result",
@@ -1734,10 +1734,10 @@ final class RedactionTests {
 							.build()));
 			fetchFailure("more keys than the limit", ErrorCategory.MALFORMED_INPUT,
 					() -> jdkTarget(TestHttpsServer.Response.fromJwks(TestJwk.keySet(Collections.nCopies(
-							101, TestJwk.octWithK(Sentinels.SYMMETRIC_KEY).kid(SECRET).toJson())))));
+							501, TestJwk.octWithK(Sentinels.SYMMETRIC_KEY).kid(SECRET).toJson())))));
 			fetchFailure("a body over the limit", ErrorCategory.MALFORMED_INPUT,
 					() -> jdkTarget(TestHttpsServer.Response.fromJwks("{\"keys\":[],\"note\":"
-							+ JsonText.string(SECRET.repeat(300 * 1_024 / SECRET.length())) + "}")));
+							+ JsonText.string(SECRET.repeat(1_100 * 1_024 / SECRET.length())) + "}")));
 			fetchFailure("a sentinel media type", ErrorCategory.MALFORMED_INPUT,
 					() -> jdkTarget(TestHttpsServer.Response.withStatus(200)
 							.header("Content-Type", "text/" + SECRET)
@@ -2130,6 +2130,8 @@ final class RedactionTests {
 					Check.RENDERING);
 			add(Group.CONFIGURATION, "every JoseException.Reason", List.of(JoseException.Reason.values()),
 					Check.RENDERING);
+			add(Group.CONFIGURATION, "every JwksUnavailableException.Reason",
+					List.of(JwksUnavailableException.Reason.values()), Check.RENDERING);
 			add(Group.CONFIGURATION, "the disabled observer", JoseObserver.disabledInstance(), Check.RENDERING);
 
 			Map<String, ThrowingSupplier<?>> refusals = new LinkedHashMap<>();

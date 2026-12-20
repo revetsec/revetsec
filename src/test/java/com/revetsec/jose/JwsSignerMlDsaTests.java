@@ -24,6 +24,9 @@ import com.revetsec.internal.json.JsonCodec;
 import com.revetsec.testing.MlDsaRuntime;
 import com.revetsec.testing.MlDsaTestKeys;
 import com.revetsec.testing.TestJwk;
+import org.bouncycastle.crypto.params.MLDSAParameters;
+import org.bouncycastle.crypto.params.MLDSAPrivateKeyParameters;
+import org.bouncycastle.jcajce.provider.asymmetric.mldsa.BCMLDSAPrivateKey;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -42,6 +45,7 @@ import java.io.ObjectOutputStream;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.InvalidAlgorithmParameterException;
@@ -632,7 +636,7 @@ final class JwsSignerMlDsaTests {
 	// RFC 9881 Appendix C.4, the second example: an expanded private key whose tr does not match the C.2 public key.
 	// Its signatures fail under that key, so the verification before release finds it: every operation, repeated, is
 	// KEY_PAIR_MISMATCH. The key is decoded by the runtime's own key factory where it provides ML-DSA and accepts it,
-	// and by Bouncy Castle's otherwise.
+	// and otherwise built from its parts for Bouncy Castle's provider, whose key factory refuses this key.
 	@Test
 	void anInconsistentPrivateKeyWhoseSignaturesFailIsAPairMismatch(@NonNull TestReporter reporter)
 			throws GeneralSecurityException {
@@ -650,9 +654,9 @@ final class JwsSignerMlDsaTests {
 
 	// RFC 9881 Appendix C.4, the third example, the documented limit: its t0 does not match its s1 and s2, but its
 	// signatures still verify under the C.2 public key, so the verification before release cannot detect it, and the
-	// signer releases them. A key factory accepts the key on every runtime tested (the runtime's own where it provides
-	// ML-DSA, Bouncy Castle's otherwise); the released token verifies independently and through a validator holding
-	// the C.2 key.
+	// signer releases them. The key comes from the runtime's own key factory where it provides ML-DSA and accepts it,
+	// and is otherwise built from its parts for Bouncy Castle's provider; the released token verifies independently and
+	// through a validator holding the C.2 key.
 	@Test
 	void selfVerificationCannotDetectAnInconsistencyThatLeavesSignaturesValid(@NonNull TestReporter reporter)
 			throws GeneralSecurityException {
@@ -1175,18 +1179,18 @@ final class JwsSignerMlDsaTests {
 
 	/**
 	 * Decodes an RFC 9881 Appendix C.4 private key with the runtime's own key factory where it provides ML-DSA-44 and
-	 * accepts the key, and with Bouncy Castle's otherwise, and publishes which one decoded it.
+	 * accepts the key, and otherwise builds it for Bouncy Castle's provider, and publishes which one it was.
 	 */
 	private static @NonNull PrivateKey inconsistentKey(@NonNull String base64,
 																										 boolean provided,
 																										 @NonNull String entry,
 																										 @NonNull TestReporter reporter) throws GeneralSecurityException {
-		PKCS8EncodedKeySpec specification = new PKCS8EncodedKeySpec(Base64.getDecoder().decode(base64));
+		byte[] encoded = Base64.getDecoder().decode(base64);
 
 		if (provided) {
 			try {
 				PrivateKey key = KeyFactory.getInstance(MlDsaParameterSet.ML_DSA_44.getStandardName()).generatePrivate(
-						specification);
+						new PKCS8EncodedKeySpec(encoded));
 				reporter.publishEntry(entry, "runtime");
 				return key;
 			} catch (InvalidKeySpecException refused) {
@@ -1196,8 +1200,28 @@ final class JwsSignerMlDsaTests {
 			reporter.publishEntry(entry, "bouncy-castle");
 		}
 
-		return KeyFactory.getInstance(MlDsaParameterSet.ML_DSA_44.getStandardName(), BOUNCY_CASTLE).generatePrivate(
-				specification);
+		return bouncyCastleKey(encoded);
+	}
+
+	/**
+	 * Returns the ML-DSA-44 private key of {@code encoded}, whose last 2,560 bytes are the expanded private key (rho,
+	 * K, tr, s1, s2 and t0), as a key of Bouncy Castle's provider. It is built from those parts, because Bouncy
+	 * Castle's key factory refuses an expanded key whose {@code tr} does not match. Its public half, which signing does
+	 * not use, is that of the Appendix C.2 public key.
+	 */
+	private static @NonNull PrivateKey bouncyCastleKey(byte @NonNull [] encoded) {
+		ByteBuffer expanded = ByteBuffer.wrap(encoded, encoded.length - 2_560, 2_560);
+		byte[] publicKey = MlDsaParameterSet.ML_DSA_44.rawPublicKey(rfcPublicKey().getEncoded());
+		return new BCMLDSAPrivateKey(new MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_44, next(expanded, 32),
+				next(expanded, 32), next(expanded, 64), next(expanded, 384), next(expanded, 384), next(expanded, 1_664),
+				Arrays.copyOfRange(publicKey, 32, publicKey.length)));
+	}
+
+	private static byte @NonNull [] next(@NonNull ByteBuffer source,
+																		 int length) {
+		byte[] part = new byte[length];
+		source.get(part);
+		return part;
 	}
 
 	/**

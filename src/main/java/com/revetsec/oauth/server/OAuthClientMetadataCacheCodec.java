@@ -32,6 +32,7 @@ import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
+import com.revetsec.jose.JwsAlgorithm;
 import org.jspecify.annotations.NonNull;
 import java.time.Clock;
 import java.time.Instant;
@@ -49,19 +50,21 @@ final class OAuthClientMetadataCacheCodec {
  private final @NonNull OAuthClientMetadataPolicy policy;
  private final @NonNull OAuthServerIngressLimits limits;
  private final boolean nativeLoopback, localhost, localhostAnyPort;
+ private final @NonNull Set<@NonNull JwsAlgorithm> assertionAlgorithms;
  private final @NonNull String namespace;
  private final int sealedCap, plaintextCap;
  OAuthClientMetadataCacheCodec(@NonNull String issuer, @NonNull StateSealer sealer,
    @NonNull OAuthClientMetadataPolicy policy, @NonNull OAuthServerIngressLimits limits,
    boolean nativeLoopback, boolean localhost) {
-  this(issuer, sealer, policy, limits, nativeLoopback, localhost, false);
+  this(issuer, sealer, policy, limits, nativeLoopback, localhost, false, Set.of());
  }
  OAuthClientMetadataCacheCodec(@NonNull String issuer, @NonNull StateSealer sealer,
    @NonNull OAuthClientMetadataPolicy policy, @NonNull OAuthServerIngressLimits limits,
-   boolean nativeLoopback, boolean localhost, boolean localhostAnyPort) {
+   boolean nativeLoopback, boolean localhost, boolean localhostAnyPort, @NonNull Set<@NonNull JwsAlgorithm> assertionAlgorithms) {
   OAuthServerConfiguration.text(issuer, 2048); this.sealer = requireNonNull(sealer);
   this.policy = requireNonNull(policy); this.limits = requireNonNull(limits);
   this.nativeLoopback = nativeLoopback; this.localhost = localhost; this.localhostAnyPort = localhostAnyPort;
+  this.assertionAlgorithms = Set.copyOf(assertionAlgorithms);
   if (!policy.getEnabled()) throw OAuthServerConfiguration.invalid();
   List<JsonValue> origins = policy.getAllowedOrigins().orElse(Set.of()).stream().map(java.net.URI::toString).sorted()
     .map(JsonString::fromValue).map(value -> (JsonValue)value).toList();
@@ -71,8 +74,10 @@ final class OAuthClientMetadataCacheCodec {
     .put("documentBytes", policy.getMaximumDocumentBytes().longValue()).put("freshness", policy.getMaximumFreshness().toString())
     .put("clientIdLength", (long)limits.clientIdLength).put("redirects", (long)limits.redirects)
     .put("native", nativeLoopback).put("localhost", localhost);
-  // Keep disabled/default namespaces byte-compatible; only the explicit new profile adds a fact.
+  // Only a setting that is on adds a fact. It changes how a document is read, so copies are never shared across it.
   if (localhostAnyPort) configuration.put("localhostAnyPort", true);
+  if (!assertionAlgorithms.isEmpty()) configuration.put("assertionAlgorithms", JsonArray.fromElements(
+    assertionAlgorithms.stream().map(JwsAlgorithm::getWireValue).sorted().map(JsonString::fromValue).toList()));
   this.namespace = OAuthAuthorizationRecord.digest(configuration.build().toJson());
   this.sealedCap = Math.min(16384, SealedStateAccess.get().getMaximumSealedLength(sealer));
   this.plaintextCap = this.sealedCap * 3 / 4 - 55;
@@ -83,7 +88,7 @@ final class OAuthClientMetadataCacheCodec {
  }
  @NonNull OAuthClientMetadataCacheEntry seal(@NonNull String clientId, byte @NonNull [] body,
    @NonNull Instant fetchedAt, @NonNull Instant expiresAt) {
-  OAuthClientMetadataDocument.parse(clientId, body, this.policy, this.limits, this.nativeLoopback, this.localhost, this.localhostAnyPort);
+  OAuthClientMetadataDocument.parse(clientId, body, this.policy, this.limits, this.nativeLoopback, this.localhost, this.localhostAnyPort, this.assertionAlgorithms);
   times(fetchedAt, expiresAt, fetchedAt);
   OAuthClientMetadataCacheKey key = key(clientId);
   byte[] random = EntropySource.fromDefaults().nextBytes(32); String version;
@@ -102,7 +107,11 @@ final class OAuthClientMetadataCacheCodec {
   return decode(clientId, entry, now, false);
  }
  @NonNull Optional<@NonNull Instant> authenticatedFetchedAt(@NonNull String clientId, @NonNull OAuthClientMetadataCacheEntry entry) {
-  return decode(clientId, entry, Instant.MIN, true).map(Cached::fetchedAt);
+  return authenticated(clientId, entry).map(Cached::fetchedAt);
+ }
+ /** The stored document whatever its age, for comparison only. */
+ @NonNull Optional<@NonNull Cached> authenticated(@NonNull String clientId, @NonNull OAuthClientMetadataCacheEntry entry) {
+  return decode(clientId, entry, Instant.MIN, true);
  }
  private @NonNull Optional<@NonNull Cached> decode(@NonNull String clientId, @NonNull OAuthClientMetadataCacheEntry entry,
    @NonNull Instant now, boolean historical) {
@@ -127,7 +136,7 @@ final class OAuthClientMetadataCacheCodec {
    body = Base64Url.decode(encoded);
    if (!Base64Url.encode(body).equals(encoded)) return Optional.empty();
    OAuthClientMetadataDocument document = OAuthClientMetadataDocument.parse(clientId, body, this.policy,
-     this.limits, this.nativeLoopback, this.localhost, this.localhostAnyPort);
+     this.limits, this.nativeLoopback, this.localhost, this.localhostAnyPort, this.assertionAlgorithms);
    return Optional.of(new Cached(document, fetched, entry.getExpiresAt()));
   } catch (UnsealException | JsonParseException | EncodingException | IllegalArgumentException | java.time.DateTimeException | ArithmeticException | OAuthServerAdmissionFailure failure) {
    return Optional.empty();

@@ -1,0 +1,2 @@
+.evil.example/a
+https://api.example.com.evil.example/a

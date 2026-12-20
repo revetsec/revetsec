@@ -17,15 +17,15 @@
 package com.revetsec.webauthn;
 
 import org.jspecify.annotations.NonNull;
-import org.jspecify.annotations.Nullable;
 
 import javax.annotation.concurrent.Immutable;
-import java.util.Optional;
+import java.time.Instant;
 
 import static java.util.Objects.requireNonNull;
 
-/** Engine-created proof of a committed, stored-key WebAuthn authentication. The application
- * still decides whether to create a session or authorize a sensitive action.
+/** Engine-created proof of a committed, stored-key passkey sign-in. The application still decides whether to create a
+ * session; it checks {@link #isUserVerificationEstablished()} first. A sensitive action needs
+ * {@link WebAuthnReauthentication} and a second factor needs {@link WebAuthnSecondFactor}.
  * @since 1.0.0 */
 @Immutable
 public final class WebAuthnAuthentication {
@@ -35,12 +35,12 @@ public final class WebAuthnAuthentication {
     private final byte @NonNull [] credentialId;
     private final boolean backupEligible;
     private final boolean backedUp;
-    private final @NonNull Kind kind;
-    private final @Nullable String actionPurpose;
+    private final boolean userVerificationEstablished;
+    private final @NonNull Instant signedInAt;
     WebAuthnAuthentication(@NonNull String credentialNamespace, @NonNull String relyingPartyId,
             byte @NonNull [] userHandle, byte @NonNull [] credentialId,
-            boolean backupEligible, boolean backedUp, @NonNull Kind kind,
-            @Nullable String actionPurpose) {
+            boolean backupEligible, boolean backedUp, boolean userVerificationEstablished,
+            @NonNull Instant signedInAt) {
         this.credentialNamespace = requireNonNull(credentialNamespace);
         this.relyingPartyId = requireNonNull(relyingPartyId);
         this.userHandle = requireNonNull(userHandle).clone();
@@ -49,9 +49,11 @@ public final class WebAuthnAuthentication {
             throw new IllegalArgumentException("Invalid WebAuthn backup state");
         this.backupEligible = backupEligible;
         this.backedUp = backedUp;
-        this.kind = requireNonNull(kind);
-        this.actionPurpose = actionPurpose;
+        this.userVerificationEstablished = userVerificationEstablished;
+        this.signedInAt = requireNonNull(signedInAt);
     }
+    /** When the age of a sealed form starts. */
+    @NonNull Instant signedInAt() { return this.signedInAt; }
     /** Returns the configured namespace.
      * @return namespace
      * @since 1.0.0 */
@@ -76,25 +78,24 @@ public final class WebAuthnAuthentication {
      * @return current backed-up state
      * @since 1.0.0 */
     public @NonNull Boolean isBackedUp() { return Boolean.valueOf(this.backedUp); }
-    /** Returns whether this proof satisfied discoverable sign-in or account-pinned reauthentication.
-     * @return ceremony kind
-     * @since 1.0.0 */
-    public @NonNull Kind getKind() { return this.kind; }
-    /** Returns the action bound to an account-pinned reauthentication, when present.
-     * @return action purpose
-     * @since 1.0.0 */
-    public @NonNull Optional<@NonNull String> getActionPurpose() {
-        return Optional.ofNullable(this.actionPurpose);
+    /** Returns whether user verification is established for this credential: its registration showed it, its import
+     * recorded it, or the application recorded it with {@link WebAuthnRelyingParty#establishUserVerificationResult}.
+     * <p>
+     * This sign-in did show user verification. But a passkey that the browser created without asking, or that was
+     * imported without a record of it, had never shown it here before, so nothing yet says that the verified person is
+     * the account owner. If the value is {@code false}, ask for another factor of the account before you create a full
+     * session. Keep this sign-in until then with {@link WebAuthnRelyingParty#toSealedSignIn}, and finish it with
+     * {@link WebAuthnRelyingParty#establishUserVerificationResult}. This passkey is not another factor: for a security
+     * key, pass the sealed sign-in to
+     * {@link WebAuthnRelyingParty#beginSecondFactorResult(String, com.revetsec.OperationBinding)}.
+     * Until then every sign-in reports {@code false}, and the credential cannot complete a reauthentication.
+     * @return whether user verification is established
+     * @since 1.2.0 */
+    public @NonNull Boolean isUserVerificationEstablished() {
+        return Boolean.valueOf(this.userVerificationEstablished);
     }
-    /** Redacts the account, credential and action.
+    /** Redacts the account and credential.
      * @return a fixed description
      * @since 1.0.0 */
     @Override public @NonNull String toString() { return "WebAuthnAuthentication{identity=<redacted>}"; }
-
-    /** The two authentication ceremonies.
-     * @since 1.0.0 */
-    @Immutable public enum Kind {
-        /** Discoverable sign-in. */ SIGN_IN,
-        /** Account-pinned sensitive action. */ REAUTHENTICATION
-    }
 }

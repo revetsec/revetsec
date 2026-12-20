@@ -83,8 +83,10 @@ public final class OidcProviderMetadata {
 	/**
 	 * Parses a strict, bounded discovery document and compares the issuer exactly. Required OIDC fields must be
 	 * present; explicit configuration defaults are never applied to a remote document. Unknown members and future
-	 * algorithm names do not enlarge a client's allowlist. Discovery must advertise RS256 (Discovery section 3).
-	 * The client separately checks every requestable URI.
+	 * algorithm names do not enlarge a client's allowlist. The ID-token algorithm list must be present and not empty.
+	 * Discovery section 3 also requires providers to include RS256 in it, which some do not; such a document is
+	 * accepted, and the client's configured algorithms decide. Repeated algorithm names are ignored, and an empty
+	 * UserInfo algorithm list counts as absent. The client separately checks every requestable URI.
 	 * @param expectedIssuer exact configured issuer
 	 * @param json metadata JSON text
 	 * @return checked provider metadata, not authenticated identity
@@ -155,13 +157,15 @@ public final class OidcProviderMetadata {
 			URI jwks = URI.create(requiredString(members, "jwks_uri"));
 			URI userInfo = members.containsKey("userinfo_endpoint") ? URI.create(requiredString(members, "userinfo_endpoint")) : null;
 			URI endSession = members.containsKey("end_session_endpoint") ? URI.create(requiredString(members, "end_session_endpoint")) : null;
-			Set<String> subjects = requiredSet(members, "subject_types_supported");
-			Set<String> algorithms = requiredSet(members, "id_token_signing_alg_values_supported");
-			Set<String> responses = requiredSet(members, "response_types_supported");
-			if (subjects.stream().anyMatch(type -> !Set.of("public", "pairwise").contains(type)) || !responses.contains("code") || !algorithms.contains("RS256"))
+			Set<String> subjects = stringSet(members.get("subject_types_supported"));
+			Set<String> algorithms = stringSet(members.get("id_token_signing_alg_values_supported"), true);
+			Set<String> responses = stringSet(members.get("response_types_supported"));
+			if (subjects.isEmpty() || subjects.stream().anyMatch(type -> !Set.of("public", "pairwise").contains(type))
+					|| algorithms.isEmpty() || !responses.contains("code"))
 				throw new IllegalArgumentException();
 			Set<String> userInfoAlgorithms = members.containsKey("userinfo_signing_alg_values_supported")
-					? requiredSet(members, "userinfo_signing_alg_values_supported") : null;
+					? stringSet(members.get("userinfo_signing_alg_values_supported"), true) : null;
+			if (userInfoAlgorithms != null && userInfoAlgorithms.isEmpty()) userInfoAlgorithms = null;
 			return new OidcProviderMetadata(oauth, jwks, userInfo, endSession, subjects, algorithms, responses, userInfoAlgorithms, advertisedIssuer,
 					optionalFlag(members, "backchannel_logout_supported"),
 					optionalFlag(members, "backchannel_logout_session_supported"),
@@ -187,17 +191,12 @@ public final class OidcProviderMetadata {
 		if (!(members.get(name) instanceof JsonString text) || text.getValue().isEmpty()) throw new IllegalArgumentException();
 		return text.getValue();
 	}
-	private static @NonNull Set<@NonNull String> requiredSet(@NonNull Map<@NonNull String, @NonNull JsonValue> members, @NonNull String name) {
-		Set<String> values = stringSet(members.get(name));
-		if (values.isEmpty()) throw new IllegalArgumentException();
-		return values;
-	}
-
-	private static @NonNull Set<@NonNull String> stringSet(@Nullable JsonValue value) {
+	private static @NonNull Set<@NonNull String> stringSet(@Nullable JsonValue value) { return stringSet(value, false); }
+	private static @NonNull Set<@NonNull String> stringSet(@Nullable JsonValue value, boolean ignoreRepeats) {
 		if (!(value instanceof JsonArray array)) throw new IllegalArgumentException();
 		Set<String> values = new LinkedHashSet<>();
 		for (JsonValue item : array.getElements()) {
-			if (!(item instanceof JsonString text) || text.getValue().isEmpty() || !values.add(text.getValue()))
+			if (!(item instanceof JsonString text) || text.getValue().isEmpty() || (!values.add(text.getValue()) && !ignoreRepeats))
 				throw new IllegalArgumentException();
 		}
 		return Set.copyOf(values);
@@ -361,8 +360,8 @@ public final class OidcProviderMetadata {
 	 */
 	public @NonNull Set<@NonNull String> getResponseTypesSupported() { return this.responseTypes; }
 	/**
-	 * Returns advertised signed-UserInfo algorithm names, or empty when absent. The client's registered algorithm
-	 * must occur in this set when the provider advertises it.
+	 * Returns advertised signed-UserInfo algorithm names, or empty when the provider sent no list or an empty one. The
+	 * client's registered algorithm must occur in this set when the provider advertises it.
 	 * @return supported algorithm names when advertised
 	 * @since 1.0.0
 	 */

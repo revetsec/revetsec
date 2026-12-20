@@ -24,7 +24,8 @@ import java.time.Duration;
 import java.util.Optional;
 
 /**
- * A token, revocation or UserInfo endpoint error. The response body and its prose are never retained.
+ * A token, revocation or UserInfo endpoint error. The response body and its prose are never retained. The one exception
+ * is a bounded claims challenge, released only by {@link OAuthTokenRequestResult.Rejected#getClaimsChallenge()}.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  * @since 1.0.0
@@ -40,38 +41,48 @@ public final class OAuthErrorResponseException extends OAuthException {
 	private final @Nullable String errorCode;
 	/** Parsed retry delay; null when the header is absent or invalid. */
 	private final @Nullable Duration retryAfter;
+	private final transient @Nullable String claimsChallenge;
 
-	private OAuthErrorResponseException(int status, @Nullable String errorCode,
-			@Nullable Duration retryAfter, boolean operationEndpoint, boolean temporary) {
+	private OAuthErrorResponseException(int status, @Nullable String errorCode, @Nullable Duration retryAfter,
+			boolean operationEndpoint, boolean temporary, @Nullable String claimsChallenge) {
 		super(Reason.ENDPOINT_ERROR, temporary || status == 429 || status >= 500
 				|| "temporarily_unavailable".equals(errorCode), null);
 		this.status = status;
 		this.operationEndpoint = operationEndpoint;
 		this.errorCode = errorCode;
 		this.retryAfter = retryAfter;
+		this.claimsChallenge = claimsChallenge;
 	}
 
 	@NonNull
 	static OAuthErrorResponseException fromResponse(int status, @NonNull String code,
 			@NonNull Optional<@NonNull Duration> retryAfter) {
-		return new OAuthErrorResponseException(status, OAuthSafeErrorCode.fromValue(code), retryAfter.orElse(null), true, false);
+		return fromResponse(status, code, retryAfter, null);
+	}
+
+	static @NonNull OAuthErrorResponseException fromResponse(int status, @NonNull String code,
+			@NonNull Optional<@NonNull Duration> retryAfter, @Nullable String claimsChallenge) {
+		return new OAuthErrorResponseException(status, OAuthSafeErrorCode.fromValue(code), retryAfter.orElse(null), true, false,
+				claimsChallenge);
 	}
 
 	static @NonNull OAuthErrorResponseException fromGoogleDeviceQuota(@NonNull Optional<@NonNull Duration> retryAfter) {
-		return new OAuthErrorResponseException(403, "rate_limit_exceeded", retryAfter.orElse(null), true, true);
+		return new OAuthErrorResponseException(403, "rate_limit_exceeded", retryAfter.orElse(null), true, true, null);
 	}
 
 	@NonNull
 	static OAuthErrorResponseException fromMetadataResponse(int status,
 			@NonNull Optional<@NonNull Duration> retryAfter) {
-		return new OAuthErrorResponseException(status, null, retryAfter.orElse(null), false, false);
+		return new OAuthErrorResponseException(status, null, retryAfter.orElse(null), false, false, null);
 	}
 
 	boolean isMetadataResponse() { return !this.operationEndpoint; }
 	boolean isTemporaryMetadataFailure() { return isMetadataResponse() && isTemporaryCondition(); }
 
+	/** A 200 error exists only where a token or device authorization endpoint sent an OAuth error with that status. */
 	boolean isEndpointRejection() {
-		return this.operationEndpoint && this.status >= 400 && this.status < 500 && !isTemporaryCondition();
+		return this.operationEndpoint && (this.status == 200 || (this.status >= 400 && this.status < 500))
+				&& !isTemporaryCondition();
 	}
 
 	@NonNull OAuthErrorResponseException copyForCaller(long elapsedNanos) {
@@ -80,8 +91,11 @@ public final class OAuthErrorResponseException extends OAuthException {
 			remaining = remaining.minusNanos(elapsedNanos);
 			if (remaining.isNegative()) remaining = Duration.ZERO;
 		}
-		return new OAuthErrorResponseException(this.status, this.errorCode, remaining, this.operationEndpoint, isTemporaryCondition());
+		return new OAuthErrorResponseException(this.status, this.errorCode, remaining, this.operationEndpoint,
+				isTemporaryCondition(), this.claimsChallenge);
 	}
+
+	@Nullable String claimsChallenge() { return this.claimsChallenge; }
 
 	/**
 	 * Returns the endpoint's HTTP status, including 200 when the body reported an OAuth error.

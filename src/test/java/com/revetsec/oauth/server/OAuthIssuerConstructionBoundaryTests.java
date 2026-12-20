@@ -238,7 +238,7 @@ final class OAuthIssuerConstructionBoundaryTests {
   for (int body : new int[] {4096, 131072}) {
    for (int header : new int[] {1024, 65536}) {
     assertDoesNotThrow(() -> new OAuthIssuerMetadata(issuer, authorization, token, jwks,
-     null, null, true, false, Set.of("read"), Duration.ZERO, body, header));
+     null, null, new OAuthIssuerCapabilities(true, true, false, false), false, Set.of("read"), Duration.ZERO, body, header));
    }
   }
  }
@@ -250,24 +250,24 @@ final class OAuthIssuerConstructionBoundaryTests {
   URI jwks = URI.create(ISSUER + "/jwks");
   URI invalid = URI.create("http://remote.example/endpoint");
   assertThrows(IllegalArgumentException.class, () -> new OAuthIssuerMetadata(invalid,
-   authorization, token, jwks, null, null, false, false, Set.of(), Duration.ZERO, 4096, 1024));
+   authorization, token, jwks, null, null, new OAuthIssuerCapabilities(true, false, false, false), false, Set.of(), Duration.ZERO, 4096, 1024));
   assertThrows(IllegalArgumentException.class, () -> new OAuthIssuerMetadata(issuer,
-   invalid, token, jwks, null, null, false, false, Set.of(), Duration.ZERO, 4096, 1024));
+   invalid, token, jwks, null, null, new OAuthIssuerCapabilities(true, false, false, false), false, Set.of(), Duration.ZERO, 4096, 1024));
   assertThrows(IllegalArgumentException.class, () -> new OAuthIssuerMetadata(issuer,
-   authorization, invalid, jwks, null, null, false, false, Set.of(), Duration.ZERO, 4096, 1024));
+   authorization, invalid, jwks, null, null, new OAuthIssuerCapabilities(true, false, false, false), false, Set.of(), Duration.ZERO, 4096, 1024));
   assertThrows(IllegalArgumentException.class, () -> new OAuthIssuerMetadata(issuer,
-   authorization, token, invalid, null, null, false, false, Set.of(), Duration.ZERO, 4096, 1024));
+   authorization, token, invalid, null, null, new OAuthIssuerCapabilities(true, false, false, false), false, Set.of(), Duration.ZERO, 4096, 1024));
   assertThrows(IllegalArgumentException.class, () -> new OAuthIssuerMetadata(issuer,
-   authorization, token, jwks, invalid, null, false, false, Set.of(), Duration.ZERO, 4096, 1024));
+   authorization, token, jwks, invalid, null, new OAuthIssuerCapabilities(true, false, false, false), false, Set.of(), Duration.ZERO, 4096, 1024));
   assertThrows(IllegalArgumentException.class, () -> new OAuthIssuerMetadata(issuer,
-   authorization, token, jwks, null, invalid, false, false, Set.of(), Duration.ZERO, 4096, 1024));
+   authorization, token, jwks, null, invalid, new OAuthIssuerCapabilities(true, false, false, false), false, Set.of(), Duration.ZERO, 4096, 1024));
  }
 
  @Test void issuerMetadataAdmitsPortAtTheExactUriBoundary() {
   URI issuer = URI.create("https://issuer.example:65535/tenant");
   assertDoesNotThrow(() -> new OAuthIssuerMetadata(issuer, URI.create(ISSUER + "/authorize"),
    URI.create(ISSUER + "/token"), URI.create(ISSUER + "/jwks"), null, null,
-   false, false, Set.of(), Duration.ZERO, 4096, 1024));
+   new OAuthIssuerCapabilities(true, false, false, false), false, Set.of(), Duration.ZERO, 4096, 1024));
  }
 
  @Test void issuerBuilderAdmitsPortAtTheExactUriBoundary() {

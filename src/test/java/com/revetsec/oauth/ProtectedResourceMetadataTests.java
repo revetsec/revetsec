@@ -16,11 +16,13 @@
 
 package com.revetsec.oauth;
 
+import com.revetsec.jose.JwsAlgorithm;
 import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 final class ProtectedResourceMetadataTests {
 	@Test void rawIdentifierAndDiscoveryDerivationRemainDistinct() {
@@ -88,6 +90,21 @@ final class ProtectedResourceMetadataTests {
 		assertThrows(IllegalArgumentException.class, () -> ProtectedResourceMetadata.withResource(base).scopesSupported(List.of("x".repeat(262144))));
 		assertThrows(IllegalArgumentException.class, () -> ProtectedResourceMetadata.withResource(base).scopesSupported(List.of("")));
 		assertThrows(IllegalArgumentException.class, () -> ProtectedResourceMetadata.withResource(base).scopesSupported(List.of("a\nb")));
+	}
+	@Test void dpopMembersAreOptionalAndDescribeTheResource() {
+		URI resource = URI.create("https://rs.example/mcp");
+		ProtectedResourceMetadata.Builder builder = ProtectedResourceMetadata.withResource(resource)
+				.dpopSigningAlgorithmsSupported(Set.of(JwsAlgorithm.PS256, JwsAlgorithm.ES256));
+		assertEquals("{\"resource\":\"https://rs.example/mcp\",\"bearer_methods_supported\":[\"header\"],"
+				+ "\"dpop_signing_alg_values_supported\":[\"PS256\",\"ES256\"]}", builder.build().toJson());
+		// A bound token is not a bearer token, so no bearer method is advertised.
+		assertEquals("{\"resource\":\"https://rs.example/mcp\",\"dpop_signing_alg_values_supported\":[\"PS256\",\"ES256\"],"
+				+ "\"dpop_bound_access_tokens_required\":true}", builder.dpopBoundAccessTokensRequired(true).build().toJson());
+		assertEquals("{\"resource\":\"https://rs.example/mcp\",\"bearer_methods_supported\":[\"header\"]}",
+				builder.dpopBoundAccessTokensRequired(null).dpopSigningAlgorithmsSupported(null).build().toJson());
+		assertEquals(builder.build().toJson(), builder.dpopBoundAccessTokensRequired(false).dpopSigningAlgorithmsSupported(Set.of()).build().toJson());
+		assertThrows(IllegalStateException.class, () -> builder.dpopBoundAccessTokensRequired(true).build());
+		assertThrows(IllegalArgumentException.class, () -> builder.dpopSigningAlgorithmsSupported(Set.of(JwsAlgorithm.HS256)));
 	}
 	// Deliberate programmer misuse of the required factory seed.
 	@SuppressWarnings("NullAway")

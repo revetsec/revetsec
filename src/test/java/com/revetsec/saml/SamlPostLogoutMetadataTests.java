@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -106,13 +107,23 @@ final class SamlPostLogoutMetadataTests {
                 assertInstanceOf(SamlLogoutResponsePostResult.Prepared.class,
                         sp.respondToPostLogoutRequestResult(accepted, idp, SamlLogoutStatus.SUCCESS))
                         .getPostForm().getAction());
-        for (String invalid : List.of(post + post,
+        for (String unusable : List.of(
                 post.replace("https://", "http://"),
                 post.replace("https://idp.example.test/post-logout", "https://idp.example.test/post-logout#fragment"),
-                post.replace("https://idp.example.test/post-response", "http://idp.example.test/post-response")))
-            assertInstanceOf(SamlIdentityProviderMetadataResult.Rejected.class,
-                    SamlIdentityProviderMetadata.fromXmlResult(metadata(invalid).getBytes(StandardCharsets.UTF_8),
-                            null, CLOCK));
+                post.replace("https://idp.example.test/post-response", "http://idp.example.test/post-response"))) {
+            SamlIdentityProviderMetadata redirectOnly = assertInstanceOf(SamlIdentityProviderMetadataResult.Parsed.class,
+                    SamlIdentityProviderMetadata.fromXmlResult(metadata(unusable + redirect).getBytes(StandardCharsets.UTF_8),
+                            null, CLOCK)).getMetadata();
+            assertEquals(Set.of(SamlIdentityProviderMetadata.Endpoint.POST_SINGLE_LOGOUT),
+                    redirectOnly.getDroppedEndpoints().keySet());
+            SamlIdentityProvider connection = SamlIdentityProvider.withMetadata(redirectOnly)
+                    .connectionId("tenant-one").build();
+            assertNull(connection.postSingleLogoutService());
+            assertNull(connection.postSingleLogoutResponseService());
+            assertEquals(URI.create("https://idp.example.test/redirect-logout"), connection.redirectSingleLogoutService());
+            assertInstanceOf(SamlLogoutResponsePostResult.Rejected.class,
+                    sp.respondToPostLogoutRequestResult(accepted, connection, SamlLogoutStatus.SUCCESS));
+        }
     }
 
     private static @NonNull String metadata(@NonNull String logoutServices) throws Exception {

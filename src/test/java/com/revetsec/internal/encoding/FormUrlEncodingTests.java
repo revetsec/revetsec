@@ -145,6 +145,40 @@ final class FormUrlEncodingTests {
 		}
 	}
 
+	/** A secret is decoded without ever becoming text, to exactly the bytes that the text decoder would give, or refused with it. */
+	@Test
+	void decodesASecretToTheSameBytesAsTheTextDecoder() throws EncodingException {
+		Random random = new Random(0x5EED_0120L);
+		for (int count = 0; count < 2_000; ++count) {
+			StringBuilder text = new StringBuilder();
+			for (int length = random.nextInt(12); length > 0; --length)
+				text.append("aB0%+&=~ 2fF".charAt(random.nextInt(12)));
+			if (random.nextBoolean())
+				text = new StringBuilder(FormUrlEncoding.encode(text + "\u00A3\u20AC"));
+			byte[] raw = ("&" + text + "&").getBytes(StandardCharsets.US_ASCII);
+			byte[] expected;
+			try {
+				expected = FormUrlEncoding.decode(text.toString()).getBytes(StandardCharsets.UTF_8);
+			} catch (EncodingException refused) {
+				Assertions.assertThrows(EncodingException.class, () -> FormUrlEncoding.decodeSecret(raw, 1, raw.length - 1));
+				continue;
+			}
+			Assertions.assertArrayEquals(expected, FormUrlEncoding.decodeSecret(raw, 1, raw.length - 1));
+		}
+	}
+
+	@TestFactory
+	@NonNull Stream<@NonNull DynamicTest> refusesASecretThatIsNotEncodedUtf8() {
+		return Stream.of("%", "%4", "%4x", "%x4", "a%", "%C3", "%C3%28", "%ED%A0%80", "%FF", "%C0%80", "\u20AC", "\u0080")
+				.map(text -> DynamicTest.dynamicTest(text, () -> {
+					byte[] raw = text.getBytes(StandardCharsets.UTF_8);
+					Assertions.assertThrows(EncodingException.class, () -> FormUrlEncoding.decodeSecret(raw, 0, raw.length));
+					// An escape never reads past the end of its own field.
+					byte[] longer = (text + "41").getBytes(StandardCharsets.UTF_8);
+					Assertions.assertThrows(EncodingException.class, () -> FormUrlEncoding.decodeSecret(longer, 0, raw.length));
+				}));
+	}
+
 	@Test
 	@SuppressWarnings("NullAway")
 	void rejectsNullArgumentsWithNullPointerException() {

@@ -47,8 +47,33 @@ public enum ScimCompatibilityFeature {
     INFER_MISSING_EXTENSION_SCHEMAS,
     /** Ignore unknown schema declarations without admitting unknown attributes. */
     IGNORE_UNDECLARED_SCHEMA_URIS,
-    /** Accept an Enterprise manager string as its value object. */
-    COMPLEX_VALUE_AS_SCALAR,
+    /** Accept other shapes of the {@code manager} attribute of the standard Enterprise User extension, in resource and
+     * PATCH values:
+     * <ul>
+     * <li>the manager's id as a string, read as a manager object with that {@code value};</li>
+     * <li>an array that holds exactly one manager object, read as that object;</li>
+     * <li>an empty string, or a manager object whose {@code value} is an empty string and whose other members are
+     * empty strings or null, read as null: it removes the manager.</li>
+     * </ul>
+     * A PATCH path may also be {@code manager} alone, when the core schema and the other registered extensions define
+     * no attribute of that name. Requested paths, operations and stored values use the qualified name and the ordinary
+     * object. No other attribute, such as {@code roles}, {@code entitlements} or {@code members}, accepts these shapes.
+     * Included in the Microsoft Entra ID preset.
+     * @since 1.2.0 */
+    ENTERPRISE_MANAGER_SHAPES,
+    /** Ignore the undeclared sub-attribute {@code displayName} of a {@code roles} value on the standard User schema.
+     * Its value must be a string or null, and the same role must have a nonempty {@code value}, which is what names
+     * the role. The declared sub-attributes, including {@code display}, are kept as sent, and a path or selector that
+     * names {@code roles.displayName} is still refused. Included in the Microsoft Entra ID preset.
+     * @since 1.2.0 */
+    ROLE_DISPLAY_NAME_IGNORED,
+    /** Ignore a null at the top level of a create or replacement body when its name is that of an attribute of a
+     * registered extension of the resource type, such as {@code "department": null} for the Enterprise User
+     * extension. Null means that the attribute has no value, so the member changes nothing. A value other than null
+     * is still refused there, as are unknown names, nulls inside a complex value and PATCH values without a path.
+     * Included in the Microsoft Entra ID preset.
+     * @since 1.2.0 */
+    TOP_LEVEL_EXTENSION_NULLS_IGNORED,
     /** Drop unknown attributes while preserving known-attribute rules. */
     IGNORE_UNKNOWN_ATTRIBUTES,
     /** Ignore an identical current id in reviewed no-path PATCH objects. */
@@ -57,6 +82,7 @@ public enum ScimCompatibilityFeature {
      * This profile is opt-in and is absent from the strict, Microsoft Entra ID and Okta presets. */
     PATCH_EXTENSION_SCHEMA_ROOT,
     /** Ignore only supplied display in standard Group member object merges; preserve server metadata.
+     * Membership reduction ignores the same field instead of requiring full evaluation.
      * Direct read-only writes and other protected fields remain refused. Included in the Okta preset. */
     PATCH_GROUP_MEMBER_DISPLAY_IGNORED
 }

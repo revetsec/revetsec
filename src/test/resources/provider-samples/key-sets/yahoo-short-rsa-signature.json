@@ -1,0 +1,28 @@
+{
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "keys": [
+        {
+          "kty": "RSA",
+          "alg": "RS256",
+          "use": "sig",
+          "kid": "sample-rsa",
+          "n": "AJpBPnhIWHds-y36K42cW8xxXmN-UqrS9twzJNXE6zbKEFzWa_lxGlLjhlMqlidlNpWbHyOAxD7n-hFY4_9073_FfpOH3uNNN9PcfQXhPo712XMuw3MJRcaYbo9J4-W0C01dDRd7osRgRULbWXj0lbfg4UprYndzIWaocjhfWVN_",
+          "e": "AQAB"
+        },
+        {
+          "kty": "EC",
+          "alg": "ES256",
+          "use": "sig",
+          "crv": "P-256",
+          "kid": "sample-ec",
+          "x": "bAuqmiarMdejMuTwj5CgAxUyH1pXkKkm-gebc2IXBTo",
+          "y": "g0BDf54n7xqhF0Z8XfTarFH-zJNsAwVCBIChQ5X8V9c"
+        }
+      ]
+    }
+  },
+  "tokens": [{"kid": "sample-rsa", "alg": "RS256", "key": "NEGATIVE_RSA_1024"}]
+}

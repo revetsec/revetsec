@@ -54,15 +54,17 @@ final class OidcRefreshTests {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			OidcClient client = builder(server).jwksSource(keys()).build(); Login login = login(server, client, CLOCK);
 			OidcClient remote = builder(server).jwksSource(null).build(); respond(server, response(null, null, "bEaReR"));
+			server.script("/jwks",TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJwks(keyJson())));
 			OidcRefresh result = assertInstanceOf(OidcRefreshResult.Succeeded.class, remote.refreshResult(login.refresh(), login.reference())).getRefresh();
 			assertTrue(result.getIdToken().isEmpty()); assertSame(login.refresh(), result.getRefreshToken()); assertSame(login.reference(), result.getSessionReference());
 			assertTrue(result.getTokens().getRefreshToken().isEmpty()); assertTrue(result.getTokens().getGrantedScopes().isEmpty()); assertEquals(ACCESS, result.getTokens().getAccessToken().getValue());
-			assertTrue(result.getTokens().getParameter("id_token").isEmpty()); assertEquals(0, server.getHitCount("/jwks")); assertRedacted(result.toString());
+			assertTrue(result.getTokens().getParameter("id_token").isEmpty()); assertEquals(1, server.getHitCount("/jwks")); assertRedacted(result.toString());
 			QueryParameters form = QueryParameters.parse(server.getRequests("/token").get(1).getBodyAsString());
 			assertEquals(List.of("refresh_token"), form.getValues("grant_type")); assertEquals(List.of(OLD_REFRESH), form.getValues("refresh_token"));
 			for (String name : List.of("scope", "resource", "nonce", "code", "code_verifier", "redirect_uri")) assertTrue(form.getValues(name).isEmpty(), name);
 			respond(server, response(null, NEW_REFRESH, "Bearer")); OidcRefresh rotated = assertInstanceOf(OidcRefreshResult.Succeeded.class, remote.refreshResult(result.getRefreshToken(), result.getSessionReference())).getRefresh();
 			assertEquals(NEW_REFRESH, rotated.getRefreshToken().getValue()); assertEquals(Optional.of(rotated.getRefreshToken()), rotated.getTokens().getRefreshToken()); assertEquals(3, server.getHitCount("/token"));
+			assertEquals(1, server.getHitCount("/jwks"));
 		}
 	}
 
@@ -89,9 +91,74 @@ final class OidcRefreshTests {
 			clock.advance(Duration.ofHours(1)); Map<String,String> claims = claims(server); claims.put("iat", Long.toString(NOW.plusSeconds(3000).getEpochSecond())); claims.put("exp", Long.toString(NOW.plusSeconds(7200).getEpochSecond()));
 			respond(server, response(sign(claims,false), null,"Bearer")); assertTrue(assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(login.refresh(), login.reference())).getRefresh().getIdToken().isPresent());
 			claims.remove("auth_time"); respond(server, response(sign(claims,false), null,"Bearer")); OidcRefresh result = assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(login.refresh(),login.reference())).getRefresh();
-			assertSame(login.reference(),result.getSessionReference()); claims.put("auth_time", Long.toString(NOW.plusSeconds(1).getEpochSecond())); respond(server,response(sign(claims,false),null,"Bearer"));
-			assertEquals(OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH, assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(result.getRefreshToken(), result.getSessionReference())).getReason());
+			assertSame(login.reference(),result.getSessionReference());
 		}
+	}
+
+	@Test
+	void aLaterAuthTimeIsAcceptedAndDoesNotReplaceTheOriginal() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			TestClock clock = TestClock.fromInstant(NOW);
+			OidcClient client = builder(server).clock(clock).clockSkew(Duration.ZERO).build();
+			Login login = login(server, client, clock);
+			clock.advance(Duration.ofSeconds(60));
+			OidcSessionReference current = login.reference();
+			// The second value is earlier than the first one but not earlier than the login, which alone counts.
+			for (long later : new long[]{60, 30, 0}) {
+				Instant authenticatedAt = NOW.plusSeconds(later);
+				respond(server, response(sign(claimsAuthenticatedAt(server, authenticatedAt), false), null, "Bearer"));
+				OidcRefresh refreshed = assertInstanceOf(OidcRefreshResult.Succeeded.class,
+						client.refreshResult(login.refresh(), current)).getRefresh();
+				assertEquals(Optional.of(JsonNumber.fromValue(authenticatedAt.getEpochSecond())),
+						refreshed.getIdToken().orElseThrow().getClaims().getClaim("auth_time"));
+				current = refreshed.getSessionReference();
+				assertSame(login.reference(), current);
+				OidcLogoutHint hint = client.logoutHintFrom(refreshed).orElseThrow();
+				assertInstanceOf(OidcLogoutHintParseResult.Parsed.class, OidcLogoutHint.fromSerializedFormResult(hint.toSerializedForm()));
+			}
+			for (Map.Entry<Long, OidcValidationException.Reason> refused : Map.of(
+					-1L, OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,
+					61L, OidcValidationException.Reason.AUTHENTICATION_TOO_OLD).entrySet()) {
+				respond(server, response(sign(claimsAuthenticatedAt(server, NOW.plusSeconds(refused.getKey())), false), null, "Bearer"));
+				assertEquals(refused.getValue(), assertInstanceOf(OidcRefreshResult.Rejected.class,
+						client.refreshResult(login.refresh(), login.reference())).getReason());
+			}
+		}
+	}
+
+	@Test
+	void anAuthTimeThatAppearsOnlyInARefreshIsRefused() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			OidcClient client = builder(server).build();
+			Login original = login(server, client, CLOCK);
+			OidcSessionReference withoutTime = withoutAuthTime(original.reference());
+			for (long time : new long[]{-60, 0}) {
+				respond(server, response(sign(claimsAuthenticatedAt(server, NOW.plusSeconds(time)), false), null, "Bearer"));
+				assertEquals(OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH, assertInstanceOf(OidcRefreshResult.Rejected.class,
+						client.refreshResult(original.refresh(), withoutTime)).getReason());
+			}
+			Map<String, String> omitted = claims(server);
+			omitted.remove("auth_time");
+			respond(server, response(sign(omitted, false), null, "Bearer"));
+			assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(original.refresh(), withoutTime));
+		}
+	}
+
+	private static @NonNull Map<@NonNull String, @NonNull String> claimsAuthenticatedAt(@NonNull TestHttpsServer server, @NonNull Instant time) {
+		Map<String, String> claims = claims(server);
+		claims.put("auth_time", Long.toString(time.getEpochSecond()));
+		return claims;
+	}
+
+	private static @NonNull OidcSessionReference withoutAuthTime(@NonNull OidcSessionReference original) throws Exception {
+		JsonObject envelope = (JsonObject) com.revetsec.internal.json.JsonCodec.parse(original.toSerializedForm().getBytes(StandardCharsets.UTF_8),
+				com.revetsec.internal.json.JsonLimits.protocolDocument(64 * 1024));
+		Map<String, JsonValue> claims = new LinkedHashMap<>(((JsonObject) Objects.requireNonNull(envelope.getMembers().get("claims"))).getMembers());
+		claims.remove("auth_time");
+		Map<String, JsonValue> storage = new LinkedHashMap<>(envelope.getMembers());
+		storage.put("claims", JsonObject.fromMembers(claims));
+		return assertInstanceOf(OidcSessionReferenceParseResult.Succeeded.class,
+				OidcSessionReference.fromSerializedFormResult(JsonObject.fromMembers(storage).toJson())).getReference();
 	}
 
 	@Test
@@ -166,7 +233,7 @@ final class OidcRefreshTests {
 					@Override public void didRejectRefresh(@NonNull OidcValidationException failure){ observed.set(failure); throw new IllegalStateException(ACCESS); }
 					@Override public void didRefreshTokens(@NonNull Boolean id,@NonNull Boolean refresh){successes.incrementAndGet();}
 				}).build(); Login login=login(server,client,CLOCK); Map<String,String> claims=claims(server);test.change().accept(claims); String compact=sign(claims,test.name().equals("bad signature")); respond(server,response(compact,NEW_REFRESH,"Bearer"));
-				OidcRefreshResult.Rejected failure=assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(login.refresh(),login.reference())); assertEquals(test.reason(),failure.getReason()); assertEquals(failure.getReason(),java.util.Objects.requireNonNull(observed.get()).getReason()); assertEquals(0,successes.get()); assertSafe(failure,compact); assertEquals(2,server.getHitCount("/token"));
+				OidcRefreshResult.Rejected failure=assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(login.refresh(),login.reference())); assertEquals(test.reason(),failure.getReason()); assertEquals(failure.getReason(),java.util.Objects.requireNonNull(observed.get()).getReason()); assertEquals(0,successes.get()); assertSafe(failure,compact); assertEquals(NEW_REFRESH,failure.getRefreshTokenToRevoke().orElseThrow().getValue()); assertEquals(2,server.getHitCount("/token"));
 			}
 		}));
 	}
@@ -177,6 +244,7 @@ final class OidcRefreshTests {
 			try(TestHttpsServer server=TestHttpsServer.start()){
 				OidcClient client=builder(server).build();Login login=login(server,client,CLOCK);respond(server,"{\"access_token\":"+JsonText.string(ACCESS)+",\"token_type\":\"Bearer\",\"id_token\":"+value+"}");
 				OidcRefreshResult.Rejected failure=assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(login.refresh(),login.reference()));assertEquals(OidcValidationException.Reason.ID_TOKEN_MALFORMED,failure.getReason());assertSafe(failure,value);
+				assertSame(login.refresh(),failure.getRefreshTokenToRevoke().orElseThrow());
 			}
 		}));
 	}
@@ -189,10 +257,7 @@ final class OidcRefreshTests {
 				Map<String,String> claims=claims(server);if(!value.equals("absent"))claims.put("azp",JsonText.string(value));respond(server,response(sign(claims,false),null,"Bearer"));
 				assertEquals(OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(login.refresh(),login.reference())).getReason());
 			}
-			com.revetsec.json.JsonObject envelope=(com.revetsec.json.JsonObject)com.revetsec.internal.json.JsonCodec.parse(login.reference().toSerializedForm().getBytes(StandardCharsets.UTF_8),com.revetsec.internal.json.JsonLimits.protocolDocument(64*1024));
-			Map<String,JsonValue> originalClaims=new LinkedHashMap<>(((JsonObject)Objects.requireNonNull(envelope.getMembers().get("claims"))).getMembers()); originalClaims.remove("auth_time");
-			Map<String,JsonValue> storage=new LinkedHashMap<>(envelope.getMembers()); storage.put("claims",JsonObject.fromMembers(originalClaims));
-			OidcSessionReference withoutTime=assertInstanceOf(OidcSessionReferenceParseResult.Succeeded.class, OidcSessionReference.fromSerializedFormResult(JsonObject.fromMembers(storage).toJson())).getReference();
+			OidcSessionReference withoutTime=withoutAuthTime(login.reference());
 			Map<String,String> claims=claims(server);claims.put("azp","\"client\"");respond(server,response(sign(claims,false),null,"Bearer"));
 			assertEquals(OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(login.refresh(),withoutTime)).getReason());
 		}
@@ -203,7 +268,8 @@ final class OidcRefreshTests {
 		try(TestHttpsServer server=TestHttpsServer.start()){
 			Login login=login(server,builder(server).build(),CLOCK);
 			for(OidcClient client:List.of(lazy(server).clientId("other").trustedAudiences(Set.of("client")).build(),OidcClient.withIssuer(server.uri("/other").toString()).clientId("client").redirectUri(CALLBACK).httpClient(TestTls.httpClient()).clock(CLOCK).build())) {
-				assertEquals(OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(login.refresh(),login.reference())).getReason());
+				OidcRefreshResult.Rejected failure=assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(login.refresh(),login.reference()));
+				assertEquals(OidcValidationException.Reason.REFRESHED_ID_TOKEN_MISMATCH,failure.getReason());assertTrue(failure.getRefreshTokenToRevoke().isEmpty());
 			}
 			assertEquals(1,server.getRequests().size());
 		}
@@ -225,14 +291,16 @@ final class OidcRefreshTests {
 	void tokenAndJwksShareDeadlineAndClockIsReadAfterKeyLookup() throws Exception {
 		try(TestHttpsServer server=TestHttpsServer.start()){
 			Login login=login(server,builder(server).build(),CLOCK);respond(server,response(sign(claims(server),false),null,"Bearer"));
+			// The key set loaded before the refresh lacks the token's key, so verification wants to refresh it.
+			server.script("/jwks",TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJwks(TestJwk.withFixture(TestJwk.Fixture.IDP_SIGNING_RSA_3072).kid("other").alg("RS256").toKeySetJson())));
 			OidcClient client=builder(server).jwksSource(null).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(1)).observer(new OidcObserver(){
 				@Override public void didRequestEndpoint(@NonNull OAuthEndpoint endpoint,@NonNull URI uri,@NonNull Integer status,@NonNull Duration elapsed){if(endpoint==OAuthEndpoint.TOKEN)pause();}
-			}).build();assertThrows(JwksUnavailableException.class,()->client.refreshResult(login.refresh(),login.reference()));assertEquals(0,server.getHitCount("/jwks"));
+			}).build();assertEquals(OidcRefreshResult.UnverifiedReason.SIGNING_KEY_UNAVAILABLE,assertInstanceOf(OidcRefreshResult.Unverified.class,client.refreshResult(login.refresh(),login.reference())).getReason());assertEquals(1,server.getHitCount("/jwks"));
 			TestClock clock=TestClock.fromInstant(NOW);server.script("/jwks",TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJwks(keyJson())));
 			OidcClient slow=builder(server).clock(clock).jwksSource(null).clockSkew(Duration.ZERO).observer(new OidcObserver(){
 				@Override public void didFetchJwks(@NonNull URI uri,@NonNull Integer usable,@NonNull Integer skipped,@NonNull Duration ttl,@NonNull Duration elapsed){clock.advance(Duration.ofSeconds(2));}
 			}).build();Map<String,String> claims=claims(server);claims.put("exp",Long.toString(NOW.plusSeconds(1).getEpochSecond()));respond(server,response(sign(claims,false),null,"Bearer"));
-			assertEquals(OidcValidationException.Reason.EXPIRED,assertInstanceOf(OidcRefreshResult.Rejected.class, slow.refreshResult(login.refresh(),login.reference())).getReason());assertEquals(1,server.getHitCount("/jwks"));
+			assertEquals(OidcValidationException.Reason.EXPIRED,assertInstanceOf(OidcRefreshResult.Rejected.class, slow.refreshResult(login.refresh(),login.reference())).getReason());assertEquals(2,server.getHitCount("/jwks"));
 		}
 	}
 
@@ -271,7 +339,7 @@ final class OidcRefreshTests {
 	private static void assertSafe(@NonNull Object failure,@NonNull String compact)throws Exception{
 		if (failure instanceof Throwable throwable) { assertNull(throwable.getCause());throwable.addSuppressed(new IllegalStateException(ACCESS));assertEquals(0,throwable.getSuppressed().length); }assertRedacted(failure.toString());if(compact.length()>10)assertFalse(failure.toString().contains(compact));
 		for(Class<?> type=failure.getClass();type!=RuntimeException.class&&type!=Object.class;type=type.getSuperclass())for(var field:type.getDeclaredFields()){
-			if(java.lang.reflect.Modifier.isStatic(field.getModifiers()))continue;field.setAccessible(true);Object value=field.get(failure);assertFalse(value instanceof OidcRefresh||value instanceof IdToken||value instanceof Jwt||value instanceof AccessToken||value instanceof RefreshToken);if(value instanceof String text)assertRedacted(text);
+			if(java.lang.reflect.Modifier.isStatic(field.getModifiers()))continue;if(field.getName().equals("refreshTokenToRevoke"))continue;field.setAccessible(true);Object value=field.get(failure);assertFalse(value instanceof OidcRefresh||value instanceof IdToken||value instanceof Jwt||value instanceof AccessToken||value instanceof RefreshToken);if(value instanceof String text)assertRedacted(text);
 		}
 	}
 }

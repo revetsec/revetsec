@@ -23,6 +23,7 @@ import java.net.InetAddress;
 import java.time.Duration;
 import java.util.List;
 import com.revetsec.oauth.server.OAuthClientMetadataPolicy;
+import com.revetsec.oauth.server.OAuthIdentityAssertionPolicy;
 import java.util.Map;
 import java.util.Set;
 import org.jspecify.annotations.NonNull;
@@ -36,6 +37,7 @@ final class IssuerConfig {
     final String loginKey,clientKey,resourceKey;
     final boolean loopback,secondResourceEnabled;
     final @NonNull OAuthClientMetadataPolicy metadataPolicy;
+    final @NonNull OAuthIdentityAssertionPolicy identityAssertionPolicy;
     IssuerConfig(@NonNull URI origin,@NonNull URI resource,@NonNull URI redirect,int httpPort,int mcpPort,
             @NonNull String loginKey,@NonNull String clientKey,@NonNull String resourceKey,boolean loopback) {
         this(origin,resource,redirect,URI.create(redirect.getScheme()+"://"+redirect.getRawAuthority()),httpPort,mcpPort,loginKey,clientKey,resourceKey,loopback);
@@ -51,7 +53,13 @@ final class IssuerConfig {
     IssuerConfig(@NonNull URI origin,@NonNull URI resource,@NonNull URI redirect,@NonNull URI browserOrigin,int httpPort,int mcpPort,
             @NonNull String loginKey,@NonNull String clientKey,@NonNull String resourceKey,boolean loopback,boolean secondResourceEnabled,
             @NonNull OAuthClientMetadataPolicy metadataPolicy) {
+        this(origin,resource,redirect,browserOrigin,httpPort,mcpPort,loginKey,clientKey,resourceKey,loopback,secondResourceEnabled,metadataPolicy,OAuthIdentityAssertionPolicy.disabledInstance());
+    }
+    IssuerConfig(@NonNull URI origin,@NonNull URI resource,@NonNull URI redirect,@NonNull URI browserOrigin,int httpPort,int mcpPort,
+            @NonNull String loginKey,@NonNull String clientKey,@NonNull String resourceKey,boolean loopback,boolean secondResourceEnabled,
+            @NonNull OAuthClientMetadataPolicy metadataPolicy,@NonNull OAuthIdentityAssertionPolicy identityAssertionPolicy) {
         this.metadataPolicy=java.util.Objects.requireNonNull(metadataPolicy);
+        this.identityAssertionPolicy=java.util.Objects.requireNonNull(identityAssertionPolicy);
         // Used only for CORS. Login and consent still require the exact issuer origin.
         checkOrigin(browserOrigin,Set.of("127.0.0.1","localhost"));
         if(httpPort<1 || httpPort>65535 || mcpPort<1 || mcpPort>65535 || httpPort==mcpPort) throw invalid();

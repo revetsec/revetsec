@@ -23,6 +23,7 @@ import com.revetsec.internal.crypto.MlDsaParameterSet;
 import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.jose.KeyQuery;
 import com.revetsec.internal.jose.KeySelection;
+import com.revetsec.jose.JwksUnavailableException.Reason;
 import com.revetsec.jose.RemoteJwksSourceConcurrencyTests.InjectedError;
 import com.revetsec.testing.MlDsaTestKeys;
 import com.revetsec.testing.MlDsaTestProvider;
@@ -445,9 +446,9 @@ final class JwksCacheTests {
 		Assertions.assertEquals(Optional.of("only"), kidless.findKey().map(key -> requireNonNull(key.keyId())));
 	}
 
-	// M2-8: a 200 whose keys are all skipped is a valid, empty snapshot: warmUp() does nothing while it is fresh, each
+	// M2-8: a 200 whose keys are all skipped is a valid, empty snapshot, but warmUp() fails on it. Each
 	// skip is reported with its index and never its kid, the fetch with its counts, time to live and elapsed time
-	// (M2-3), and it heals through the unknown-key refetch.
+	// (M2-3). It heals through a refetch, at most one per unknown-key cooldown for warmUp() and tokens together.
 	@Test
 	void anAllSkippedKeySetIsAValidEmptySnapshot() {
 		TestClock clock = TestClock.fromInstant(START);
@@ -460,10 +461,10 @@ final class JwksCacheTests {
 		RemoteJwksSource source = source(client, clock).observer(observer.getObserver()).build();
 
 		long before = System.nanoTime();
-		source.warmUp();
+		assertUnavailable(Reason.NO_USABLE_KEY, false, source::warmUp);
 		long after = System.nanoTime();
-		source.warmUp();
-		Assertions.assertEquals(1, client.getSendCount(), "a fresh empty snapshot satisfies warmUp()");
+		Assertions.assertEquals(1, client.getSendCount());
+		Assertions.assertEquals(0, observer.getCalls("didFailToFetchJwks").size(), "the fetch itself succeeded");
 		Assertions.assertEquals(List.of(List.of(JwksCache.cut(JWKS_URI), 0, JwkSkipReason.SYMMETRIC_KEY),
 						List.of(JwksCache.cut(JWKS_URI), 1, JwkSkipReason.RSA_KEY_SIZE),
 						List.of(JwksCache.cut(JWKS_URI), 2, JwkSkipReason.NOT_A_VERIFICATION_KEY)),
@@ -472,9 +473,18 @@ final class JwksCacheTests {
 		Assertions.assertEquals(List.of(0, 3, Duration.ofMinutes(10)), fetched.getArguments().subList(1, 4));
 		JwtFixtures.assertElapsedWithin(fetched.getArgument(4), before, after);
 
+		assertUnavailable(Reason.NO_USABLE_KEY, false, source::warmUp);
+		Assertions.assertEquals(2, client.getSendCount(), "a warm-up asks again for a set without a usable key");
+		assertUnavailable(Reason.NO_USABLE_KEY, false, source::warmUp);
 		client.answer(Answer.fromJwks(null, "a"));
+		Assertions.assertEquals(KeySelection.Kind.UNKNOWN, select(source, "a").getKind());
+		Assertions.assertEquals(2, client.getSendCount(), "the cooldown holds the next refetch back");
+
+		clock.advance(COOLDOWN);
+		source.warmUp();
 		Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "a").getKind(), "healed by the refetch");
-		Assertions.assertEquals(2, client.getSendCount());
+		source.warmUp();
+		Assertions.assertEquals(3, client.getSendCount());
 	}
 
 	// Exit criterion 7's remote half and M2-3: a key set with one key for every skip reason reports each skip to
@@ -859,56 +869,57 @@ final class JwksCacheTests {
 		Assertions.assertEquals(2, client.getSendCount(), "neither refused leader took the cooldown mark");
 	}
 
-	// The plan's category table: each response and exchange failure maps to its category and transience, the leader
+	// The plan's failure table: each response and exchange failure maps to its reason and transience, the leader
 	// keeps the JDK's IOException only for an I/O failure, and a failure hook receives the very instance thrown.
 	@TestFactory
-	@NonNull Stream<@NonNull DynamicTest> eachFailureMapsToItsCategoryAndTransience() {
+	@NonNull Stream<@NonNull DynamicTest> eachFailureMapsToItsReasonAndTransience() {
 		byte[] keySet = keySetJson("a").getBytes(StandardCharsets.UTF_8);
 		return Stream.of(
-				new FailureCase("404", Answer.fromStatus(404), ErrorCategory.REMOTE_ERROR, false),
-				new FailureCase("401", Answer.fromStatus(401), ErrorCategory.REMOTE_ERROR, false),
-				new FailureCase("429", Answer.fromStatus(429), ErrorCategory.REMOTE_ERROR, true),
-				new FailureCase("500", Answer.fromStatus(500), ErrorCategory.REMOTE_ERROR, true),
-				new FailureCase("599", Answer.fromStatus(599), ErrorCategory.REMOTE_ERROR, true),
-				new FailureCase("600, which has no class", Answer.fromStatus(600), ErrorCategory.REMOTE_ERROR, false),
+				new FailureCase("404", Answer.fromStatus(404), Reason.ENDPOINT_ERROR, false),
+				new FailureCase("401", Answer.fromStatus(401), Reason.ENDPOINT_ERROR, false),
+				new FailureCase("429", Answer.fromStatus(429), Reason.ENDPOINT_ERROR, true),
+				new FailureCase("500", Answer.fromStatus(500), Reason.ENDPOINT_ERROR, true),
+				new FailureCase("599", Answer.fromStatus(599), Reason.ENDPOINT_ERROR, true),
+				new FailureCase("600, which has no class", Answer.fromStatus(600), Reason.ENDPOINT_ERROR, false),
 				new FailureCase("a 302 redirect", Answer.fromStatus(302, Map.of("Location", List.of("/elsewhere"))),
-						ErrorCategory.REMOTE_ERROR, false),
+						Reason.ENDPOINT_ERROR, false),
 				new FailureCase("a 304, since there are no conditional requests", Answer.fromStatus(304),
-						ErrorCategory.REMOTE_ERROR, false),
-				new FailureCase("an I/O failure", Answer.failingWithIo(), ErrorCategory.TRANSPORT, true),
+						Reason.ENDPOINT_ERROR, false),
+				new FailureCase("an I/O failure", Answer.failingWithIo(), Reason.NETWORK_FAILURE, true),
 				new FailureCase("text/plain", Answer.fromBytes(200, Map.of("Content-Type", List.of("text/plain")), keySet),
-						ErrorCategory.MALFORMED_INPUT, false),
+						Reason.UNEXPECTED_CONTENT_TYPE, false),
 				new FailureCase("gzip", Answer.fromBytes(200, Map.of("Content-Type", List.of(JWK_SET_MEDIA_TYPE),
-						"Content-Encoding", List.of("gzip")), keySet), ErrorCategory.MALFORMED_INPUT, false),
+						"Content-Encoding", List.of("gzip")), keySet), Reason.RESPONSE_MALFORMED, false),
 				new FailureCase("a 204 with no body", Answer.fromBytes(204, Map.of("Content-Type",
-						List.of(JWK_SET_MEDIA_TYPE)), new byte[0]), ErrorCategory.MALFORMED_INPUT, false),
-				new FailureCase("not JSON", Answer.fromJson(200, null, "keys"), ErrorCategory.MALFORMED_INPUT, false),
-				new FailureCase("an array", Answer.fromJson(200, null, "[]"), ErrorCategory.MALFORMED_INPUT, false),
-				new FailureCase("no keys member", Answer.fromJson(200, null, "{}"), ErrorCategory.MALFORMED_INPUT, false),
+						List.of(JWK_SET_MEDIA_TYPE)), new byte[0]), Reason.NOT_A_KEY_SET, false),
+				new FailureCase("not JSON", Answer.fromJson(200, null, "keys"), Reason.NOT_A_KEY_SET, false),
+				new FailureCase("an array", Answer.fromJson(200, null, "[]"), Reason.NOT_A_KEY_SET, false),
+				new FailureCase("no keys member", Answer.fromJson(200, null, "{}"), Reason.NOT_A_KEY_SET, false),
 				new FailureCase("keys not an array", Answer.fromJson(200, null, "{\"keys\":{}}"),
-						ErrorCategory.MALFORMED_INPUT, false),
+						Reason.NOT_A_KEY_SET, false),
 				new FailureCase("a key that is not an object", Answer.fromJson(200, null, "{\"keys\":[1]}"),
-						ErrorCategory.MALFORMED_INPUT, false),
+						Reason.NOT_A_KEY_SET, false),
 				new FailureCase("a duplicate member", Answer.fromJson(200, null, "{\"keys\":[],\"keys\":[]}"),
-						ErrorCategory.MALFORMED_INPUT, false),
-				new FailureCase("101 keys", Answer.fromJson(200, null, keySetJson(keyIds(101))),
-						ErrorCategory.MALFORMED_INPUT, false)).map(failureCase ->
+						Reason.NOT_A_KEY_SET, false),
+				new FailureCase("501 keys", Answer.fromJson(200, null, keySetJson(keyIds(501))), Reason.TOO_MANY_KEYS, false),
+				new FailureCase("a body over 1 MiB", Answer.fromJson(200, null, paddedTo(keySetJson("a"), 1024 * 1024 + 1)),
+						Reason.RESPONSE_TOO_LARGE, false)).map(failureCase ->
 				DynamicTest.dynamicTest(failureCase.name, () -> {
 					MemoryHttpClient client = MemoryHttpClient.answering(failureCase.answer);
 					RecordingObserver<JoseObserver> observer = RecordingObserver.fromInterface(JoseObserver.class);
 					RemoteJwksSource source = source(client, TestClock.fromInstant(START))
 							.observer(observer.getObserver()).build();
 
-					JwksUnavailableException exception = assertUnavailable(failureCase.category,
+					JwksUnavailableException exception = assertUnavailable(failureCase.reason,
 							failureCase.transientFailure, () -> select(source, "a"));
-					if (failureCase.category == ErrorCategory.TRANSPORT)
+					if (failureCase.reason == Reason.NETWORK_FAILURE)
 						Assertions.assertInstanceOf(IOException.class, exception.getCause());
 					else
 						Assertions.assertNull(exception.getCause());
 					Assertions.assertSame(exception, observer.getCalls("didFailToFetchJwks").get(0).getArgument(1));
 
-					// A remembered failure keeps the category and transience, and never the cause.
-					JwksUnavailableException remembered = assertUnavailable(failureCase.category,
+					// A remembered failure keeps the reason and transience, and never the cause.
+					JwksUnavailableException remembered = assertUnavailable(failureCase.reason,
 							failureCase.transientFailure, () -> select(source, "a"));
 					Assertions.assertNull(remembered.getCause());
 					Assertions.assertNotSame(exception, remembered);
@@ -916,7 +927,7 @@ final class JwksCacheTests {
 				}));
 	}
 
-	// Exit criterion 15: a failed refresh leaves the previous snapshot in use; 101 keys is MALFORMED_INPUT and
+	// Exit criterion 15: a failed refresh leaves the previous snapshot in use; 501 keys is TOO_MANY_KEYS and
 	// not transient, however many the previous key set held.
 	@Test
 	void aMalformedRefreshKeepsThePreviousSnapshot() {
@@ -925,22 +936,22 @@ final class JwksCacheTests {
 		RemoteJwksSource source = source(client, clock).build();
 		Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "a").getKind());
 
-		client.answer(Answer.fromJson(200, null, keySetJson(keyIds(101))));
+		client.answer(Answer.fromJson(200, null, keySetJson(keyIds(501))));
 		clock.advance(Duration.ofSeconds(1));
-		assertUnavailable(ErrorCategory.MALFORMED_INPUT, false, () -> select(source, "k-1"));
+		assertUnavailable(Reason.TOO_MANY_KEYS, false, () -> select(source, "k-1"));
 		Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "a").getKind());
 		Assertions.assertEquals(2, client.getSendCount());
 
 		// Exactly the limit is accepted.
-		client.answer(Answer.fromJson(200, null, keySetJson(keyIds(100))));
+		client.answer(Answer.fromJson(200, null, keySetJson(keyIds(500))));
 		clock.advance(Duration.ofMinutes(1));
-		Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "k-100").getKind());
+		Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "k-500").getKind());
 	}
 
 	// Plan "RemoteJwksSource.Builder": the configured maximumKeys and maximumResponseBytes bound each fetch in both
 	// directions. Lowered, a key set one element over (keys counts every element, a skipped key included) or one byte
-	// over is MALFORMED_INPUT, not transient, while one at the limit is accepted. Raised to 1,000 keys and 4 MiB, a key
-	// set of 1,000 keys (over 256 KiB) is accepted, which the defaults refuse.
+	// over fails with the reason of that limit, not transient, while one at the limit is accepted. Raised to 1,000 keys
+	// and 4 MiB, a key set of 1,000 keys in more than 1 MiB is accepted, which the defaults refuse.
 	@Test
 	void theConfiguredKeyAndBodyLimitsBoundEachFetch() {
 		String twoKeys = TestJwk.keySet(List.of(
@@ -951,24 +962,21 @@ final class JwksCacheTests {
 				TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_3072).kid("b").toJson(),
 				TestJwk.octWithK("GawgguFyGrWKav7AX4VKUg").kid("oct").toJson()));
 		Assertions.assertEquals(KeySelection.Kind.FOUND, select(limited(twoKeys, 2, null), "b").getKind());
-		assertUnavailable(ErrorCategory.MALFORMED_INPUT, false, () -> select(limited(threeElements, 2, null), "a"));
+		assertUnavailable(Reason.TOO_MANY_KEYS, false, () -> select(limited(threeElements, 2, null), "a"));
 
 		int bodyLimit = 16 * 1024;
 		Assertions.assertEquals(KeySelection.Kind.FOUND, select(limited(paddedTo(twoKeys, bodyLimit), null, bodyLimit),
 				"a").getKind());
-		assertUnavailable(ErrorCategory.MALFORMED_INPUT, false, () -> select(limited(paddedTo(twoKeys, bodyLimit + 1),
+		assertUnavailable(Reason.RESPONSE_TOO_LARGE, false, () -> select(limited(paddedTo(twoKeys, bodyLimit + 1),
 				null, bodyLimit), "a"));
 
-		String thousandKeys = keySetJson(keyIds(1_000));
-		Assertions.assertTrue(thousandKeys.length() > 256 * 1024, "over the default body limit");
+		String thousandKeys = paddedTo(keySetJson(keyIds(1_000)), 1024 * 1024 + 1);
 		Assertions.assertEquals(KeySelection.Kind.FOUND, select(limited(thousandKeys, 1_000, 4 * 1024 * 1024),
 				"k-1000").getKind());
-		assertUnavailable(ErrorCategory.MALFORMED_INPUT, false, () -> select(limited(thousandKeys, null, null),
+		assertUnavailable(Reason.RESPONSE_TOO_LARGE, false, () -> select(limited(thousandKeys, null, null), "k-1000"));
+		assertUnavailable(Reason.RESPONSE_TOO_LARGE, false, () -> select(limited(thousandKeys, 1_000, null), "k-1000"));
+		assertUnavailable(Reason.TOO_MANY_KEYS, false, () -> select(limited(thousandKeys, null, 4 * 1024 * 1024),
 				"k-1000"));
-		assertUnavailable(ErrorCategory.MALFORMED_INPUT, false, () -> select(limited(thousandKeys, 1_000, null),
-				"k-1000"));
-		assertUnavailable(ErrorCategory.MALFORMED_INPUT, false, () -> select(limited(thousandKeys, null,
-				4 * 1024 * 1024), "k-1000"));
 	}
 
 	// G5-5 and plan "Deadlines": the request timeout bounds the one exchange a call makes, even under an embedded
@@ -1116,7 +1124,7 @@ final class JwksCacheTests {
 	 */
 	static @NonNull JwksSettings settings(@NonNull Clock clock, @NonNull Duration requestTimeout, @NonNull JoseObserver observer) {
 		return new JwksSettings(clock, requestTimeout, Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ofHours(6),
-				COOLDOWN, Duration.ofHours(12), 256 * 1024, 100, observer, null);
+				COOLDOWN, Duration.ofHours(12), 1024 * 1024, 500, observer, null);
 	}
 
 	/**
@@ -1195,17 +1203,26 @@ final class JwksCacheTests {
 		return exception;
 	}
 
+	static @NonNull JwksUnavailableException assertUnavailable(@NonNull Reason reason, boolean transientFailure,
+			@NonNull Executable executable) {
+		JwksUnavailableException exception = Assertions.assertThrows(JwksUnavailableException.class,
+				executable);
+		Assertions.assertEquals(reason, exception.getReason(), exception::toString);
+		Assertions.assertEquals(transientFailure, exception.isTemporaryCondition(), exception::toString);
+		return exception;
+	}
+
 	@Immutable
 	private static final class FailureCase {
 		private final String name;
 		private final Answer answer;
-		private final ErrorCategory category;
+		private final Reason reason;
 		private final boolean transientFailure;
 
-		private FailureCase(@NonNull String name, @NonNull Answer answer, @NonNull ErrorCategory category, boolean transientFailure) {
+		private FailureCase(@NonNull String name, @NonNull Answer answer, @NonNull Reason reason, boolean transientFailure) {
 			this.name = name;
 			this.answer = answer;
-			this.category = category;
+			this.reason = reason;
 			this.transientFailure = transientFailure;
 		}
 	}

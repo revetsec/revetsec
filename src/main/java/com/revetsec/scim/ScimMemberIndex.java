@@ -41,6 +41,16 @@ final class ScimMemberIndex {
         return index;
     }
 
+    /** Indexes the bare IDs that PATCH selectors name; a repeated ID counts once. */
+    static @Nullable ScimMemberIndex fromIds(@NonNull List<@NonNull String> ids, @NonNull ScimWork work) {
+        ScimMemberIndex index = new ScimMemberIndex(work);
+        for (String id : ids) {
+            if (!work.spend(1L + id.length())) return null;
+            index.members.put(id, JsonObject.emptyInstance());
+        }
+        return work.wasExceeded() ? null : index;
+    }
+
     static boolean allAssigned(@NonNull List<@NonNull JsonValue> values, @NonNull ScimWork work) {
         for (JsonValue value : values) {
             if (!work.spend(1)) return false;

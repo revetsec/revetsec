@@ -35,8 +35,21 @@ import static java.util.Objects.requireNonNull;
 public final class OAuthTransportException extends OAuthException {
 	private static final long serialVersionUID = 1L;
 
-	private OAuthTransportException(@NonNull Reason reason, @Nullable IOException cause) {
+	private final transient boolean callerDeadlineTimeout;
+
+	private OAuthTransportException(@NonNull Reason reason, @Nullable IOException cause, boolean callerDeadlineTimeout) {
 		super(reason, reason == Reason.NETWORK_FAILURE || reason == Reason.ATTEMPT_LIMIT, cause);
+		this.callerDeadlineTimeout = callerDeadlineTimeout;
+	}
+
+	/** An exchange that the caller's total deadline ended. The HTTP client can stop just before that deadline passes. */
+	static @NonNull OAuthTransportException fromCallerDeadlineTimeout() {
+		return new OAuthTransportException(Reason.NETWORK_FAILURE, null, true);
+	}
+
+	/** Whether only the caller's own time ran out, which says nothing about the endpoint. Copies never carry this. */
+	static boolean isCallerDeadlineTimeout(@NonNull OAuthException failure) {
+		return failure instanceof OAuthTransportException transport && transport.callerDeadlineTimeout;
 	}
 
 	@NonNull
@@ -46,6 +59,6 @@ public final class OAuthTransportException extends OAuthException {
 			throw new IllegalArgumentException("The OAuth reason is not a transport or client-configuration reason.");
 		if (reason == Reason.HTTP_CLIENT_UNAVAILABLE && cause != null)
 			throw new IllegalArgumentException("A configuration failure cannot retain a cause.");
-		return new OAuthTransportException(reason, cause);
+		return new OAuthTransportException(reason, cause, false);
 	}
 }

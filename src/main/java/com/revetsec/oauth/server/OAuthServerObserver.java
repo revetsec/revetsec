@@ -66,6 +66,11 @@ public interface OAuthServerObserver {
 	 */
 	default void didHandleEndpoint(@NonNull Endpoint endpoint, @Nullable Integer statusCode, @NonNull Duration elapsed) {}
 	/** Called after an expected rejection, including explicit application denial.
+	 * Called once for each operation, after any store retries. The reason can say more than the HTTP response. For
+	 * example, token requests rejected with {@link OAuthServerException.Reason#REFRESH_REUSE} or
+	 * {@link OAuthServerException.Reason#PKCE_MISMATCH} get the ordinary {@code invalid_grant} answer, and
+	 * {@link OAuthServerException.Reason#REDIRECT_NOT_TRUSTED} gets the ordinary {@code invalid_request} answer. Keep the
+	 * reason in server logs and metrics, and do not return it to the client.
 	 * @param endpoint fixed operation kind
 	 * @param reason fixed rejection reason
 	 * @param statusCode HTTP status or null for non-HTTP work
@@ -74,6 +79,14 @@ public interface OAuthServerObserver {
 	 */
 	default void didRejectEndpoint(@NonNull Endpoint endpoint, OAuthServerException.@NonNull Reason reason,
 		@Nullable Integer statusCode, @NonNull Duration elapsed) {}
+	/** Called before {@link #didRejectEndpoint} when a signed assertion is the cause of the rejection.
+	 * The client gets only the ordinary error, so this is where an operator sees why an assertion does not work. Anyone can
+	 * send a wrong assertion, so one such event is not an attack, and a missing event does not mean that none was sent.
+	 * @param kind what the assertion was presented for
+	 * @param reason why it was refused
+	 * @since 1.2.0
+	 */
+	default void didRejectAssertion(@NonNull AssertionKind kind, @NonNull AssertionRejectionReason reason) {}
 	/** Called after infrastructure failure; the same fixed exception reaches the caller.
 	 * @param endpoint fixed operation kind
 	 * @param failure fixed exception without external causes
@@ -81,12 +94,32 @@ public interface OAuthServerObserver {
 	 * @since 1.0.0
 	 */
 	default void didFailToHandleEndpoint(@NonNull Endpoint endpoint, @NonNull OAuthServerException failure, @NonNull Duration elapsed) {}
+	/** What a signed assertion was presented for.
+	 * @since 1.2.0
+	 */
+	@Immutable enum AssertionKind {
+		/** To authenticate the client itself (private_key_jwt). */ CLIENT_AUTHENTICATION,
+		/** To get a token for a user whom an identity provider vouches for (ID-JAG). */ IDENTITY_ASSERTION
+	}
+	/** Why a signed assertion was refused, in terms of what to check.
+	 * @since 1.2.0
+	 */
+	@Immutable enum AssertionRejectionReason {
+		/** Not a JWT of the expected type with the required claims, a claim that this issuer cannot honor, such as {@code cnf}, or a wrong {@code client_assertion_type}. */ MALFORMED,
+		/** The application does not trust this identity provider, or not for the {@code tenant} that the assertion names. */ ISSUER_NOT_TRUSTED,
+		/** It names another client than the request, its issuer and subject differ, or this client does not authenticate with a key. */ CLIENT_MISMATCH,
+		/** Its audience is not exactly this issuer, or its {@code aud_tenant} is not the one that the application expects. */ AUDIENCE,
+		/** It has expired, is not valid yet, or is valid for too long. Check the clocks of both sides. */ TIME,
+		/** The signing algorithm is not allowed, or no current key of the signer verifies the signature. For an identity provider also: its discovery document or key set is wrong. */ KEY_OR_SIGNATURE,
+		/** It names a resource that this issuer does not serve to users. */ RESOURCE,
+		/** It was used before. Each request needs a new assertion. */ REPLAYED
+	}
 	/** Fixed operation kinds, without request or application data.
 	 * @since 1.0.0
 	 */
 	@Immutable enum Endpoint {
 		/** Browser interaction work. */ AUTHORIZATION,
-		/** Code or refresh exchange. */ TOKEN,
+		/** Token request, for any grant type. */ TOKEN,
 		/** Explicit fresh deployment initialization. */ ISSUER_INITIALIZATION,
 		/** Explicit first subject registration. */ SUBJECT_REGISTRATION,
 		/** Credential revocation. */ REVOCATION,
@@ -94,6 +127,9 @@ public interface OAuthServerObserver {
 		/** Public issuer metadata. */ METADATA,
 		/** Public verification keys. */ JWKS,
 		/** Online issuer access-token validation. */ ACCESS_TOKEN_VALIDATION,
+		/** Online validation of an access token that a client got for itself.
+		 * @since 1.2.0
+		 */ CLIENT_ACCESS_TOKEN_VALIDATION,
 		/** Trusted grant invalidation. */ GRANT_REVOCATION,
 		/** Trusted subject invalidation. */ SUBJECT_REVOCATION,
 		/** Trusted issuer-wide invalidation. */ ISSUER_REVOCATION,

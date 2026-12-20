@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -88,6 +89,7 @@ final class SamlPostLogoutFixtureTests {
                 resource("keys/sp-signing-rsa-2048-cert.pem"));
         return SamlServiceProvider.withEntityId(SP).assertionConsumerServiceUrl(URI.create("https://sp.test/acs"))
                 .postSingleLogoutServiceUrl(URI.create(SLO)).signingCredential(credential)
+                .clockSkew(Duration.ZERO) // The signed request-expired case ends one minute before CLOCK.
                 .replayCache(InMemorySamlReplayCache.fromLimit(CLOCK, 8)).clock(CLOCK).build();
     }
 

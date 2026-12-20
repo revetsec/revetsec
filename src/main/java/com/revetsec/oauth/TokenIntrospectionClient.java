@@ -90,7 +90,7 @@ public final class TokenIntrospectionClient implements AccessTokenValidator {
 			this.cache = null;
 		} else {
 			this.target = null;
-			this.cache = new ResourceServerMetadataCache<>(URI.create(this.settings.issuer()), ResourceServerMetadata.Role.INTROSPECTION, this.settings.exchange(), this.settings.policy(), this.settings.allowLoopback(), this.settings.requestTimeout(), this.settings.clock(), this.client.resourceObserver(this.observer), this.settings.minimumTtl(), this.settings.defaultTtl(), this.settings.maximumTtl(), this.settings.cooldown(), metadata -> {
+			this.cache = new ResourceServerMetadataCache<>(URI.create(this.settings.issuer()), ResourceServerMetadata.Role.INTROSPECTION, this.settings.exchange(), this.settings.policy(), this.settings.allowLoopback(), this.settings.requestTimeout(), this.settings.clock(), this.client.resourceObserver(this.observer), this.settings.minimumTtl(), this.settings.defaultTtl(), this.settings.maximumTtl(), this.settings.cooldown(), this.settings.maximumStaleness(), metadata -> {
 				if (!UriChecks.isPermitted(metadata.endpoint(), this.settings.policy(), this.settings.allowLoopback()))
 					throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID);
 				this.client.requireIntrospectionAuthentication(metadata.authenticationMethods());
@@ -122,11 +122,11 @@ public final class TokenIntrospectionClient implements AccessTokenValidator {
 	}
 
 	/**
-	 * Warms role-specific discovery without sending a credential.
+	 * Warms role-specific discovery without sending a credential. It fails when only an expired document is available.
 	 * @since 1.0.0
 	 */
 	public void warmUp() {
-		endpoint(Deadline.fromNow(this.settings.totalDeadline()));
+		if (this.cache != null) this.cache.warmUp(Deadline.fromNow(this.settings.totalDeadline()));
 	}
 
 	/**
@@ -140,35 +140,52 @@ public final class TokenIntrospectionClient implements AccessTokenValidator {
 		requireNonNull(token);
 		Deadline deadline = Deadline.fromNow(this.settings.totalDeadline());
 		try {
-			if (token.value().length() > this.maximumTokenLength)
-				throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.MALFORMED_REQUEST);
-			ResourceServerMetadata target = assertionTarget(deadline);
-			IntrospectionFailureGuard.Attempt attempt = this.guard.acquire(deadline, this.settings.requestTimeout());
-			IntrospectionResponse parsed;
-			long started = System.nanoTime();
-			boolean receivedResponse = false;
-			try {
-				RawResponse response = this.client.introspectionRequest(token, target, deadline, this.observer);
-				receivedResponse = true;
-				parsed = IntrospectionResponse.parse(response, () -> OAuthClock.read(this.settings.clock()));
-				this.guard.healthy(attempt);
-			} catch (OAuthException failure) {
-				if (failure.getReason() == OAuthException.Reason.INTERRUPTED || deadline.isExpired()) this.guard.abandon(attempt);
-				else this.guard.failed(attempt, failure);
-				if (receivedResponse)
-					this.client.introspectionResponseFailure(target.endpoint(), failure, Duration.ofNanos(System.nanoTime() - started), this.observer);
-				throw failure;
-			} catch (RuntimeException misuse) {
-				this.guard.abandon(attempt);
-				throw misuse;
-			}
-			VerifiedAccessToken result = parsed.validate(this.settings.issuer(), this.audiences, this.required, OAuthClock.read(this.settings.clock()), this.skew);
+			VerifiedAccessToken result = introspect(token, deadline).validate(this.settings.issuer(), this.audiences, this.required, OAuthClock.read(this.settings.clock()), this.skew);
 			ObserverDispatch.dispatch(this.observer, AccessTokenObserver::didValidateAccessToken);
 			return result;
 		} catch (AccessTokenValidationException rejection) {
 			ObserverDispatch.dispatch(this.observer, o -> o.didRejectAccessToken(rejection));
 			throw rejection;
 		}
+	}
+
+	/**
+	 * For {@link DpopAccessTokenValidator} only, which compares the returned {@code cnf} member with the proof's key and
+	 * sends the terminal observer event. Every other check is the same as for a bearer token.
+	 */
+	@NonNull DpopBoundAccessToken validateDpopBound(@NonNull BearerToken token, @NonNull Deadline deadline) {
+		return introspect(token, deadline).validateDpopBound(this.settings.issuer(), this.audiences, this.required, OAuthClock.read(this.settings.clock()), this.skew);
+	}
+
+	DpopAccessTokenValidator.@NonNull Settings dpopSettings() {
+		return new DpopAccessTokenValidator.Settings(this.settings.clock(), this.settings.totalDeadline(), this.maximumTokenLength, this.observer);
+	}
+
+	private @NonNull IntrospectionResponse introspect(@NonNull BearerToken token, @NonNull Deadline deadline) {
+		if (token.value().length() > this.maximumTokenLength)
+			throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.MALFORMED_REQUEST);
+		ResourceServerMetadata target = assertionTarget(deadline);
+		IntrospectionFailureGuard.Attempt attempt = this.guard.acquire(deadline, this.settings.requestTimeout());
+		IntrospectionResponse parsed;
+		long started = System.nanoTime();
+		boolean receivedResponse = false;
+		try {
+			RawResponse response = this.client.introspectionRequest(token, target, deadline, this.observer);
+			receivedResponse = true;
+			parsed = IntrospectionResponse.parse(response, () -> OAuthClock.read(this.settings.clock()));
+			this.guard.healthy(attempt);
+		} catch (OAuthException failure) {
+			if (failure.getReason() == OAuthException.Reason.INTERRUPTED || deadline.isExpired()
+					|| OAuthTransportException.isCallerDeadlineTimeout(failure)) this.guard.abandon(attempt);
+			else this.guard.failed(attempt, failure);
+			if (receivedResponse)
+				this.client.introspectionResponseFailure(target.endpoint(), failure, Duration.ofNanos(System.nanoTime() - started), this.observer);
+			throw failure;
+		} catch (RuntimeException misuse) {
+			this.guard.abandon(attempt);
+			throw misuse;
+		}
+		return parsed;
 	}
 
 	/**

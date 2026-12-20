@@ -1,0 +1,17 @@
+{
+  "preset": "okta",
+  "resourceType": "Group",
+  "request": "replace",
+  "stored": {
+    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+    "id": "g1",
+    "displayName": "Sample Group",
+    "members": [{"value": "u1"}]
+  },
+  "body": {
+    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+    "displayName": "Sample Group",
+    "members": [{"value": "u2", "display": "sample@example.com"}]
+  },
+  "resource": {"members": [{"value": "u2"}]}
+}

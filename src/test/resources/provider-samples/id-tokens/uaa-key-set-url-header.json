@@ -1,0 +1,24 @@
+{
+  "issuer": "https://idp.example/oauth/token",
+  "idTokenSigningAlgorithms": ["RS256"],
+  "header": {"alg": "RS256", "jku": "https://idp.example/token_keys", "kid": "key", "typ": "JWT"},
+  "claims": {
+    "iss": "https://idp.example/oauth/token",
+    "sub": "sample-user",
+    "aud": ["client"],
+    "exp": 1797426000,
+    "iat": 1797422400,
+    "nonce": "{nonce}",
+    "user_name": "sample",
+    "origin": "uaa",
+    "client_id": "client",
+    "zid": "uaa",
+    "azp": "client",
+    "scope": ["openid"],
+    "auth_time": 1797422340,
+    "email_verified": true,
+    "rev_sig": "b88f0000",
+    "cid": "client",
+    "jti": "sample-jti"
+  }
+}

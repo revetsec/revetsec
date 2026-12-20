@@ -1,0 +1,11 @@
+{
+  "client": "OAuthClient",
+  "issuer": "https://idp.example",
+  "responses": [
+    {
+      "url": "https://idp.example/.well-known/oauth-authorization-server",
+      "status": 301,
+      "headers": {"Location": "https://static.idp.example/.well-known/oauth-authorization-server"}
+    }
+  ]
+}

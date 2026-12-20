@@ -173,13 +173,44 @@ public final class HttpExchange {
 	@NonNull
 	private final OutboundUriPolicy outboundUriPolicy;
 	private final boolean insecureLoopbackAllowed;
+	@Nullable
+	private final Transport transport;
 
 	private HttpExchange(@Nullable HttpClient injectedHttpClient,
 											 @NonNull OutboundUriPolicy outboundUriPolicy,
-											 boolean insecureLoopbackAllowed) {
+											 boolean insecureLoopbackAllowed,
+											 @Nullable Transport transport) {
 		this.injectedHttpClient = injectedHttpClient;
 		this.outboundUriPolicy = outboundUriPolicy;
 		this.insecureLoopbackAllowed = insecureLoopbackAllowed;
+		this.transport = transport;
+	}
+
+	/**
+	 * Performs one anonymous GET in place of the JDK client. An implementation checks the response as this class does,
+	 * within the deadline, and sets the interrupt flag again before it fails with {@link Kind#INTERRUPTED}.
+	 */
+	@FunctionalInterface
+	public interface Transport {
+		@NonNull
+		RawResponse execute(@NonNull HttpExchangeRequest request,
+												@NonNull Deadline deadline) throws HttpExchangeException;
+	}
+
+	/**
+	 * Creates an exchange helper that sends every request through {@code transport} and never uses an
+	 * {@link HttpClient}. It is for URIs that somebody outside the application chose: the transport then also decides
+	 * which network addresses may be reached, which a {@link HttpClient} cannot do.
+	 *
+	 * @param transport         the transport
+	 * @param outboundUriPolicy the component's outbound URI policy, still checked first
+	 * @return the helper
+	 * @throws NullPointerException if an argument is {@code null}
+	 */
+	@NonNull
+	public static HttpExchange fromTransport(@NonNull Transport transport,
+																					 @NonNull OutboundUriPolicy outboundUriPolicy) {
+		return new HttpExchange(null, requireNonNull(outboundUriPolicy), false, requireNonNull(transport));
 	}
 
 	/**
@@ -202,7 +233,7 @@ public final class HttpExchange {
 		if (injectedHttpClient != null)
 			HttpClientChecks.requireNeverRedirects(injectedHttpClient);
 
-		return new HttpExchange(injectedHttpClient, outboundUriPolicy, insecureLoopbackAllowed);
+		return new HttpExchange(injectedHttpClient, outboundUriPolicy, insecureLoopbackAllowed, null);
 	}
 
 	/**
@@ -252,6 +283,9 @@ public final class HttpExchange {
 
 		if (deadline.remainingNanos() <= 0)
 			throw new HttpExchangeException(Kind.TIMEOUT, true);
+
+		if (this.transport != null)
+			return execute(this.transport, request, deadline, submission, beforeSend);
 
 		HttpClient httpClient = resolveHttpClient();
 
@@ -322,6 +356,25 @@ public final class HttpExchange {
 	}
 
 	/**
+	 * The exchange over a {@link Transport}. It carries no credential, so only a plain GET is possible.
+	 */
+	@NonNull
+	private static RawResponse execute(@NonNull Transport transport,
+																		 @NonNull HttpExchangeRequest request,
+																		 @NonNull Deadline deadline,
+																		 @Nullable Submission submission,
+																		 @Nullable Runnable beforeSend) throws HttpExchangeException {
+		if (request.formBody() != null || !request.headers().isEmpty() || submission != null || beforeSend != null)
+			throw new IllegalArgumentException("This transport sends only anonymous GET requests.");
+
+		try {
+			return requireNonNull(transport.execute(request, deadline.boundedBy(request.requestTimeout())));
+		} catch (RuntimeException e) {
+			throw new HttpExchangeException(Kind.IO);
+		}
+	}
+
+	/**
 	 * Describes the transport settings: whether a client was injected, the policy and the loopback setting.
 	 *
 	 * @return the description
@@ -329,7 +382,8 @@ public final class HttpExchange {
 	@Override
 	@NonNull
 	public String toString() {
-		return getClass().getSimpleName() + "{httpClient=" + (this.injectedHttpClient == null ? "default" : "injected")
+		return getClass().getSimpleName() + "{httpClient=" + (this.transport != null ? "none"
+				: this.injectedHttpClient == null ? "default" : "injected")
 				+ ", outboundUriPolicy=" + this.outboundUriPolicy + ", insecureLoopbackAllowed="
 				+ this.insecureLoopbackAllowed + "}";
 	}

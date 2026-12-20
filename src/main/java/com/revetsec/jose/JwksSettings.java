@@ -16,6 +16,7 @@
 
 package com.revetsec.jose;
 
+import com.revetsec.internal.Limits;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -110,6 +111,26 @@ final class JwksSettings {
 
 		this.maximumResponseBytes = maximumResponseBytes;
 		this.maximumKeys = maximumKeys;
+	}
+
+	/**
+	 * The default settings, for a component that embeds key sets it has no settings for. No events are reported.
+	 *
+	 * @param clock                the component's clock
+	 * @param requestTimeout       the component's checked request timeout
+	 * @param maximumResponseBytes the largest key set body accepted
+	 * @return the settings
+	 * @throws IllegalArgumentException if the size is outside its row
+	 */
+	@NonNull
+	static JwksSettings fromDefaults(@NonNull Clock clock,
+																	 @NonNull Duration requestTimeout,
+																	 int maximumResponseBytes) {
+		return new JwksSettings(clock, requestTimeout, Limits.JWKS_MINIMUM_TIME_TO_LIVE.getDefaultDuration(),
+				Limits.JWKS_DEFAULT_TIME_TO_LIVE.getDefaultDuration(), Limits.JWKS_MAXIMUM_TIME_TO_LIVE.getDefaultDuration(),
+				Limits.JWKS_UNKNOWN_KEY_ID_COOLDOWN.getDefaultDuration(), Limits.JWKS_MAXIMUM_STALENESS.getDefaultDuration(),
+				Limits.JWKS_RESPONSE_BODY_SIZE.require(maximumResponseBytes), Limits.JWKS_KEY_COUNT.getDefaultIntValue(),
+				JoseObserver.disabledInstance(), null);
 	}
 
 	@NonNull

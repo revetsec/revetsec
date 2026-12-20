@@ -45,9 +45,49 @@ trust-key limit; the application selects those anchors separately.
 Metadata signing keys use one direct `ds:X509Certificate` per `md:KeyDescriptor`;
 publish rollover keys in separate descriptors. Certificate contents must be text-only
 Base64 of exactly one certificate with a minimally encoded outer DER sequence.
-When a pinned signature covers only the selected entity inside an aggregate, Revetsec
-ignores expiry on the unsigned aggregate; only a verified aggregate signature can
-authenticate that parent's `validUntil`.
+
+A metadata document can hold one entity or a group (`EntitiesDescriptor`). A group can start with
+one `md:Extensions` element and can contain nested groups. Its other children must be entities.
+Select the IdP by its entity ID, which must match exactly one entity across all nested groups. The
+whole document stays within the limits of 1 MiB, 64 levels and 10,000 elements.
+
+The document can list parts that an SP does not need or cannot use:
+
+- When several `SingleSignOnService` or `SingleLogoutService` entries have the same binding, the first
+  usable one in document order is used. The SAML metadata schema gives these two elements no `index` or
+  `isDefault` attribute.
+- An entry is dropped when its `Location` or `ResponseLocation` is not HTTPS, is malformed, or has a
+  query that breaks the binding rules, for example by carrying its own `RelayState`. Revetsec never uses
+  a dropped entry. `getDroppedEndpoints()` reports the kind of endpoint and the problem. If
+  it lists a logout endpoint whose accessor is empty, logout over that binding is unavailable until
+  the IdP corrects its metadata.
+- Metadata without a usable HTTPS SSO endpoint is refused.
+- Up to 2,048 literal identifier scopes are read. More scopes, or one invalid scope, refuse the document.
+
+A refused document returns `SamlIdentityProviderMetadataResult.Rejected`. Its `getReason()` is a fixed
+value that is safe to log and contains nothing from the document:
+
+| Reason | What to check |
+|---|---|
+| `MALFORMED` | The file is not SAML metadata XML, contains a DTD, repeats an XML ID, or has an invalid field such as `validUntil`. |
+| `LIMIT_EXCEEDED` | The document is too large or too deep, or it lists too many signing certificates or identifier scopes. Ask the federation for the IdP's own metadata instead of a large group. |
+| `ENTITY_NOT_FOUND` | The expected entity ID differs from the document, or a group was parsed without one. |
+| `DUPLICATE_ENTITY` | Two entities in the document have the expected ID. |
+| `SIGNATURE_REFUSED` | No acceptable signature by a pinned key covers the entity. Check the pinned keys. |
+| `EXPIRED` | The IdP role, the entity or a group that contains it has passed its `validUntil`. Retrieve the metadata again. |
+| `VALID_UNTIL_MISSING` | `fromXmlRequiringValidUntilResult` found no signed `validUntil` for the entity. |
+| `IDENTITY_PROVIDER_ROLE` | The entity does not have exactly one SAML 2.0 IdP role. |
+| `SIGNING_CERTIFICATE` | A signing certificate is missing or is not in the supported form. |
+| `IDENTIFIER_SCOPE` | An identifier scope is empty, longer than 255 characters, or contains a space, `@` or `*`. |
+| `SINGLE_SIGN_ON_ENDPOINT` | No SSO endpoint has a supported binding and a usable HTTPS address. |
+
+A pinned metadata signature covers the element that carries it and everything inside that element,
+including nested groups. The signature can be on the entity or on any group that contains it. When
+several of these are signed, the outermost signature must verify. Every group at or inside the
+signed element counts: an expired one refuses the entity. Groups outside the signed element are
+unsigned, so they add no trust, and their `validUntil` and `cacheDuration` are ignored. A signed group
+beside the entity says nothing about it. Without pinned keys, the deadline of every group that
+contains the entity applies.
 
 A pinned metadata signature authenticates the selected content; it does not establish
 when it was published or obtained. The existing pinned `fromXmlResult` overload accepts
@@ -56,7 +96,7 @@ metadata without `validUntil` for applications that manage freshness themselves.
 For a signed expiry requirement, use
 `SamlIdentityProviderMetadata.fromXmlRequiringValidUntilResult(xml, expectedEntityId,
 clock, trustedMetadataKeys)`. It requires a future deadline on the signed selected
-entity/IdP role or a verified containing aggregate. The earliest covered deadline wins;
+entity/IdP role or a containing group at or inside the signed element. The earliest covered deadline wins;
 an unsigned parent's deadline cannot supply, extend or shorten it. A malformed or expired
 covered deadline rejects. Both pinned entry points recheck the applicable deadline after
 signature/certificate work; equality is expired, and a clock failure or rollback during
@@ -104,14 +144,25 @@ approval after restart.
 var result = SamlIdentityProviderMetadata.fromXmlRequiringValidUntilResult(
     xml, expectedEntityId, clock, pinnedMetadataKeys);
 if (result instanceof SamlIdentityProviderMetadataResult.Parsed parsed) {
-    var update = rollover.replaceApprovedMetadata(parsed.getMetadata(), acquiredAt);
-    if (update != SamlIdentityProviderRollover.Update.INSTALLED) {
-        reportMetadataRefreshFailure();
+    var metadata = parsed.getMetadata();
+    if (!metadata.getDroppedEndpoints().isEmpty()) {
+        reportUnusableEndpoints(metadata.getDroppedEndpoints());
     }
+    var update = rollover.replaceApprovedMetadata(metadata, acquiredAt);
+    if (update != SamlIdentityProviderRollover.Update.INSTALLED) {
+        reportMetadataRefreshFailure(update.name());
+    }
+} else if (result instanceof SamlIdentityProviderMetadataResult.Rejected rejected) {
+    reportMetadataRefreshFailure(rejected.getReason().name());
 } else {
-    reportMetadataRefreshFailure();
+    reportMetadataRefreshFailure("UNAVAILABLE");
 }
 ```
+
+A replacement is installed without its dropped endpoints. If the old metadata had a working logout
+endpoint and the new one does not, logout over that binding stops with the replacement. When logout
+must keep working, check `getDroppedEndpoints()` first and keep the current snapshot until the IdP
+corrects its metadata or the snapshot reaches its deadline.
 
 Each route looks up `rollover.getCurrent()` and returns a service-unavailable
 response when it is empty. Pass the returned connection to the ordinary SP
@@ -129,7 +180,7 @@ Scheduling a later fetch cannot extend the installed metadata's validity.
 
 Applications managing snapshots directly can call
 `metadata.getCacheRefreshAt(acquiredAt)` to obtain the earliest advertised
-`cacheDuration` from the selected IdP role, entity or aggregate. Pinned parsing
+`cacheDuration` from the selected IdP role, its entity or a group that contains it. Pinned parsing
 uses only signature-covered attributes. Each duration is a nonnegative XML Schema
 duration of up to 128 characters, with years and months interpreted on the UTC
 calendar from the original acquisition time. Zero requests immediate refresh.
@@ -293,11 +344,14 @@ the existing signature, pending-state and replay checks.
    [`BrowserBinding`](https://javadoc.revetsec.com/com/revetsec/BrowserBinding.html) when constructing [`PendingSamlAuthenticationSource`](https://javadoc.revetsec.com/com/revetsec/saml/PendingSamlAuthenticationSource.html) later. Generate new values with `BrowserBinding.fresh()` or restore the exact value from protected server persistence. Do not type a raw ACS cookie with `fromTrustedPersistence`; use it only to select/compare the server-retained attempt, then pass that attempt's carrier. SAML retains its existing nonempty 4,096-Java-code-unit limit and exact raw spelling, including historically accepted unmatched-surrogate strings. The broad carrier does not normalize them. The low-level pending-store SPI remains an opaque raw-`String` compatibility boundary.
 3. At the ACS, retain the original POST body, every Content-Type value and the raw query.
    Decode with [`SamlPostBindingMessage`](https://javadoc.revetsec.com/com/revetsec/saml/SamlPostBindingMessage.html)`.fromFormBodyResult`, then call
-   `completeAuthenticationResult`. Clear the pending browser cookie on every terminal
+   `completeAuthenticationResult`. With several IdPs, see [Choosing the connection](#choosing-the-connection).
+   Clear the pending browser cookie on every terminal
    outcome. Only `Succeeded` contains a checked identity.
 4. Rotate the application's browser session ID after local account mapping, then
    create or update that session. Cap the application's absolute session deadline at the earlier
    of its own deadline and the checked session reference's optional `getSessionNotOnOrAfter()`.
+   You may add the SP's configured clock skew to the IdP's deadline, as core does when it accepts
+   the login. An exact cap is stricter, and it can end a new session at once when the host clock runs ahead.
    Check the deadline again before publishing the session and cap its cookie accordingly. Persist
    [`SamlAuthentication`](https://javadoc.revetsec.com/com/revetsec/saml/SamlAuthentication.html)`.getSessionReference()` if front-channel logout is enabled.
    Use `toSerializedForm()` and `fromSerializedFormResult()` only in trusted server-side
@@ -402,18 +456,45 @@ application chooses between the SP-initiated and IdP-initiated methods by lookin
 requires the exact RelayState from its request. Apply explicit application session and account
 linking policy to this flow.
 
+## Choosing the connection
+
+Every completion method takes the `SamlIdentityProvider` to validate against, so the application must pick
+the connection first. With several IdPs, prefer one ACS URL and one logout URL per connection. Build one
+[`SamlServiceProvider`](https://javadoc.revetsec.com/com/revetsec/saml/SamlServiceProvider.html) for each connection with the same SP entity ID
+and the same replay cache. The URL then names the connection, and a message sent to another URL is rejected.
+
+When several connections must share a URL, use one of these:
+
+- **A login or logout your application started:** save the pending state's `getRelayStateHandle()` with the
+  connection ID before sending the browser to the IdP. At the callback, look up the message's `getRelayState()`.
+- **A login or logout the IdP started:** call `getUntrustedIssuer()` on the
+  [`SamlPostBindingMessage`](https://javadoc.revetsec.com/com/revetsec/saml/SamlPostBindingMessage.html) or
+  [`SamlRedirectBindingMessage`](https://javadoc.revetsec.com/com/revetsec/saml/SamlRedirectBindingMessage.html), and look up the approved
+  connection with exactly that entity ID. This also works for a login or logout your application started.
+
+The issuer is unauthenticated text that any sender can choose. Use it for this lookup only, never as a tenant,
+an account or proof of origin, and do not write it to logs unescaped. The selected connection's keys still
+decide whether the message is genuine. The value is empty when the XML is refused, or when the issuer is
+missing, repeated, longer than 2,048 characters or not plain text. Reject the message in that case. Each call
+parses the message again, under the same XML limits as validation, so call it once per message.
+
+Entity IDs are not unique across customers: two connections can have the same one. Do not take the first match.
+Give those connections their own URLs, or use the saved RelayState. Never try connections in turn.
+With a pending store, the first wrong connection consumes the login, and the right one then fails too.
+
 ## Metadata, encryption and logout
 
 The [`SamlServiceProviderMetadata`](https://javadoc.revetsec.com/com/revetsec/saml/SamlServiceProviderMetadata.html)`.fromServiceProviderResult(sp)` publishes SP metadata with
 an explicit signing `KeyDescriptor`. When decryption credentials are configured, it
 advertises GCM and RSA-OAEP, not CBC. Publish metadata only after choosing stable
 entity, ACS and logout URLs and the active certificate. Keep old decryption credentials
-during rollover until old assertions can no longer arrive.
+during rollover until old assertions and logout requests can no longer arrive.
 
-Encrypted assertions and encrypted NameID use the configured SP private keys. AES-GCM
-with RSA-OAEP is the preferred profile. `AES_CBC_ENCRYPTION` is a per-IdP compatibility
-mode and requires a verified signature over the whole Response before CBC decryption.
-RSA1_5 key transport is rejected.
+Encrypted assertions and encrypted NameIDs, including the NameID in an IdP-initiated
+LogoutRequest, use the configured SP private keys. AES-GCM with RSA-OAEP is the preferred
+profile. `AES_CBC_ENCRYPTION` is a per-IdP compatibility mode and requires a verified
+signature over the whole Response or LogoutRequest before CBC decryption. RSA1_5 key
+transport is rejected.
 
 RSA-OAEP protects each assertion's content key. A recorded encrypted assertion could
 therefore be decrypted later by an attacker who can derive the SP's RSA private key,
@@ -447,7 +528,8 @@ per encrypted object. A verified outer Response supplies this proof for an encry
 assertion. An encrypted NameID is processed only after a covering Response or
 Assertion signature has been verified. Assertion-only proof permits the wider
 GCM key handling but does not enable CBC: CBC still requires the signed outer
-Response and the connection's explicit opt-in.
+Response and the connection's explicit opt-in. A LogoutRequest is always signed as a
+whole, so its encrypted NameID gets the same bound, and CBC needs only the opt-in.
 
 This narrows the unsigned multi-key profile. Before upgrading a connection that
 sends several wrapped keys without an outer signature, configure its IdP to select
@@ -460,8 +542,9 @@ The bound is at most four RSA-OAEP unwrap calls before cryptographic sender proo
 not a wall-clock or constant-time guarantee. Later semantic and replay admission
 still apply. An unsigned outer message with a verified inner assertion can reach
 36 calls across an encrypted assertion and encrypted NameID; a signed outer message
-can reach 64 across those two objects. Signed replays can still incur this work
-before rejection. Rate-limit inbound ACS requests before XML decryption and size
+can reach 64 across those two objects. Signed Response replays can still incur this work
+before rejection. A LogoutRequest can reach 32, and only once for each request ID.
+Rate-limit inbound ACS requests before XML decryption and size
 the active/rollover key set for the deployment. Signature-layer failures remain
 signature failures; the opaque decryption category does not authenticate a message
 or promise identical total request timing.
@@ -495,18 +578,30 @@ including a first login with no published reference yet. Before issuing a sessio
 reference against matching IdP logout requests received while that login was pending. Publish the
 session and reference atomically with respect to logout.
 
-In this release, a LogoutRequest whose NameID is encrypted (`EncryptedID`) is refused over either
-binding, even when the SP has decryption credentials. The result is `Rejected` and identifies no
-session to end. Shibboleth IdP encrypts this NameID by default. For logout to work, its administrator
-must set `encryptNameIDs` to `false` on the `SAML2.Logout` profile for this SP, in the SP's
+A LogoutRequest can carry its NameID encrypted (`EncryptedID`), over either binding.
+Shibboleth IdP encrypts it by default. Configure `decryptionCredentials` on the SP and
+`acceptLogoutRequestResult` returns the same checked NameID and SessionIndex values as for
+a plain NameID. The algorithm rules are those for encrypted assertions, above.
+
+Revetsec decrypts only after the signature, destination, times, issuer and element
+structure have been checked and the replay cache has recorded the request ID. A replayed
+request therefore costs no private-key work. A request that then fails to decrypt returns
+`Rejected` like any other invalid request, and sending the same request again is refused
+as a replay. The IdP must send a new LogoutRequest, which has a new ID. During
+encryption-key rollover, configure the new decryption credential on every node before
+publishing its certificate to the IdP.
+
+An SP without a decryption credential rejects every request with an encrypted NameID, and
+no session is identified. If you do not configure one, ask the Shibboleth administrator to
+set `encryptNameIDs` to `false` on the `SAML2.Logout` profile for this SP, in the SP's
 relying-party override in `conf/relying-party.xml`:
 
 ```xml
 <bean parent="SAML2.Logout" p:encryptNameIDs="false" />
 ```
 
-This setting affects only logout messages; the IdP can keep encrypting assertions for login. The
-NameID is then readable in the browser that carries the request.
+This setting affects only logout messages. The NameID is then readable in the browser that
+carries the request.
 
 The pinned SimpleSAMLphp 2.5.0 interoperability capture exercises both directions
 against a real IdP. Revetsec accepts its signed IdP-initiated LogoutRequest and
@@ -517,7 +612,9 @@ replayed with their identity, request and RelayState bindings in offline tests.
 For HTTP-POST logout, configure the SP's `postSingleLogoutServiceUrl` and the IdP's
 `postSingleLogoutService`. IdP metadata parsing exposes `getPostSingleLogoutService`,
 plus a distinct `getPostSingleLogoutResponseService` when `ResponseLocation` is present;
-the Redirect binding has the corresponding response getter. Responses use that distinct
+the Redirect binding has the corresponding response getter. A logout entry with an unusable
+`Location` or `ResponseLocation` is dropped as a whole and reported by `getDroppedEndpoints()`.
+Responses use that distinct
 endpoint while outbound LogoutRequests use `Location`. Generated SP metadata advertises
 POST logout only when its receiver is configured.
 Each binding uses its explicitly configured endpoint; no binding fallback is selected implicitly.
@@ -561,12 +658,15 @@ returns unavailable without consuming, so legacy custom stores fail closed for l
 until they implement this operation. Login retains its existing consume contract.
 Both bindings share the same strict logout semantic checks and atomic replay keys,
 scoped by SP, IdP connection, message kind and ID; changing the binding cannot admit
-an already accepted message a second time. Successful logout admissions retain their
+an already accepted message a second time. Only the decryption of an encrypted logout
+NameID and the checks on its decrypted value follow the replay write. Logout admissions retain their
 replay key until the signed IssueInstant plus the supported maximum response age
 (15 minutes) and maximum clock skew (5 minutes), even when the accepting instance
 uses a narrower time policy. Each instance still rejects messages outside its own
 configured age/skew window. This prevents replay during policy changes or mixed-policy
-deployments sharing the same cache. Replay-cache failures release no accepted request
+deployments sharing the same cache. A logout request's optional `NotOnOrAfter` gets the same
+`clockSkew` allowance as `IssueInstant`, three minutes by default. It can only shorten the age/skew
+window, so the replay key always outlives the time in which the request is accepted. Replay-cache failures release no accepted request
 or accepted provider status. The new POST paths are covered by
 `SamlPostLogoutTests`, `SamlPostLogoutMetadataTests`, `ScriptedIdpSsoIT` and
 `KeycloakSamlIT`; the Redirect captures remain evidence for their documented binding.
@@ -574,8 +674,8 @@ or accepted provider status. The new POST paths are covered by
 Both Redirect logout entry points verify the query signature and require the supported SAML
 element order and types before accepting identity fields or status. Nilled fields,
 unexpected direct text and malformed status hierarchies are rejected. The supported Redirect logout
-profile uses Issuer, NameID and optional SessionIndex elements in a request, and
-Issuer followed by Status in a response. Both Redirect and POST validate a single
+profile uses Issuer, NameID or EncryptedID, and optional SessionIndex elements in a request,
+and Issuer followed by Status in a response. Both Redirect and POST validate a single
 StatusCode chain of at most 32 code elements, including the primary. Siblings, empty
 codes, wrong namespaces and any subordinate Success are rejected. A response may also carry
 the standard optional StatusMessage and StatusDetail in order; these fields do not

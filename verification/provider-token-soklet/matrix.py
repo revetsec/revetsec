@@ -87,9 +87,13 @@ def exercise(port,credential,process,receipt):
         check("google-wrong-tenant-refused", request("GET", "/account/other/alice", headers=[("Cookie",sid)])[0]==403)
         check("google-wrong-owner-refused", request("GET", "/account/tenant/bob", headers=[("Cookie",sid)])[0]==403)
         if first_google is None: first_google = sid
-    for mode in ["wrong-issuer","wrong-audience","wrong-nonce","wrong-presenter","wrong-domain","expired","signature","jku","unmapped"]:
+    for mode in ["wrong-issuer","wrong-audience","wrong-nonce","wrong-presenter","wrong-domain","expired","future-issued","signature","jku","unmapped"]:
         started=begin("google"); before=state(); reply=completion("google",started,token("google",started,mode))
         check("google-hostile-"+mode, reply[0]==(403 if mode=="unmapped" else 401) and state()["sessions"]==before["sessions"], reply[0])
+    for provider in ["google","apple"]:
+        for mode in ["host-clock-behind","host-clock-ahead"]:
+            started=begin(provider); reply=completion(provider,started,token(provider,started,mode))
+            check(provider+"-allowed-clock-difference-"+mode,reply[0]==200,reply[0])
     check("token-directed-source-never-fetched",state()["attacker_fetches"]==0)
     for bad in ["duplicate-origin","duplicate-cookie","duplicate-media","duplicate-form","empty-query","wrong-origin","malformed-utf8","encoded-path","header-count","header-value"]:
         started=begin("google"); compact=token("google",started); before=state()
@@ -151,7 +155,7 @@ def exercise(port,credential,process,receipt):
     check("apple-resource-authorized",request("GET","/native/account/tenant/alice",headers=bearer)[0]==200)
     check("apple-provider-token-is-not-api-bearer",request("GET","/native/account/tenant/alice",headers=[("Authorization","Bearer "+native_token)])[0]==401)
     check("apple-replay-refused",completion("apple",native_start,native_token)[0]==401)
-    for mode in ["wrong-issuer","wrong-audience","wrong-nonce","expired","signature","unmapped"]:
+    for mode in ["wrong-issuer","wrong-audience","wrong-nonce","expired","future-issued","signature","unmapped"]:
         started=begin("apple"); done=completion("apple",started,token("apple",started,mode))
         check("apple-hostile-"+mode,done[0]==(403 if mode=="unmapped" else 401),done[0])
     race=begin("apple"); compact=token("apple",race); before=state()

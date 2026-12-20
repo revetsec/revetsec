@@ -212,7 +212,7 @@ final class TotpRecordsV3Tests {
 	@Test void maximumAccountCountsAndAddressTextFitDurable64KeyWithoutTrimming() throws Exception {
 		StateSealer sealer = sealer("k".repeat(64));
 		TotpRecordState.Account state = new TotpRecordState.Account("a".repeat(1024), id(3), MAX);
-		state.active = new TotpRecordState.Active(id(4), bytes(20, 21), MAX, Long.MAX_VALUE);
+		state.active = new TotpRecordState.Active(id(4), bytes(64, 21), MAX, Long.MAX_VALUE);
 		state.pending = new TotpRecordState.Pending(id(5), id(6), bytes(20, 22), bytes(32, 23), MAX, id(4));
 		state.batchId = id(7);
 		for (int i = 0; i < 10; i++) state.recoveryHashes.add(bytes(32, 40 + i));
@@ -231,6 +231,38 @@ final class TotpRecordsV3Tests {
 			state.recoveryHashes.add(bytes(32, 96));
 			assertThrows(IllegalArgumentException.class, () -> new TotpRecordsV3(sealer).sealAccount(key, state));
 		} finally { state.erase(); }
+	}
+
+	@Test void onlyAnActiveSecretMayHaveAnImportedLength() throws Exception {
+		StateSealer sealer = sealer("key");
+		TotpRecordsV3 codec = new TotpRecordsV3(sealer);
+		for (int length : List.of(0, 9, 10, 16, 19, 20, 21, 64, 65)) {
+			TotpRecordState.Account state = account();
+			TotpRecordState.Active active = require(state.active);
+			state.active = new TotpRecordState.Active(active.factorId, bytes(length, 31), active.enrolledAt, active.usedStep);
+			byte[] encoded = accountBytes(0x54545233, ACCOUNT, VERSION, state);
+			if (length >= 10 && length <= 64) {
+				try (TotpRecordsV3.Decoded decoded = codec.open(codec.sealAccount(ACCOUNT, state))) {
+					assertSameAccount(state, require(decoded.account));
+				}
+				try (TotpRecordsV3.Decoded decoded = codec.open(raw(sealer, ACCOUNT, VERSION, encoded, true))) {
+					assertSameAccount(state, require(decoded.account));
+				}
+			} else {
+				assertThrows(IllegalArgumentException.class, () -> codec.sealAccount(ACCOUNT, state));
+				assertThrows(IOException.class, () -> codec.open(raw(sealer, ACCOUNT, VERSION, encoded, true)));
+			}
+
+			TotpRecordState.Account other = account();
+			TotpRecordState.Pending pending = require(other.pending);
+			other.pending = new TotpRecordState.Pending(pending.enrollmentId, pending.factorId, bytes(length, 31),
+					pending.browserHash, pending.expiresAt, pending.expectedFactorId);
+			byte[] changed = accountBytes(0x54545233, ACCOUNT, VERSION, other);
+			if (length != 20) {
+				assertThrows(IllegalArgumentException.class, () -> codec.sealAccount(ACCOUNT, other));
+				assertThrows(IOException.class, () -> codec.open(raw(sealer, ACCOUNT, VERSION, changed, true)));
+			}
+		}
 	}
 
 	@Test void closingDecodedAccountsErasesEveryOwnedSensitiveBuffer() throws Exception {

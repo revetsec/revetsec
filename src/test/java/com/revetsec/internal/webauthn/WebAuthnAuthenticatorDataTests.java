@@ -45,7 +45,7 @@ final class WebAuthnAuthenticatorDataTests {
     @Test void parsesP256RegistrationWithUnsignedCounterAndDefensiveCopies() throws WebAuthnCborException {
         byte[] credentialId = "credential".getBytes(StandardCharsets.US_ASCII);
         byte[] input = registration(esKey(ES_X, ES_Y), credentialId, 0x45, 0xffff_ffffL);
-        var parsed = WebAuthnAuthenticatorData.parseRegistration(input, RP_HASH);
+        var parsed = WebAuthnAuthenticatorData.parseRegistration(input, RP_HASH, WebAuthnAuthenticatorData.RegistrationFlags.USER_PRESENT_AND_VERIFIED, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES);
         assertEquals(-7, parsed.algorithm());
         assertEquals(0xffff_ffffL, parsed.counter());
         assertFalse(parsed.backupEligible());
@@ -62,7 +62,7 @@ final class WebAuthnAuthenticatorDataTests {
     }
 
     @Test void parsesEd25519AndRealJcaRsaPublicKeys() throws Exception {
-        var ed = WebAuthnAuthenticatorData.parseRegistration(registration(edKey(ED_X), new byte[] {1}, 0x5d, 0), RP_HASH);
+        var ed = WebAuthnAuthenticatorData.parseRegistration(registration(edKey(ED_X), new byte[] {1}, 0x5d, 0), RP_HASH, WebAuthnAuthenticatorData.RegistrationFlags.USER_PRESENT_AND_VERIFIED, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES);
         assertEquals(-8, ed.algorithm());
         assertTrue(ed.backupEligible());
         assertTrue(ed.backedUp());
@@ -72,7 +72,7 @@ final class WebAuthnAuthenticatorDataTests {
         RSAPublicKey publicKey = (RSAPublicKey) generator.generateKeyPair().getPublic();
         byte[] modulus = unsigned(publicKey.getModulus());
         var rsa = WebAuthnAuthenticatorData.parseRegistration(
-            registration(rsaKey(modulus, unsigned(publicKey.getPublicExponent())), new byte[] {2}, 0x45, 7), RP_HASH);
+            registration(rsaKey(modulus, unsigned(publicKey.getPublicExponent())), new byte[] {2}, 0x45, 7), RP_HASH, WebAuthnAuthenticatorData.RegistrationFlags.USER_PRESENT_AND_VERIFIED, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES);
         assertEquals(-257, rsa.algorithm());
         assertEquals(7, rsa.counter());
     }
@@ -84,7 +84,7 @@ final class WebAuthnAuthenticatorDataTests {
             byte[] extension = credProtect(level);
             byte[] withExtension = Arrays.copyOf(data, data.length + extension.length);
             System.arraycopy(extension, 0, withExtension, data.length, extension.length);
-            assertEquals(-7, WebAuthnAuthenticatorData.parseRegistration(withExtension, RP_HASH).algorithm());
+            assertEquals(-7, WebAuthnAuthenticatorData.parseRegistration(withExtension, RP_HASH, WebAuthnAuthenticatorData.RegistrationFlags.USER_PRESENT_AND_VERIFIED, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES).algorithm());
         }
         byte[] good = registration(key, new byte[] {1}, 0xc5, 0);
         byte[] extension = credProtect(3);
@@ -100,7 +100,7 @@ final class WebAuthnAuthenticatorDataTests {
     }
 
     @Test void parsesOnlyExactAssertionShape() throws WebAuthnCborException {
-        var parsed = WebAuthnAuthenticatorData.parseAssertion(assertion(0x1d, 0xffff_ffffL), RP_HASH);
+        var parsed = WebAuthnAuthenticatorData.parseAssertion(assertion(0x1d, 0xffff_ffffL), RP_HASH, true, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES);
         assertEquals(0xffff_ffffL, parsed.counter());
         assertTrue(parsed.backupEligible());
         assertTrue(parsed.backedUp());
@@ -118,7 +118,45 @@ final class WebAuthnAuthenticatorDataTests {
             rejectRegistration(registration(esKey(ES_X, ES_Y), new byte[] {1}, flags, 0));
         }
         assertThrows(IllegalArgumentException.class,
-            () -> WebAuthnAuthenticatorData.parseRegistration(good, new byte[31]));
+            () -> WebAuthnAuthenticatorData.parseRegistration(good, new byte[31], WebAuthnAuthenticatorData.RegistrationFlags.USER_PRESENT_AND_VERIFIED, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES));
+    }
+
+    @Test void eachRuleForPresenceAndVerificationIsExactAndLoosensNothingElse() {
+        byte[] key = esKey(ES_X, ES_Y);
+        for (int flags = 0; flags < 256; flags++) {
+            boolean present = (flags & 1) != 0;
+            boolean verified = (flags & 4) != 0;
+            // No reserved bit, and no backup without eligibility, whatever the rule for the user is.
+            boolean otherwiseValid = (flags & 0x22) == 0 && (flags & 0x18) != 0x10 && (flags & 0x80) == 0;
+            for (var rule : WebAuthnAuthenticatorData.RegistrationFlags.values()) {
+                boolean userAccepted = switch (rule) {
+                    case USER_PRESENT_AND_VERIFIED -> present && verified;
+                    case USER_PRESENT -> present;
+                    case NONE -> true;
+                };
+                byte[] input = registration(key, new byte[] {1}, flags, 0);
+                assertEquals(otherwiseValid && userAccepted && (flags & 0x40) != 0, accepted(() -> assertEquals(verified,
+                        WebAuthnAuthenticatorData.parseRegistration(input, RP_HASH, rule,
+                                WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES).userVerified())), rule + " " + flags);
+            }
+            for (boolean required : new boolean[] {true, false}) {
+                byte[] input = assertion(flags, 0);
+                assertEquals(otherwiseValid && present && (verified || !required) && (flags & 0x40) == 0,
+                        accepted(() -> assertEquals(verified, WebAuthnAuthenticatorData.parseAssertion(input, RP_HASH, required,
+                                WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES).userVerified())), required + " " + flags);
+            }
+        }
+    }
+
+    private interface Parse { void run() throws WebAuthnCborException; }
+
+    private static boolean accepted(@NonNull Parse parse) {
+        try {
+            parse.run();
+            return true;
+        } catch (WebAuthnCborException refused) {
+            return false;
+        }
     }
 
     @Test void rejectsCredentialLengthTruncationAndUnconsumedData() {
@@ -175,14 +213,14 @@ final class WebAuthnAuthenticatorDataTests {
 
     private static void rejectRegistration(byte @NonNull [] input) {
         var failure = assertThrows(WebAuthnCborException.class,
-            () -> WebAuthnAuthenticatorData.parseRegistration(input, RP_HASH));
+            () -> WebAuthnAuthenticatorData.parseRegistration(input, RP_HASH, WebAuthnAuthenticatorData.RegistrationFlags.USER_PRESENT_AND_VERIFIED, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES));
         assertEquals("WebAuthn binary input rejected.", failure.getMessage());
         assertEquals(0, failure.getStackTrace().length);
     }
 
     private static void rejectAssertion(byte @NonNull [] input) {
         assertThrows(WebAuthnCborException.class,
-            () -> WebAuthnAuthenticatorData.parseAssertion(input, RP_HASH));
+            () -> WebAuthnAuthenticatorData.parseAssertion(input, RP_HASH, true, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES));
     }
 
     private static byte @NonNull [] registration(byte @NonNull [] key, byte @NonNull [] id, int flags, long counter) {

@@ -46,13 +46,51 @@ public sealed interface SamlIdentityProviderMetadataResult permits
     }
 
     /**
-     * Input was malformed, expired or unsupported.
+     * The document was refused. No metadata is returned.
      *
      * @since 1.0.0
      */
     @Immutable
-    enum Rejected implements SamlIdentityProviderMetadataResult {
-        /** No trusted metadata is returned. */ INSTANCE
+    final class Rejected implements SamlIdentityProviderMetadataResult {
+        private final @NonNull Reason reason;
+        Rejected(@NonNull Reason reason) { this.reason = reason; }
+        /**
+         * Returns the first problem found. It is safe to log.
+         *
+         * @return fixed reason
+         * @since 1.2.0
+         */
+        public @NonNull Reason getReason() { return reason; }
+        /**
+         * Contains the fixed reason and nothing from the document.
+         *
+         * @return fixed description
+         * @since 1.2.0
+         */
+        @Override public @NonNull String toString() {
+            return "SamlIdentityProviderMetadataResult.Rejected{" + reason + "}";
+        }
+    }
+
+    /**
+     * Fixed reasons for refusing a metadata document, with nothing from the document attached.
+     *
+     * @since 1.2.0
+     */
+    @Immutable
+    enum Reason {
+        /** The document is not usable SAML metadata XML, or a field other than those below is invalid. */ MALFORMED,
+        /** The document exceeds a size or structure limit, or has too many signing certificates or scopes. */
+        LIMIT_EXCEEDED,
+        /** No entity has the expected ID, or a group was parsed without an expected ID. */ ENTITY_NOT_FOUND,
+        /** More than one entity in the document has the expected ID. */ DUPLICATE_ENTITY,
+        /** No acceptable signature by a pinned metadata key covers the selected entity. */ SIGNATURE_REFUSED,
+        /** The entity, its IdP role or a group that contains it has passed its {@code validUntil}. */ EXPIRED,
+        /** An expiry was required, but no signed {@code validUntil} applies to the entity. */ VALID_UNTIL_MISSING,
+        /** The entity does not have exactly one SAML 2.0 IdP role. */ IDENTITY_PROVIDER_ROLE,
+        /** A signing certificate is missing, or one is not in the supported form. */ SIGNING_CERTIFICATE,
+        /** An identifier scope is invalid. */ IDENTIFIER_SCOPE,
+        /** No sign-on endpoint has a supported binding and a usable HTTPS address. */ SINGLE_SIGN_ON_ENDPOINT
     }
 
     /**

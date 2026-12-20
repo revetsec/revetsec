@@ -174,6 +174,25 @@ final class KeySelectorTests {
 		assertFound(named, keys, query(JwsAlgorithm.RS256, null, JwsAlgorithm.RS256, JwsAlgorithm.PS256));
 	}
 
+	// A warm-up asks whether a key set can verify any allowed algorithm at all, by the same rules that select a key. Two
+	// keys that would be ambiguous for a token without a kid still can.
+	@Test
+	void aKeySetFitsAnAlgorithmSetWhenSomeKeyFitsSomeAlgorithm() throws SkippedKeyException {
+		VerificationKey bare = key(Fixture.IDP_SIGNING_RSA_2048, "k", null);
+		VerificationKey named = key(Fixture.IDP_SIGNING_RSA_3072, "n", "RS256");
+		VerificationKey p256 = key(Fixture.IDP_SIGNING_EC_P256, null, null);
+
+		Assertions.assertTrue(KeySelector.anyFits(List.of(p256, bare), Set.of(JwsAlgorithm.RS256)));
+		Assertions.assertTrue(KeySelector.anyFits(List.of(bare, named), Set.of(JwsAlgorithm.RS256)));
+		Assertions.assertTrue(KeySelector.anyFits(List.of(named), Set.of(JwsAlgorithm.RS256, JwsAlgorithm.PS256)));
+		Assertions.assertTrue(KeySelector.anyFits(List.of(p256), Set.of(JwsAlgorithm.RS256, JwsAlgorithm.ES256)));
+
+		Assertions.assertFalse(KeySelector.anyFits(List.of(), Set.of(JwsAlgorithm.RS256)));
+		Assertions.assertFalse(KeySelector.anyFits(List.of(p256), Set.of(JwsAlgorithm.RS256, JwsAlgorithm.ES384)));
+		Assertions.assertFalse(KeySelector.anyFits(List.of(named), Set.of(JwsAlgorithm.PS256)));
+		Assertions.assertFalse(KeySelector.anyFits(List.of(bare), Set.of(JwsAlgorithm.RS256, JwsAlgorithm.RS384)));
+	}
+
 	// EC and Ed25519 keys have one algorithm by their curve, so without alg they fit that algorithm under any set.
 	@Test
 	void curveKeysWithoutAlgFitTheirCurvesAlgorithmUnderAnySet() throws SkippedKeyException {

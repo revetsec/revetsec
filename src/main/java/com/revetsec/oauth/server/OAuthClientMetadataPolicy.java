@@ -31,7 +31,9 @@ import java.util.Set;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Immutable opt-in configuration for public client metadata documents.
+ * Immutable opt-in configuration for client ID metadata documents. A client that uses one is public, unless its document
+ * and {@link OAuthAuthorizationServer.Builder#clientAssertionAlgorithms(java.util.Set)} both support its own key. The key set
+ * of such a client is then fetched under the same limits for addresses and active fetches as its document.
  * The default is disabled. Enabling requires a trusted bounded address resolver and an explicitly
  * selected cache backend. Select {@link InMemoryOAuthClientMetadataCache} for bounded volatile,
  * single-process storage, or supply an application-owned shared implementation. No build performs
@@ -45,7 +47,7 @@ import static java.util.Objects.requireNonNull;
 @Immutable
 public final class OAuthClientMetadataPolicy {
  private static final @NonNull OAuthClientMetadataPolicy DISABLED = new OAuthClientMetadataPolicy(null);
- private final @Nullable OAuthClientMetadataAddressResolver addressResolver;
+ private final @Nullable OAuthServerAddressResolver addressResolver;
  private final @Nullable OAuthClientMetadataCache cache;
  private final @Nullable Set<@NonNull URI> allowedOrigins;
  private final @NonNull Integer maximumDocumentBytes;
@@ -75,7 +77,7 @@ public final class OAuthClientMetadataPolicy {
   * @throws NullPointerException if addressResolver is null
   * @since 1.0.0
   */
- @CheckReturnValue public static @NonNull Builder withAddressResolver(@NonNull OAuthClientMetadataAddressResolver addressResolver) {
+ @CheckReturnValue public static @NonNull Builder withAddressResolver(@NonNull OAuthServerAddressResolver addressResolver) {
   return new Builder(requireNonNull(addressResolver));
  }
  /**
@@ -87,7 +89,7 @@ public final class OAuthClientMetadataPolicy {
   * @since 1.0.0
   */
  @CheckReturnValue public static @NonNull OAuthClientMetadataPolicy fromAddressResolverAndCache(
-   @NonNull OAuthClientMetadataAddressResolver addressResolver, @NonNull OAuthClientMetadataCache cache) {
+   @NonNull OAuthServerAddressResolver addressResolver, @NonNull OAuthClientMetadataCache cache) {
   return withAddressResolver(addressResolver).cache(requireNonNull(cache)).build();
  }
  /**
@@ -101,7 +103,7 @@ public final class OAuthClientMetadataPolicy {
   * @return empty only for the disabled policy
   * @since 1.0.0
   */
- public @NonNull Optional<@NonNull OAuthClientMetadataAddressResolver> getAddressResolver() { return Optional.ofNullable(this.addressResolver); }
+ public @NonNull Optional<@NonNull OAuthServerAddressResolver> getAddressResolver() { return Optional.ofNullable(this.addressResolver); }
  /**
   * Returns the explicitly selected storage. Reusing this policy reuses that same backend;
   * a process-local backend remains local even when multiple engines share it. The backend owns
@@ -155,21 +157,21 @@ public final class OAuthClientMetadataPolicy {
   */
  @NotThreadSafe @CheckReturnValue
  public static final class Builder {
-  private @Nullable OAuthClientMetadataAddressResolver addressResolver;
+  private @Nullable OAuthServerAddressResolver addressResolver;
   private @Nullable OAuthClientMetadataCache cache;
   private @Nullable Set<@NonNull URI> allowedOrigins;
   private @NonNull Integer maximumDocumentBytes = Limits.CIMD_MAXIMUM_DOCUMENT_BYTES.getDefaultIntValue();
   private @NonNull Duration maximumFreshness = Limits.CIMD_MAXIMUM_FRESHNESS.getDefaultDuration();
   private @NonNull Integer maximumConcurrentFetches = Limits.CIMD_MAXIMUM_CONCURRENT_FETCHES.getDefaultIntValue();
   private @NonNull Integer maximumResolvedAddresses = Limits.CIMD_MAXIMUM_RESOLVED_ADDRESSES.getDefaultIntValue();
-  private Builder(@NonNull OAuthClientMetadataAddressResolver resolver) { this.addressResolver = resolver; }
+  private Builder(@NonNull OAuthServerAddressResolver resolver) { this.addressResolver = resolver; }
   /**
    * Sets the trusted resolver; null clears it and makes build fail.
    * @param value the resolver, or null to clear
    * @return this builder
    * @since 1.0.0
    */
-  @CheckReturnValue public @NonNull Builder addressResolver(@Nullable OAuthClientMetadataAddressResolver value) { this.addressResolver = value; return this; }
+  @CheckReturnValue public @NonNull Builder addressResolver(@Nullable OAuthServerAddressResolver value) { this.addressResolver = value; return this; }
   /**
    * Selects application storage. Null clears this required dependency and makes build fail;
    * build invokes no provider method. Select an in-memory backend explicitly through

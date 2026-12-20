@@ -164,7 +164,7 @@ public final class BackendApplication {
             if(found.isEmpty())throw new Denied(403);Account account=found.orElseThrow();String sid=token(),csrf=token();
             synchronized(this.sessions){
                 Instant now=this.clock.instant();long elapsed=this.nanoTime.getAsLong();
-                if(this.attempts.get(id)!=attempt||!attempt.live(now,elapsed)||now.isBefore(identity.issued())||!now.isBefore(identity.expires())||(attempt.old!=null&&!current(attempt.old,now,elapsed)))throw new Denied(401);
+                if(this.attempts.get(id)!=attempt||!attempt.live(now,elapsed)||now.plus(ProviderTokens.CLOCK_SKEW).isBefore(identity.issued())||!now.minus(ProviderTokens.CLOCK_SKEW).isBefore(identity.expires())||(attempt.old!=null&&!current(attempt.old,now,elapsed)))throw new Denied(401);
                 Session replacement=new Session(sid,csrf,account,nativeFlow,now,elapsed+SESSION_NANOS);
                 long released=attempt.charge+(attempt.old==null?0:attempt.old.charge);
                 int count=this.sessions.size()-(attempt.old==null?0:1)+1;

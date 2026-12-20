@@ -16,6 +16,7 @@
 
 package com.revetsec.internal.webauthn;
 
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import com.revetsec.webauthn.WebAuthnStoreEntry;
 import com.revetsec.webauthn.WebAuthnStoreKey;
 import com.revetsec.webauthn.WebAuthnStoreSnapshot;
@@ -25,7 +26,7 @@ import org.jspecify.annotations.NonNull;
 import javax.annotation.concurrent.Immutable;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Optional;
+import java.util.Set;
 
 import static java.util.Objects.requireNonNull;
 
@@ -37,18 +38,18 @@ import static java.util.Objects.requireNonNull;
 final class WebAuthnCeremonyConsumption {
     private WebAuthnCeremonyConsumption() { }
 
-    static @NonNull Optional<@NonNull Prepared> prepare(@NonNull WebAuthnStoreSnapshot snapshot,
+    static @NonNull Prepared prepare(@NonNull WebAuthnStoreSnapshot snapshot,
             @NonNull WebAuthnCeremonyRecordCodec codec, @NonNull WebAuthnStoreKey ceremonyKey,
             byte @NonNull [] expectedCeremonyId, byte @NonNull [] browserBinding,
-            WebAuthnCeremonyState.@NonNull Kind expectedKind,
+            @NonNull Set<WebAuthnCeremonyState.@NonNull Kind> acceptedKinds,
             WebAuthnNamespaceClock.@NonNull Advance namespaceTime, @NonNull Clock clock)
-            throws WebAuthnRecordException {
+            throws WebAuthnRecordException, WebAuthnResponseException {
         requireNonNull(snapshot);
         requireNonNull(codec);
         requireNonNull(ceremonyKey);
         requireNonNull(expectedCeremonyId);
         requireNonNull(browserBinding);
-        requireNonNull(expectedKind);
+        requireNonNull(acceptedKinds);
         requireNonNull(namespaceTime);
         requireNonNull(clock);
         if (!namespaceTime.belongsTo(snapshot))
@@ -56,22 +57,27 @@ final class WebAuthnCeremonyConsumption {
         if (expectedCeremonyId.length != 32 || browserBinding.length != 32)
             throw new IllegalArgumentException("Invalid WebAuthn ceremony or browser binding");
         WebAuthnStoreEntry entry = snapshot.getEntry(ceremonyKey);
-        if (!(entry instanceof WebAuthnStoreEntry.Present present)) return Optional.empty();
+        if (!(entry instanceof WebAuthnStoreEntry.Present present))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
         Instant observedAt = namespaceTime.effectiveAt();
         WebAuthnCeremonyState pending;
         try { pending = codec.decode(ceremonyKey, present.getSealedBytes(), clock); }
         catch (WebAuthnRecordException failure) {
-            if (failure.isExpired()) return Optional.empty();
+            if (failure.isExpired()) throw new WebAuthnResponseException(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
             throw failure;
         }
-        if (pending.kind() != expectedKind || !pending.isPendingAt(observedAt)
-                || !pending.matchesBrowserBinding(browserBinding)
-                || !java.security.MessageDigest.isEqual(pending.ceremonyId(), expectedCeremonyId))
-            return Optional.empty();
+        if (!acceptedKinds.contains(pending.kind()))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.CEREMONY_MISMATCH);
+        if (!pending.isPendingAt(observedAt))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
+        if (!pending.matchesBrowserBinding(browserBinding))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.BROWSER_BINDING_MISMATCH);
+        if (!java.security.MessageDigest.isEqual(pending.ceremonyId(), expectedCeremonyId))
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
         var consumed = codec.encode(pending.consume(), observedAt);
-        return Optional.of(new Prepared(pending,
+        return new Prepared(pending,
                 WebAuthnStoreWrite.Mutation.replaceExpiring(consumed.key(), consumed.sealedBytes(),
-                        consumed.expiresAt())));
+                        consumed.expiresAt()));
     }
 
     /** Candidate input and the required ceremony mutation, never a verified result. */

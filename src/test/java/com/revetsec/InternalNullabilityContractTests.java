@@ -68,6 +68,13 @@ final class InternalNullabilityContractTests {
 	}
 
 	@Test
+	void allTestKitReferenceSignaturesHaveExplicitNullability() throws IOException {
+		List<String> violations = ContractSupport.analyzeKit(ContractSupport.repositoryRoot()
+				.resolve(ContractSupport.TEST_KIT_SOURCES), InternalNullabilityContractTests::findViolations);
+		Assertions.assertEquals(List.of(), violations, () -> String.join("\n", violations));
+	}
+
+	@Test
 	void privateNestedInterfaceAnonymousAndRecordDeclarationsAreChecked(@TempDir @NonNull Path root)
 			throws IOException {
 		writeFixture(root, """
@@ -158,45 +165,47 @@ final class InternalNullabilityContractTests {
 	}
 
 	static @NonNull List<@NonNull String> findViolations(@NonNull Path sourceRoot) throws IOException {
-		return ContractSupport.analyze(sourceRoot, analysis -> {
-			List<String> violations = new ArrayList<>();
-			for (CompilationUnitTree unit : analysis.getCompilationUnits()) {
-				if (analysis.relativePath(unit).equals(VENDORED_BCRYPT))
-					continue;
-				new TreePathScanner<Void, Void>() {
-					private @NonNull String owner(@NonNull Tree tree, @NonNull String member) {
-						long position = analysis.getTrees().getSourcePositions().getStartPosition(unit, tree);
-						return analysis.relativePath(unit) + ":" + unit.getLineMap().getLineNumber(position) + " " + member;
-					}
+		return ContractSupport.analyze(sourceRoot, InternalNullabilityContractTests::findViolations);
+	}
 
-					@Override
-					public @Nullable Void visitMethod(@NonNull MethodTree method, @Nullable Void unused) {
-						// Attribution synthesizes implicit constructors. Only source-declared signatures have an end position.
-						if (analysis.getTrees().getSourcePositions().getEndPosition(unit, method) >= 0
-								&& analysis.getTrees().getElement(getCurrentPath()) instanceof ExecutableElement executable) {
-							String owner = owner(method, method.getName().toString());
-							inspect(owner + " return", executable.getReturnType(), violations);
-							for (VariableElement parameter : executable.getParameters())
-								inspect(owner + " parameter " + parameter.getSimpleName(), parameter.asType(), violations);
-						}
-						return super.visitMethod(method, null);
-					}
+	private static @NonNull List<@NonNull String> findViolations(ContractSupport.@NonNull SourceAnalysis analysis) {
+		List<String> violations = new ArrayList<>();
+		for (CompilationUnitTree unit : analysis.getCompilationUnits()) {
+			if (analysis.relativePath(unit).equals(VENDORED_BCRYPT))
+				continue;
+			new TreePathScanner<Void, Void>() {
+				private @NonNull String owner(@NonNull Tree tree, @NonNull String member) {
+					long position = analysis.getTrees().getSourcePositions().getStartPosition(unit, tree);
+					return analysis.relativePath(unit) + ":" + unit.getLineMap().getLineNumber(position) + " " + member;
+				}
 
-					@Override
-					public @Nullable Void visitVariable(@NonNull VariableTree variable, @Nullable Void unused) {
-						if (getCurrentPath().getParentPath().getLeaf() instanceof ClassTree declaration
-								&& declaration.getKind() == Tree.Kind.RECORD
-								&& analysis.getTrees().getElement(getCurrentPath().getParentPath()) instanceof TypeElement record) {
-							for (RecordComponentElement component : record.getRecordComponents())
-								if (component.getSimpleName().contentEquals(variable.getName()))
-									inspect(owner(variable, "record component " + component.getSimpleName()), component.asType(), violations);
-						}
-						return super.visitVariable(variable, null);
+				@Override
+				public @Nullable Void visitMethod(@NonNull MethodTree method, @Nullable Void unused) {
+					// Attribution synthesizes implicit constructors. Only source-declared signatures have an end position.
+					if (analysis.getTrees().getSourcePositions().getEndPosition(unit, method) >= 0
+							&& analysis.getTrees().getElement(getCurrentPath()) instanceof ExecutableElement executable) {
+						String owner = owner(method, method.getName().toString());
+						inspect(owner + " return", executable.getReturnType(), violations);
+						for (VariableElement parameter : executable.getParameters())
+							inspect(owner + " parameter " + parameter.getSimpleName(), parameter.asType(), violations);
 					}
-					}.scan(unit, null);
-			}
-			return List.copyOf(violations);
-		});
+					return super.visitMethod(method, null);
+				}
+
+				@Override
+				public @Nullable Void visitVariable(@NonNull VariableTree variable, @Nullable Void unused) {
+					if (getCurrentPath().getParentPath().getLeaf() instanceof ClassTree declaration
+							&& declaration.getKind() == Tree.Kind.RECORD
+							&& analysis.getTrees().getElement(getCurrentPath().getParentPath()) instanceof TypeElement record) {
+						for (RecordComponentElement component : record.getRecordComponents())
+							if (component.getSimpleName().contentEquals(variable.getName()))
+								inspect(owner(variable, "record component " + component.getSimpleName()), component.asType(), violations);
+					}
+					return super.visitVariable(variable, null);
+				}
+				}.scan(unit, null);
+		}
+		return List.copyOf(violations);
 	}
 
 	private static void inspect(@NonNull String owner, @NonNull TypeMirror type,

@@ -214,6 +214,7 @@ final class ScimPatchParsing {
         if (!(simple instanceof ScimAttributePathParseResult.Succeeded)) open=openingBracket(expression);
         if (open<0) {
             ScimAttributePath path=canonical(expression);
+            if (path==null) path=unqualifiedManager(expression);
             if (path==null) return null;
             ScimAttributeDefinition definition=find(path);
             return definition == null ? null : new Target(path,null,null,definition,path.toScimString());
@@ -280,6 +281,22 @@ final class ScimPatchParsing {
                 ? ScimSchemas.canonicalPath(type,accepted.getAttributePath()).orElse(null) : null;
         if (canonical == null) error=ScimError.invalidPathInstance();
         return canonical;
+    }
+    /** Resolves the path {@code manager}, which no core attribute has, to the standard Enterprise manager when no other
+     * registered extension defines that name too. */
+    private @Nullable ScimAttributePath unqualifiedManager(@NonNull String expression) {
+        if (!enabled(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES) || !AsciiCase.equalsIgnoringAsciiCase(expression,"manager")) return null;
+        ScimSchema owner=null;
+        for (ScimSchemaExtension extension:type.getSchemaExtensions()) {
+            if (!spend(1L+extension.getSchema().getAttributes().size())) return null;
+            if (ScimSchemas.attribute(extension.getSchema(),"manager").isEmpty()) continue;
+            if (owner!=null) return null;
+            owner=extension.getSchema();
+        }
+        if (owner==null || !type.isStandardEnterpriseManagerPath(owner.getId()+":manager")) return null;
+        error=null;
+        used.add(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES);
+        return ScimFilterBinding.path(owner.getId(),"manager",null);
     }
     private @Nullable ScimFilter bindSelector(@NonNull ScimFilter node,@NonNull ScimAttributeDefinition parent,@NonNull ScimAttributePath outer) {
         if (!spend(1L+4L*parent.definitionCount())) return null;

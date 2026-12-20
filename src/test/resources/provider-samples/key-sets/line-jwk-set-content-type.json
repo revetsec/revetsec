@@ -1,0 +1,36 @@
+{
+  "response": {
+    "status": 200,
+    "contentType": "application/jwk-set+json",
+    "body": {
+      "keys": [
+        {
+          "kty": "EC",
+          "alg": "ES256",
+          "use": "sig",
+          "kid": "sample-1",
+          "crv": "P-256",
+          "x": "bAuqmiarMdejMuTwj5CgAxUyH1pXkKkm-gebc2IXBTo",
+          "y": "g0BDf54n7xqhF0Z8XfTarFH-zJNsAwVCBIChQ5X8V9c",
+          "xvalue": "bAuqmiarMdejMuTwj5CgAxUyH1pXkKkm-gebc2IXBTo",
+          "yvalue": "g0BDf54n7xqhF0Z8XfTarFH-zJNsAwVCBIChQ5X8V9c"
+        },
+        {
+          "kty": "EC",
+          "alg": "ES256",
+          "use": "sig",
+          "kid": "sample-2",
+          "crv": "P-256",
+          "x": "EnZkSwmYYR8SSpvpKETPy6AsBfYf2OwGeRgnZ-gRybQ",
+          "y": "1vZLYbfo1b-myJmVgk_enfmfPzaGpUtrwqKY73Vc4Do",
+          "xvalue": "EnZkSwmYYR8SSpvpKETPy6AsBfYf2OwGeRgnZ-gRybQ",
+          "yvalue": "1vZLYbfo1b-myJmVgk_enfmfPzaGpUtrwqKY73Vc4Do"
+        }
+      ]
+    }
+  },
+  "tokens": [
+    {"kid": "sample-1", "alg": "ES256", "key": "IDP_SIGNING_EC_P256"},
+    {"kid": "sample-2", "alg": "ES256", "key": "NEGATIVE_UNCONFIGURED_EC_P256"}
+  ]
+}

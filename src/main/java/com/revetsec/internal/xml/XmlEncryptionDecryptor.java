@@ -37,8 +37,8 @@ import java.util.Objects;
 
 /**
  * Narrow XML Encryption decrypt-only boundary for SAML EncryptedAssertion and EncryptedID. Every failure is
- * opaque. The caller verifies a signed Response before permitting CBC and verifies the decrypted
- * Assertion before releasing identity. Before an enclosing signature has been verified, exactly one
+ * opaque. The caller verifies a signed Response or LogoutRequest before permitting CBC and verifies the
+ * decrypted Assertion before releasing identity. Before an enclosing signature has been verified, exactly one
  * resolved EncryptedKey is allowed, tried against every configured rollover key (at most four attempts).
  */
 public final class XmlEncryptionDecryptor {
@@ -64,14 +64,14 @@ public final class XmlEncryptionDecryptor {
 
     /**
      * Decrypts only after the caller has verified a configured peer's signature covering this exact
-     * ciphertext in its enclosing Response or Assertion. The ordinary eight-candidate/four-credential
+     * ciphertext in its enclosing Response, Assertion or LogoutRequest. The ordinary eight-candidate/four-credential
      * bound then applies. This is not a signature check or identity admission. CBC still requires
-     * a verified outer Response, even when an enclosing Assertion signature was verified.
+     * a verified signature over the whole message, even when an enclosing Assertion signature was verified.
      */
     public static byte @Nullable [] decryptAfterSignatureVerification(@NonNull Element encrypted,
-            @NonNull List<@NonNull PrivateKey> privateKeys, boolean responseSigned, boolean allowCbc,
+            @NonNull List<@NonNull PrivateKey> privateKeys, boolean messageSigned, boolean allowCbc,
             @NonNull SecureRandom random) {
-        return decryptWithBudget(encrypted, privateKeys, true, responseSigned, allowCbc, random);
+        return decryptWithBudget(encrypted, privateKeys, true, messageSigned, allowCbc, random);
     }
 
     private static byte @Nullable [] decryptWithBudget(@NonNull Element encryptedAssertion,

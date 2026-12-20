@@ -40,6 +40,7 @@ import java.security.Signature;
 import java.time.*;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** M5 synthetic offline resource-server input boundaries and independently evaluated profile rules.
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
@@ -283,9 +284,9 @@ public final class ResourceServerFuzzTests {
         String endpoint = text(object.getMembers().get(role == ResourceServerMetadata.Role.JWT ? "jwks_uri" : "introspection_endpoint"));
         if (endpoint == null || endpoint.isEmpty()) return false;
         try { URI.create(endpoint); } catch (IllegalArgumentException malformed) { return false; }
-        if (!optionalNames(object, "introspection_endpoint_auth_methods_supported")) return false;
+        if (!optionalNames(object, "introspection_endpoint_auth_methods_supported", false)) return false;
         if (role == ResourceServerMetadata.Role.JWT) return true;
-        if (!optionalNames(object, "introspection_endpoint_auth_signing_alg_values_supported")) return false;
+        if (!optionalNames(object, "introspection_endpoint_auth_signing_alg_values_supported", true)) return false;
         if (!object.getMembers().containsKey("token_endpoint")) return true;
         String tokenEndpoint = text(object.getMembers().get("token_endpoint"));
         if (tokenEndpoint == null || tokenEndpoint.isEmpty()) return false;
@@ -293,14 +294,14 @@ public final class ResourceServerFuzzTests {
         catch (IllegalArgumentException malformed) { return false; }
     }
 
-    private static boolean optionalNames(@NonNull JsonObject object, @NonNull String member) {
+    private static boolean optionalNames(@NonNull JsonObject object, @NonNull String member, boolean ignoreRepeats) {
         JsonValue value = object.getMembers().get(member);
         if (value == null) return true;
         if (!(value instanceof JsonArray array)) return false;
         Set<String> names = new HashSet<>();
         for (JsonValue item : array.getElements()) {
             String name = text(item);
-            if (name == null || name.isEmpty() || !names.add(name)) return false;
+            if (name == null || name.isEmpty() || !names.add(name) && !ignoreRepeats) return false;
         }
         return true;
     }
@@ -322,11 +323,11 @@ public final class ResourceServerFuzzTests {
         Instant exp = date(c.get("exp"), false), iat = date(c.get("iat"), false);
         if (exp == null || iat == null || !NOW.isBefore(exp) || iat.isAfter(NOW)) return false;
         if (c.containsKey("nbf") && (date(c.get("nbf"), false) == null || date(c.get("nbf"), false).isAfter(NOW))) return false;
-        if (c.containsKey("cnf") || !scopeValid(c.get("scope"))) return false;
+        if (c.containsKey("cnf") || !scopeValid(c.get("scope")) && !scopeArrayValid(c.get("scope"))) return false;
         if (!compatibility && (!nonempty(c.get("client_id")) || !nonempty(c.get("jti")))) return false;
         if (c.containsKey("client_id") && !nonempty(c.get("client_id"))) return false;
         if (compatibility && (!c.containsKey("app") || c.get("app") instanceof JsonNull)) return false;
-        if (untyped && c.keySet().stream().anyMatch(Set.of("nonce", "at_hash", "c_hash", "auth_time")::contains)) return false;
+        if (untyped && c.keySet().stream().anyMatch(Set.of("nonce", "at_hash", "c_hash")::contains)) return false;
         return true;
     }
 
@@ -365,7 +366,14 @@ public final class ResourceServerFuzzTests {
         return scopes.isEmpty() || !scopes.startsWith(" ") && !scopes.endsWith(" ") && !scopes.contains("  ")
                 && scopes.chars().allMatch(c -> c == 32 || c > 32 && c < 127 && c != '"' && c != '\\');
     }
+    /** A JWT may list one name per element; introspection accepts only a string. */
+    private static boolean scopeArrayValid(@Nullable JsonValue value) {
+        return value instanceof JsonArray names && names.getElements().stream()
+                .allMatch(name -> nonempty(name) && scopeValid(name) && !((JsonString) name).getValue().contains(" "));
+    }
     private static @NonNull Set<@NonNull String> scopes(@Nullable JsonValue value) {
+        if (value instanceof JsonArray names)
+            return names.getElements().stream().map(name -> ((JsonString) name).getValue()).collect(Collectors.toUnmodifiableSet());
         String text = text(value);
         return text == null || text.isEmpty() ? Set.of() : Set.copyOf(Arrays.asList(text.split(" ")));
     }

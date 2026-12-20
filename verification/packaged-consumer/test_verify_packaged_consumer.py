@@ -307,7 +307,7 @@ class ConsumerOutputTests(unittest.TestCase):
     """PackagedConsumer's public-api= line must come last and name every group of public API calls."""
 
     API_LINE = VERIFIER.PUBLIC_API_LINE_PREFIX + ",".join(VERIFIER.PUBLIC_API_CALLS)
-    EXPORTED_TYPE_INVENTORY_SHA256 = "18b40c3b359bce29279d526b261701e291ab7b67aab800b31f28fdbbada8a75c"
+    EXPORTED_TYPE_INVENTORY_SHA256 = "15a8a86052c964d4af0e16bfbaabaccf08cd5cbd456a2f3cacaf05b68af28e3f"
 
     def lines(self, *last):
         return ["jar=/repository/revetsec.jar", "automatic-module-name=com.revetsec", *last]
@@ -425,9 +425,9 @@ class ConsumerOutputTests(unittest.TestCase):
         self.assertEqual(types, sorted(set(types)))
         rows = "".join(f"{package}\t{relative_name}\n" for package, relative_name in types).encode("utf-8")
         self.assertEqual(hashlib.sha256(rows).hexdigest(), self.EXPORTED_TYPE_INVENTORY_SHA256)
-        self.assertEqual(len(types), 747)
-        self.assertEqual(sum("." not in relative_name for _, relative_name in types), 353)
-        self.assertEqual(sum("." in relative_name for _, relative_name in types), 394)
+        self.assertEqual(len(types), 818)
+        self.assertEqual(sum("." not in relative_name for _, relative_name in types), 378)
+        self.assertEqual(sum("." in relative_name for _, relative_name in types), 440)
         self.assertIn(("com.revetsec", "BrowserRequestOriginPolicy"), types)
         self.assertIn(("com.revetsec", "BrowserRequestOriginResult.Rejected"), types)
         self.assertIn(("com.revetsec", "ConfigurationDiagnostic"), types)

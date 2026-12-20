@@ -31,6 +31,7 @@ final class OAuthServerSettings {
  final @NonNull Duration authorizationInteractionLifetime;
  final @NonNull Duration authorizationCodeLifetime;
  final @NonNull Duration accessTokenLifetime;
+ final @NonNull Duration clientAccessTokenLifetime;
  final @NonNull Duration refreshTokenIdleLifetime;
  final @NonNull Duration refreshTokenAbsoluteLifetime;
  final @NonNull Duration clockSkew;
@@ -56,6 +57,7 @@ final class OAuthServerSettings {
   this.authorizationInteractionLifetime = Limits.AS_AUTHORIZATION_INTERACTION_LIFETIME.require(builder.authorizationInteractionLifetime == null ? Limits.AS_AUTHORIZATION_INTERACTION_LIFETIME.getDefaultDuration() : builder.authorizationInteractionLifetime);
   this.authorizationCodeLifetime = Limits.AS_AUTHORIZATION_CODE_LIFETIME.require(builder.authorizationCodeLifetime == null ? Limits.AS_AUTHORIZATION_CODE_LIFETIME.getDefaultDuration() : builder.authorizationCodeLifetime);
   this.accessTokenLifetime = Limits.AS_ACCESS_TOKEN_LIFETIME.require(builder.accessTokenLifetime == null ? Limits.AS_ACCESS_TOKEN_LIFETIME.getDefaultDuration() : builder.accessTokenLifetime);
+  this.clientAccessTokenLifetime = Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME.require(builder.clientAccessTokenLifetime == null ? Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME.getDefaultDuration() : builder.clientAccessTokenLifetime);
   this.refreshTokenIdleLifetime = Limits.AS_REFRESH_TOKEN_IDLE_LIFETIME.require(builder.refreshTokenIdleLifetime == null ? Limits.AS_REFRESH_TOKEN_IDLE_LIFETIME.getDefaultDuration() : builder.refreshTokenIdleLifetime);
   this.refreshTokenAbsoluteLifetime = Limits.AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME.require(builder.refreshTokenAbsoluteLifetime == null ? Limits.AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME.getDefaultDuration() : builder.refreshTokenAbsoluteLifetime);
   this.clockSkew = Limits.AS_CLOCK_SKEW.require(builder.clockSkew == null ? Limits.AS_CLOCK_SKEW.getDefaultDuration() : builder.clockSkew);
@@ -93,6 +95,7 @@ final class OAuthServerSettings {
   private @Nullable Duration authorizationInteractionLifetime;
   private @Nullable Duration authorizationCodeLifetime;
   private @Nullable Duration accessTokenLifetime;
+  private @Nullable Duration clientAccessTokenLifetime;
   private @Nullable Duration refreshTokenIdleLifetime;
   private @Nullable Duration refreshTokenAbsoluteLifetime;
   private @Nullable Duration clockSkew;
@@ -116,6 +119,7 @@ final class OAuthServerSettings {
   @NonNull Builder authorizationInteractionLifetime(@Nullable Duration value) { this.authorizationInteractionLifetime = value; return this; }
   @NonNull Builder authorizationCodeLifetime(@Nullable Duration value) { this.authorizationCodeLifetime = value; return this; }
   @NonNull Builder accessTokenLifetime(@Nullable Duration value) { this.accessTokenLifetime = value; return this; }
+  @NonNull Builder clientAccessTokenLifetime(@Nullable Duration value) { this.clientAccessTokenLifetime = value; return this; }
   @NonNull Builder refreshTokenIdleLifetime(@Nullable Duration value) { this.refreshTokenIdleLifetime = value; return this; }
   @NonNull Builder refreshTokenAbsoluteLifetime(@Nullable Duration value) { this.refreshTokenAbsoluteLifetime = value; return this; }
   @NonNull Builder clockSkew(@Nullable Duration value) { this.clockSkew = value; return this; }
@@ -143,6 +147,7 @@ final class OAuthServerSettings {
    Duration authorizationInteractionLifetimeValue = checkedDuration(this.authorizationInteractionLifetime, Limits.AS_AUTHORIZATION_INTERACTION_LIFETIME, ConfigurationDiagnostic.OAUTH_AUTHORIZATION_INTERACTION_LIFETIME_INVALID, issues);
    Duration authorizationCodeLifetimeValue = checkedDuration(this.authorizationCodeLifetime, Limits.AS_AUTHORIZATION_CODE_LIFETIME, ConfigurationDiagnostic.OAUTH_AUTHORIZATION_CODE_LIFETIME_INVALID, issues);
    Duration accessTokenLifetimeValue = checkedDuration(this.accessTokenLifetime, Limits.AS_ACCESS_TOKEN_LIFETIME, ConfigurationDiagnostic.OAUTH_ACCESS_TOKEN_LIFETIME_INVALID, issues);
+   checkedDuration(this.clientAccessTokenLifetime, Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME, ConfigurationDiagnostic.OAUTH_CLIENT_ACCESS_TOKEN_LIFETIME_INVALID, issues);
    Duration refreshTokenIdleLifetimeValue = checkedDuration(this.refreshTokenIdleLifetime, Limits.AS_REFRESH_TOKEN_IDLE_LIFETIME, ConfigurationDiagnostic.OAUTH_REFRESH_TOKEN_IDLE_LIFETIME_INVALID, issues);
    Duration refreshTokenAbsoluteLifetimeValue = checkedDuration(this.refreshTokenAbsoluteLifetime, Limits.AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME, ConfigurationDiagnostic.OAUTH_REFRESH_TOKEN_ABSOLUTE_LIFETIME_INVALID, issues);
    Duration clockSkewValue = checkedDuration(this.clockSkew, Limits.AS_CLOCK_SKEW, ConfigurationDiagnostic.OAUTH_CLOCK_SKEW_INVALID, issues);

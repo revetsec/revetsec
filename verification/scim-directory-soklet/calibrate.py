@@ -49,7 +49,7 @@ for name,old,new,selector in plants:
         dep=E.SubElement(deps,'dependency')
         for key,value in [('groupId',group),('artifactId',artifact),('version',version),('scope',scope)]:E.SubElement(dep,key).text=value
     build=E.SubElement(root,'build');plugins=E.SubElement(build,'plugins')
-    for artifact,version in [('maven-compiler-plugin','3.16.0'),('maven-surefire-plugin','3.6.0')]:
+    for artifact,version in [('maven-compiler-plugin','3.16.0'),('maven-surefire-plugin','3.6.1')]:
         plugin=E.SubElement(plugins,'plugin');E.SubElement(plugin,'groupId').text='org.apache.maven.plugins';E.SubElement(plugin,'artifactId').text=artifact;E.SubElement(plugin,'version').text=version
         if artifact=='maven-compiler-plugin':config=E.SubElement(plugin,'configuration');E.SubElement(config,'proc').text='none'
     (p/'pom.xml').write_text(E.tostring(root,encoding='unicode'))

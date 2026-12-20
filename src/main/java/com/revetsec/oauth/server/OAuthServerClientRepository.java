@@ -26,6 +26,15 @@ import java.util.Optional;
  * Implementations must be thread safe and honor the remaining budget. Absence means a genuinely unknown client;
  * exceptions, null results and exhausted budgets are infrastructure faults, never an unknown-client decision.
  * A returned registration must retain the exact requested client identifier.
+ * <p>
+ * Return absence for a disabled client only if its ID is not a URL. When the issuer accepts client metadata documents, an
+ * absent URL is looked up on the web, so the client could come back as a public one. Return a disabled URL client with
+ * its permissions switched off instead.
+ * <p>
+ * This is also called each time {@link OAuthAuthorizationServer#validateClientAccessTokenResult} or introspection checks a
+ * token that a client got for itself. Absence, a changed
+ * {@linkplain OAuthServerClientRegistration.Builder#configurationVersion(String) configuration version} or a withdrawn
+ * permission then refuses the token. If you cache registrations, such a cut-off takes effect only when the cached one ends.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  * @since 1.0.0

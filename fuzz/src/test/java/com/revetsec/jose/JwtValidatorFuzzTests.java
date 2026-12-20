@@ -373,7 +373,7 @@ public class JwtValidatorFuzzTests {
 		if (members.containsKey("zip"))
 			return Outcome.failing(JoseException.Reason.COMPRESSED_PAYLOAD);
 
-		if (members.containsKey("jwk") || members.containsKey("jku") || members.containsKey("x5u"))
+		if (members.containsKey("jwk"))
 			return Outcome.failing(JoseException.Reason.UNTRUSTED_KEY_REFERENCE);
 
 		JsonValue typ = members.get("typ");

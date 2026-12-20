@@ -44,6 +44,7 @@ final class SamlIdentityProviderRolloverTests {
     private static final Instant NOW = Instant.parse("2026-09-01T00:01:00Z");
     private static final Clock PARSE_CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
     private static final String RSA = "idp-rsa-2048.crt", EC = "idp-ec-p256.crt";
+    private static final String WEAK = "negative-rsa-1024-cert.pem";
 
     @Test void signedMessagesUseOnlyTheCurrentKeysAndRequestsUseTheNewEndpoint() throws Exception {
         var clock = RewindableClock.fromInstant(NOW);
@@ -119,7 +120,7 @@ final class SamlIdentityProviderRolloverTests {
         assertTrue(manager.getCurrent().isEmpty());
     }
 
-    @Test void aReplacementWithAnUnusableEndpointKeepsTheOldConnection() throws Exception {
+    @Test void aReplacementWithAnUnusableKeyKeepsTheOldConnection() throws Exception {
         var clock = RewindableClock.fromInstant(NOW);
         var manager = manager(clock);
         assertEquals(SamlIdentityProviderRollover.Update.INSTALLED,
@@ -127,7 +128,7 @@ final class SamlIdentityProviderRolloverTests {
         var current = manager.getCurrent().orElseThrow();
         clock.advance(Duration.ofSeconds(1));
         assertEquals(SamlIdentityProviderRollover.Update.REJECTED,
-                manager.replaceApprovedMetadata(descriptor(EC, null, "?"), clock.instant()));
+                manager.replaceApprovedMetadata(descriptor(WEAK, null), clock.instant()));
         assertSame(current, manager.getCurrent().orElseThrow());
         assertInstanceOf(SamlAuthenticationRequestResult.Prepared.class,
                 sp(clock, new SamlObserver() { }).beginAuthenticationResult(current));
@@ -303,7 +304,8 @@ final class SamlIdentityProviderRolloverTests {
 
     private static @NonNull SamlIdentityProviderMetadata descriptor(@NonNull String certificate, @Nullable Instant expiry,
             @NonNull String query, boolean signedRequests, @Nullable String cacheDuration) throws Exception {
-        String der = SamlIndependentFixtureTests.resource("keys/" + certificate)
+        String der = (certificate.equals(WEAK) ? SamlMetadataFreshnessTests.resource(certificate)
+                : SamlIndependentFixtureTests.resource("keys/" + certificate))
                 .replace("-----BEGIN CERTIFICATE-----", "").replace("-----END CERTIFICATE-----", "").trim();
         String xml = "<EntityDescriptor xmlns='urn:oasis:names:tc:SAML:2.0:metadata' entityID='" + ENTITY + "'"
                 + (expiry == null ? "" : " validUntil='" + expiry + "'")

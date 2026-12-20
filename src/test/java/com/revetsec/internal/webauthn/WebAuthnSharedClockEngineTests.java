@@ -75,7 +75,7 @@ final class WebAuthnSharedClockEngineTests {
     @Test void fastWorkerCannotPoisonTheNamespaceOrAnotherWorker() {
         F f=new F();f.worker.set(BASE.plusSeconds(6));assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.begin(HANDLE).status());
         assertEquals(0,f.store.writes.size());assertTrue(f.source.records().isEmpty());
-        var healthy=f.engine(new WorkerClock(BASE),Duration.ofSeconds(30));assertEquals(WebAuthnEngine.Status.PREPARED,healthy.beginRegistration(HANDLE,BINDING).status());
+        var healthy=f.engine(new WorkerClock(BASE),Duration.ofSeconds(30));assertEquals(WebAuthnEngine.Status.PREPARED,healthy.beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING).status());
     }
     @org.junit.jupiter.api.TestFactory
     @NonNull List<org.junit.jupiter.api.@NonNull DynamicTest> scClk01OneDayFastWorkerCannotPoisonExactHealthyComparison() {
@@ -83,7 +83,7 @@ final class WebAuthnSharedClockEngineTests {
         for(int healthyNanos:List.of(0,1))cases.add(org.junit.jupiter.api.DynamicTest.dynamicTest("SC-CLK-01/WEBAUTHN/fast=1day/healthy="+healthyNanos+"ns",()->{
             F f=new F();prepared(f.begin(new byte[]{7,8,9}));var before=Map.copyOf(f.source.records());f.reset();f.worker.set(BASE.plus(Duration.ofDays(1)));
             assertEquals(WebAuthnEngine.Status.UNAVAILABLE,f.begin(HANDLE).status());assertTrue(f.store.writes.isEmpty());assertEquals(before,f.source.records());
-            var healthy=f.engine(new WorkerClock(BASE.plusNanos(healthyNanos)),Duration.ofSeconds(30));var request=prepared(healthy.beginRegistration(HANDLE,BINDING));
+            var healthy=f.engine(new WorkerClock(BASE.plusNanos(healthyNanos)),Duration.ofSeconds(30));var request=prepared(healthy.beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING));
             var pending=f.ceremony(request);assertEquals(BASE,pending.issuedAt());assertEquals(BASE.plusSeconds(300),pending.expiresAt());
             KeyPair pair=KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
             assertEquals(WebAuthnEngine.Status.SUCCEEDED,healthy.completeRegistration(request.ceremonyId(),BINDING,registrationJson(pair,Base64Url.encode(request.challenge()))).status());
@@ -146,8 +146,8 @@ final class WebAuthnSharedClockEngineTests {
         StateSealer sealer=StateSealer.withActiveKey(SealingKey.fromBase64("key","AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="))
             .clock(Clock.fixed(BASE,ZoneOffset.UTC)).maximumSealedLength(16384).build();
         WebAuthnEngine engine=new WebAuthnEngine(NAMESPACE,RP,Set.of(ORIGIN),store,sealer,gate,worker,WebAuthnSettings.builder().build());
-        prepared(engine.beginRegistration(HANDLE,BINDING));assertEquals(2,source.records().size());store.writes.clear();store.reads.set(0);store.conflicts.set(0);
-        assertEquals(WebAuthnEngine.Status.UNAVAILABLE,engine.beginRegistration(new byte[]{7,8,9},BINDING).status());assertEquals(1,store.writes.size());
+        prepared(engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING));assertEquals(2,source.records().size());store.writes.clear();store.reads.set(0);store.conflicts.set(0);
+        assertEquals(WebAuthnEngine.Status.UNAVAILABLE,engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, new byte[]{7,8,9},BINDING).status());assertEquals(1,store.writes.size());
         var full=source.records();store.writes.clear();store.reads.set(0);store.conflicts.set(0);
         WebAuthnEngine.Management listed=engine.listCredentials(HANDLE);assertEquals(WebAuthnEngine.ManagementStatus.LISTED,listed.status());assertTrue(listed.credentialIds().isEmpty());
         assertTrue(store.writes.isEmpty());assertRecordsSame(full,source.records());
@@ -309,7 +309,7 @@ final class WebAuthnSharedClockEngineTests {
         for(boolean effect:List.of(false,true)){
             F f=new F();prepared(f.begin(HANDLE));f.reset();WebAuthnEngine shortBudget=f.engine(f.worker,Duration.ofSeconds(1));
             if(effect)f.store.afterCommit=(n,w,r)->{pause();return r;};else f.store.beforeCommit=(n,w)->{pause();return refusal(WebAuthnStoreCommitResult.CAPACITY);};
-            var result=shortBudget.beginRegistration(new byte[]{12},BINDING);
+            var result=shortBudget.beginRegistration(WebAuthnRegistrationMode.PASSKEY, new byte[]{12},BINDING);
             assertEquals(effect?WebAuthnEngine.Status.RECONCILIATION_REQUIRED:WebAuthnEngine.Status.UNAVAILABLE,result.status());assertNull(result.request());assertEquals(1,f.store.writes.size());
         }
     }
@@ -350,7 +350,7 @@ final class WebAuthnSharedClockEngineTests {
     @Test void scApi02InvalidLocalHandleDoesNotLookUpStoreOrChangeState(){
         F f=new F();
         for(byte[] handle:List.of(new byte[0],new byte[65])){
-            assertThrows(IllegalArgumentException.class,()->f.engine.beginRegistration(handle,BINDING));
+            assertThrows(IllegalArgumentException.class,()->f.engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, handle,BINDING));
             assertEquals(0,f.store.reads.get());assertTrue(f.store.writes.isEmpty());assertTrue(f.source.records().isEmpty());
         }
     }
@@ -408,7 +408,8 @@ final class WebAuthnSharedClockEngineTests {
                 return null;
             };
             var loser=f.engine.completeAuthentication(first.ceremonyId(),BINDING,firstResponse);
-            assertEquals(sameCeremony?WebAuthnEngine.Status.REJECTED:WebAuthnEngine.Status.COUNTER_RISK,loser.status());
+            assertEquals(WebAuthnEngine.Status.REJECTED,loser.status());
+            assertEquals(sameCeremony?WebAuthnRejectionReason.CEREMONY_NOT_PENDING:WebAuthnRejectionReason.COUNTER_RISK,loser.reason());
             assertNull(loser.verified());assertNotNull(Objects.requireNonNull(winner.get()).verified());
             assertEquals(2,f.store.writes.size());assertEquals(1,f.store.conflicts.get());
             assertEquals(1,new WebAuthnCredentialRecordCodec(NAMESPACE,RP,f.records).decode(credentialKey,f.record(credentialKey).getSealedBytes(),f.authorityClock()).counter());
@@ -431,7 +432,7 @@ final class WebAuthnSharedClockEngineTests {
         final @NonNull WebAuthnRecordCodec records=new WebAuthnRecordCodec(this.sealer);
         final @NonNull WebAuthnEngine engine=engine(this.worker,Duration.ofSeconds(30));
         @NonNull WebAuthnEngine engine(@NonNull Clock workerClock,@NonNull Duration timeout){return new WebAuthnEngine(NAMESPACE,RP,Set.of(ORIGIN),this.store,this.sealer,this.gate,workerClock,WebAuthnSettings.builder().operationTimeout(timeout).build());}
-        WebAuthnEngine.@NonNull Start begin(byte @NonNull [] handle){return this.engine.beginRegistration(handle,BINDING);}
+        WebAuthnEngine.@NonNull Start begin(byte @NonNull [] handle){return this.engine.beginRegistration(WebAuthnRegistrationMode.PASSKEY, handle,BINDING);}
         void advance(@NonNull Duration duration){this.source.advance(duration);this.worker.set(this.worker.instant().plus(duration));}
         void reset(){this.store.reads.set(0);this.store.conflicts.set(0);this.store.writes.clear();this.store.beforeCommit=null;this.store.afterCommit=null;this.store.afterRead=null;}
         @NonNull WebAuthnStoreKey root(){return WebAuthnStoreKey.forNamespaceClock(NAMESPACE,RP);}
@@ -623,7 +624,7 @@ final class WebAuthnSharedClockEngineTests {
 
  @org.junit.jupiter.api.TestFactory @NonNull List<org.junit.jupiter.api.@NonNull DynamicTest> scApi08KnownCommitValidationAndCompletionMatrix(){
   List<org.junit.jupiter.api.DynamicTest> cases=new ArrayList<>();for(var scenario:com.revetsec.testing.StoreReceiptMatrix.Case.values())cases.add(org.junit.jupiter.api.DynamicTest.dynamicTest("SC-API-08/WEBAUTHN/"+scenario,()->{
-   F f=new F();java.util.concurrent.atomic.AtomicReference<@Nullable Instant> target=new java.util.concurrent.atomic.AtomicReference<>();f.store.afterCommit=(n,w,r)->{assertEquals(WebAuthnStoreCommitResult.COMMITTED,r.getStatus());var validated=r.getTiming().orElseThrow().getValidatedTime();Instant next=com.revetsec.testing.StoreReceiptMatrix.finalTime(scenario,validated,w.getTemporalCondition());target.set(next);WebAuthnStoreCommitReceipt delivered=(WebAuthnStoreCommitReceipt)com.revetsec.testing.StoreReceiptMatrix.apply(r,scenario,validated,w.getTemporalCondition());if(next!=null)f.source.setTime(next);return delivered;};f.store.afterRead=(n,r)->{Instant next=target.get();if(n==2&&next!=null)f.worker.set(next);return r;};var result=f.engine(f.worker,Duration.ofSeconds(1)).beginRegistration(HANDLE,BINDING);WebAuthnEngine.Status expected=scenario.isNormal()?WebAuthnEngine.Status.PREPARED:scenario.isUnknown()?WebAuthnEngine.Status.INDETERMINATE:WebAuthnEngine.Status.RECONCILIATION_REQUIRED;assertEquals(expected,result.status());if(!scenario.isNormal())assertNull(result.request());assertEquals(1,f.store.writes.size());assertEquals(scenario.needsFinalRead()?2:1,f.store.reads.get());assertTrue(f.source.records().keySet().stream().anyMatch(k->k.getKind()==WebAuthnStoreKey.Kind.CEREMONY));for(var key:f.source.records().keySet())try(var decoded=f.decoded(key)){assertEquals(BASE,decoded.floor());}
+   F f=new F();java.util.concurrent.atomic.AtomicReference<@Nullable Instant> target=new java.util.concurrent.atomic.AtomicReference<>();f.store.afterCommit=(n,w,r)->{assertEquals(WebAuthnStoreCommitResult.COMMITTED,r.getStatus());var validated=r.getTiming().orElseThrow().getValidatedTime();Instant next=com.revetsec.testing.StoreReceiptMatrix.finalTime(scenario,validated,w.getTemporalCondition());target.set(next);WebAuthnStoreCommitReceipt delivered=(WebAuthnStoreCommitReceipt)com.revetsec.testing.StoreReceiptMatrix.apply(r,scenario,validated,w.getTemporalCondition());if(next!=null)f.source.setTime(next);return delivered;};f.store.afterRead=(n,r)->{Instant next=target.get();if(n==2&&next!=null)f.worker.set(next);return r;};var result=f.engine(f.worker,Duration.ofSeconds(1)).beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING);WebAuthnEngine.Status expected=scenario.isNormal()?WebAuthnEngine.Status.PREPARED:scenario.isUnknown()?WebAuthnEngine.Status.INDETERMINATE:WebAuthnEngine.Status.RECONCILIATION_REQUIRED;assertEquals(expected,result.status());if(!scenario.isNormal())assertNull(result.request());assertEquals(1,f.store.writes.size());assertEquals(scenario.needsFinalRead()?2:1,f.store.reads.get());assertTrue(f.source.records().keySet().stream().anyMatch(k->k.getKind()==WebAuthnStoreKey.Kind.CEREMONY));for(var key:f.source.records().keySet())try(var decoded=f.decoded(key)){assertEquals(BASE,decoded.floor());}
   }));return cases;
  }
 
@@ -681,7 +682,7 @@ final class WebAuthnSharedClockEngineTests {
    f.store.afterCommit=(number,write,receipt)->{var validated=receipt.getTiming().orElseThrow().getValidatedTime();var completed=StoreTimeObservation.Healthy.fromObservation(validated.getAdmission(),validated.getClockGeneration(),f.source.authorityTime(),validated.getMaximumUtcError());var timing=StoreCommitTiming.fromTimes(validated,completed);delivered.set(timing);return WebAuthnStoreCommitReceipt.fromCommittedTiming(timing);};
    f.store.afterRead=(number,result)->{if(number==2){if(fault.equals("UNAVAILABLE"))return WebAuthnStoreReadResult.Unavailable.get();if(fault.equals("THROW"))throw new IllegalStateException("Test-only final read failure");if(fault.equals("DELAY"))scMeasuredReleaseDelay(1_100_000_000L);}return result;};
    if(fault.equals("PERMIT_CLOSE"))f.gate.failClose.set(true);
-   var result=f.engine(f.worker,Duration.ofSeconds(1)).beginRegistration(HANDLE,BINDING);assertEquals(WebAuthnEngine.Status.RECONCILIATION_REQUIRED,result.status());assertNull(result.request());
+   var result=f.engine(f.worker,Duration.ofSeconds(1)).beginRegistration(WebAuthnRegistrationMode.PASSKEY, HANDLE,BINDING);assertEquals(WebAuthnEngine.Status.RECONCILIATION_REQUIRED,result.status());assertNull(result.request());
    assertTrue(Objects.requireNonNull(delivered.get()).getCompletedTime().isPresent());assertEquals(1,f.store.writes.size());assertEquals(2,f.store.reads.get());assertEquals(Set.of(f.root()),f.store.lastRead);
    assertTrue(f.source.records().keySet().stream().anyMatch(key->key.getKind()==WebAuthnStoreKey.Kind.CEREMONY));for(var key:f.source.records().keySet())try(var decoded=f.decoded(key)){assertEquals(BASE,decoded.floor());}
   }));return cells;

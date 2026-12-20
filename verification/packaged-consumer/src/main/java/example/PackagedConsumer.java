@@ -33,6 +33,7 @@ import com.revetsec.oauth.server.OAuthTokenResult;
 import com.revetsec.oauth.server.OAuthRevocationResult;
 import com.revetsec.oauth.server.OAuthIntrospectionResult;
 import com.revetsec.oauth.server.OAuthIssuerAccessTokenResult;
+import com.revetsec.oauth.server.OAuthIssuerClientAccessTokenResult;
 import com.revetsec.oauth.server.OAuthServerException;
 import com.revetsec.oauth.server.OAuthServerValidationException;
 import com.revetsec.oauth.server.OAuthServerStoreException;
@@ -50,7 +51,7 @@ import com.revetsec.oauth.server.OAuthClientMetadataCache;
 import com.revetsec.oauth.server.OAuthClientMetadataCacheKey;
 import com.revetsec.oauth.server.OAuthClientMetadataCacheEntry;
 import com.revetsec.oauth.server.OAuthClientMetadataCacheException;
-import com.revetsec.oauth.server.OAuthClientMetadataAddressResolver;
+import com.revetsec.oauth.server.OAuthServerAddressResolver;
 import com.revetsec.oauth.server.OAuthClientSecretVerifier;
 import com.revetsec.oauth.server.OAuthServerClientRepository;
 import com.revetsec.oauth.server.OAuthAuthorizationServerStore;
@@ -65,6 +66,11 @@ import com.revetsec.oauth.server.OAuthServerClientAuthentication;
 import com.revetsec.oauth.server.OAuthAuthorizationDecision;
 import com.revetsec.oauth.server.OAuthGrantPolicy;
 import com.revetsec.oauth.server.OAuthGrantContext;
+import com.revetsec.oauth.server.OAuthIdentityAssertionAuthorizer;
+import com.revetsec.oauth.server.OAuthIdentityAssertionContext;
+import com.revetsec.oauth.server.OAuthIdentityAssertionIssuer;
+import com.revetsec.oauth.server.OAuthIdentityAssertionIssuerHint;
+import com.revetsec.oauth.server.OAuthIdentityAssertionPolicy;
 import com.revetsec.oauth.AccessTokenValidator;
 import com.revetsec.oauth.JwtAccessTokenValidator;
 import com.revetsec.oauth.TokenIntrospectionClient;
@@ -108,10 +114,17 @@ import com.revetsec.oauth.AuthorizationServerMetadata;
 import com.revetsec.oauth.ClientAuthentication;
 import com.revetsec.oauth.ClientAssertionAudience;
 import com.revetsec.oauth.ClientAssertionKeyProvider;
+import com.revetsec.oauth.ClientAssertionProvider;
 import com.revetsec.oauth.ClientAssertionSigningKey;
 import com.revetsec.oauth.OAuthConfigurationException;
 import com.revetsec.oauth.ClientCredentialsTokenSource;
 import com.revetsec.oauth.ClientSecretBasicEncoding;
+import com.revetsec.oauth.DpopAccessTokenResult;
+import com.revetsec.oauth.DpopAccessTokenValidator;
+import com.revetsec.oauth.DpopChallenge;
+import com.revetsec.oauth.DpopError;
+import com.revetsec.oauth.DpopReplayCache;
+import com.revetsec.oauth.InMemoryDpopReplayCache;
 import com.revetsec.oauth.InMemoryPendingAuthorizationStore;
 import com.revetsec.oauth.IssuerParameterPolicy;
 import com.revetsec.oauth.OAuthClient;
@@ -120,6 +133,7 @@ import com.revetsec.oauth.OAuthErrorResponseException;
 import com.revetsec.oauth.OAuthException;
 import com.revetsec.oauth.OAuthObserver;
 import com.revetsec.oauth.OAuthResponseException;
+import com.revetsec.oauth.OAuthTokenExchangeResult;
 import com.revetsec.oauth.OAuthTransportException;
 import com.revetsec.oauth.OAuthValidationException;
 import com.revetsec.oauth.PendingAuthorization;
@@ -127,6 +141,9 @@ import com.revetsec.oauth.PendingAuthorizationSource;
 import com.revetsec.oauth.PendingAuthorizationStore;
 import com.revetsec.oauth.PendingAuthorizationStoreException;
 import com.revetsec.oauth.RefreshToken;
+import com.revetsec.oauth.SecurityToken;
+import com.revetsec.oauth.SecurityTokenType;
+import com.revetsec.oauth.TokenExchangeRequest;
 import com.revetsec.oauth.TokenRequestOptions;
 import com.revetsec.oauth.TokenResponse;
 import com.revetsec.oauth.TokenTypeHint;
@@ -228,17 +245,22 @@ import com.revetsec.webauthn.WebAuthnAuthentication;
 import com.revetsec.webauthn.WebAuthnAuthenticationRequestResult;
 import com.revetsec.webauthn.WebAuthnAuthenticationResult;
 import com.revetsec.webauthn.WebAuthnBrowserRequest;
+import com.revetsec.webauthn.WebAuthnCredentialImport;
+import com.revetsec.webauthn.WebAuthnCredentialImportResult;
 import com.revetsec.webauthn.WebAuthnCredentialListResult;
 import com.revetsec.webauthn.WebAuthnCredentialRemovalResult;
 import com.revetsec.webauthn.WebAuthnRecoveryGate;
 import com.revetsec.webauthn.WebAuthnReauthentication;
 import com.revetsec.webauthn.WebAuthnReauthenticationResult;
 import com.revetsec.webauthn.WebAuthnRegistration;
+import com.revetsec.webauthn.WebAuthnRegistrationMode;
 import com.revetsec.webauthn.WebAuthnRegistrationOptions;
 import com.revetsec.webauthn.WebAuthnRegistrationRequestResult;
 import com.revetsec.webauthn.WebAuthnRegistrationResult;
 import com.revetsec.webauthn.WebAuthnRejectionReason;
 import com.revetsec.webauthn.WebAuthnRelyingParty;
+import com.revetsec.webauthn.WebAuthnSecondFactor;
+import com.revetsec.webauthn.WebAuthnSecondFactorResult;
 import com.revetsec.webauthn.WebAuthnSettings;
 import com.revetsec.webauthn.WebAuthnStore;
 import com.revetsec.webauthn.WebAuthnStoreCommitResult;
@@ -248,6 +270,7 @@ import com.revetsec.webauthn.WebAuthnStoreKey;
 import com.revetsec.webauthn.WebAuthnStoreReadResult;
 import com.revetsec.webauthn.WebAuthnStoreSnapshot;
 import com.revetsec.webauthn.WebAuthnStoreWrite;
+import com.revetsec.webauthn.WebAuthnUserVerificationResult;
 import com.revetsec.scim.ScimAttributeDefinition;
 import com.revetsec.scim.ScimAttributePath;
 import com.revetsec.scim.ScimAttributePathParseResult;
@@ -352,6 +375,8 @@ import com.revetsec.totp.TotpEnrollmentOptions;
 import com.revetsec.totp.TotpEnrollmentRequestResult;
 import com.revetsec.totp.TotpEnrollmentResult;
 import com.revetsec.totp.TotpFactor;
+import com.revetsec.totp.TotpFactorImport;
+import com.revetsec.totp.TotpFactorImportResult;
 import com.revetsec.totp.TotpFactorRemovalResult;
 import com.revetsec.totp.TotpNamespaceInitializationResult;
 import com.revetsec.totp.TotpPendingEnrollment;
@@ -473,7 +498,7 @@ public final class PackagedConsumer {
     && OAuthServerResponse.class.getDeclaredMethod("getLocationWithCredentials").getReturnType() == Optional.class
     && OAuthServerResponse.class.getDeclaredMethod("toHttpBodyWithCredentials").getReturnType() == byte[].class,
     "server response annotation-free exported method signatures");
-  OAuthClientMetadataAddressResolver metadataResolver = (hostname, remainingBudget) -> List.of();
+  OAuthServerAddressResolver metadataResolver = (hostname, remainingBudget) -> List.of();
   OAuthClientMetadataPolicy.Builder metadataBuilder = OAuthClientMetadataPolicy.withAddressResolver(metadataResolver).cache(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128));
   OAuthClientMetadataPolicy metadataPolicy = metadataBuilder.allowedOrigins(Set.of(URI.create("https://consumer.example.com")))
    .allowedOrigins(null).maximumDocumentBytes(1024).maximumDocumentBytes(null)
@@ -518,6 +543,7 @@ public final class PackagedConsumer {
 
   for(Class<?> issuerContract:List.of(OAuthServerInteraction.class,OAuthAuthorizationResult.class,OAuthTokenResult.class,
     OAuthRevocationResult.class,OAuthIntrospectionResult.class,OAuthIssuerAccessTokenResult.class,OAuthServerException.class,
+    OAuthIssuerClientAccessTokenResult.class,OAuthIssuerClientAccessTokenResult.Succeeded.class,OAuthIssuerClientAccessTokenResult.Rejected.class,
     OAuthServerValidationException.class,OAuthServerStoreException.class,OAuthServerTransportException.class,
     OAuthServerConfigurationException.class,OAuthServerSigningException.class)) {
    for(var constructor:issuerContract.getDeclaredConstructors()) require(!java.lang.reflect.Modifier.isPublic(constructor.getModifiers())
@@ -529,7 +555,9 @@ public final class PackagedConsumer {
   require(issuerObserver==OAuthServerObserver.disabledInstance(),"shared disabled issuer observer");
   issuerObserver.willHandleEndpoint(OAuthServerObserver.Endpoint.TOKEN);
   issuerObserver.didHandleEndpoint(OAuthServerObserver.Endpoint.TOKEN,200,Duration.ZERO);
+  require(JwksUnavailableException.Reason.valueOf("NO_USABLE_KEY") == JwksUnavailableException.Reason.NO_USABLE_KEY, "key set failure reasons");
   issuerObserver.didRejectEndpoint(OAuthServerObserver.Endpoint.TOKEN,OAuthServerException.Reason.INVALID_GRANT,400,Duration.ZERO);
+  issuerObserver.didRejectAssertion(OAuthServerObserver.AssertionKind.IDENTITY_ASSERTION,OAuthServerObserver.AssertionRejectionReason.REPLAYED);
   require(OAuthIssuerAccessTokenResult.class.isSealed() && OAuthServerException.class.isSealed(),"sealed issuer contracts");
 
 
@@ -815,6 +843,13 @@ public final class PackagedConsumer {
 			com.revetsec.oauth.OAuthRevocationResult.class, com.revetsec.oauth.OAuthRevocationResult.Succeeded.class,
 			com.revetsec.oauth.OAuthRevocationResult.Rejected.class, OAuthTokenRequestResult.class,
 			OAuthTokenRequestResult.Succeeded.class, OAuthTokenRequestResult.Rejected.class,
+			OAuthTokenExchangeResult.class, OAuthTokenExchangeResult.AccessTokenIssued.class,
+			OAuthTokenExchangeResult.SecurityTokenIssued.class, OAuthTokenExchangeResult.Rejected.class,
+			SecurityToken.class, SecurityTokenType.class, TokenExchangeRequest.class, TokenExchangeRequest.Builder.class,
+			DpopAccessTokenValidator.class, DpopAccessTokenValidator.Builder.class, DpopAccessTokenResult.class,
+			DpopAccessTokenResult.Succeeded.class, DpopAccessTokenResult.NotPresented.class, DpopAccessTokenResult.Rejected.class,
+			DpopAccessTokenResult.RejectedEndpoint.class, DpopChallenge.class, DpopChallenge.Builder.class, DpopError.class,
+			DpopReplayCache.class, DpopReplayCache.MarkResult.class, InMemoryDpopReplayCache.class,
 			DeviceAuthorization.class, DeviceAuthorizationResult.class, DeviceAuthorizationResult.Started.class,
 			DeviceAuthorizationResult.Expired.class, DeviceAuthorizationResult.Rejected.class, DeviceTokenPollResult.class, DeviceTokenPollResult.Retryable.class,
 			DeviceTokenPollResult.Succeeded.class, DeviceTokenPollResult.Rejected.class, DeviceTokenPollResult.Closed.class,
@@ -835,7 +870,8 @@ public final class PackagedConsumer {
             OidcBackChannelLogoutResult.Reason.class,
 			PendingOidcLogout.class, PendingOidcLogoutSource.class,
 			OidcProviderMetadataParseResult.class, OidcRefreshResult.class, OidcRefreshResult.Succeeded.class,
-			OidcRefreshResult.Rejected.class, OidcRefreshResult.RejectedEndpoint.class,
+			OidcRefreshResult.Rejected.class, OidcRefreshResult.RejectedEndpoint.class, OidcRefreshResult.Unverified.class,
+			OidcRefreshResult.UnverifiedReason.class,
 			OidcSessionReferenceParseResult.class, OidcSessionReferenceParseResult.Succeeded.class,
 			OidcSessionReferenceParseResult.Rejected.class, OidcUserInfoResult.class, OidcUserInfoResult.Succeeded.class,
 			OidcUserInfoResult.Rejected.class, OidcUserInfoResult.RejectedEndpoint.class
@@ -870,13 +906,28 @@ public final class PackagedConsumer {
 			TotpFactorRemovalResult.ReconciliationRequired.class,
 			TotpEnrollmentCancellationResult.ReconciliationRequired.class,
 			TotpNamespaceInitializationResult.ReconciliationRequired.class,
-			TotpStoreResealResult.ReconciliationRequired.class
+			TotpStoreResealResult.ReconciliationRequired.class,
+			TotpFactorImport.class, TotpFactorImport.Builder.class, TotpFactorImportResult.class,
+			TotpFactorImportResult.Imported.class, TotpFactorImportResult.AlreadyPresent.class,
+			TotpFactorImportResult.Rejected.class, TotpFactorImportResult.Unavailable.class,
+			TotpFactorImportResult.Indeterminate.class, TotpFactorImportResult.ReconciliationRequired.class
 		});
 		exerciseExportedTypes("com.revetsec.webauthn", new Class<?>[] {
 			WebAuthnReauthentication.class, WebAuthnReauthenticationResult.class,
 			WebAuthnReauthenticationResult.Succeeded.class, WebAuthnReauthenticationResult.Rejected.class,
 			WebAuthnReauthenticationResult.Unavailable.class, WebAuthnReauthenticationResult.Indeterminate.class,
-			WebAuthnReauthenticationResult.ReconciliationRequired.class
+			WebAuthnReauthenticationResult.ReconciliationRequired.class,
+			WebAuthnRegistrationMode.class, WebAuthnSecondFactor.class, WebAuthnSecondFactorResult.class,
+			WebAuthnSecondFactorResult.Succeeded.class, WebAuthnSecondFactorResult.Rejected.class,
+			WebAuthnSecondFactorResult.Unavailable.class, WebAuthnSecondFactorResult.Indeterminate.class,
+			WebAuthnSecondFactorResult.ReconciliationRequired.class, WebAuthnUserVerificationResult.class,
+			WebAuthnUserVerificationResult.Established.class, WebAuthnUserVerificationResult.Rejected.class,
+			WebAuthnUserVerificationResult.Unavailable.class, WebAuthnUserVerificationResult.Indeterminate.class,
+			WebAuthnUserVerificationResult.ReconciliationRequired.class,
+			WebAuthnCredentialImport.class, WebAuthnCredentialImport.Builder.class, WebAuthnCredentialImportResult.class,
+			WebAuthnCredentialImportResult.Imported.class, WebAuthnCredentialImportResult.AlreadyPresent.class,
+			WebAuthnCredentialImportResult.Rejected.class, WebAuthnCredentialImportResult.Unavailable.class,
+			WebAuthnCredentialImportResult.Indeterminate.class, WebAuthnCredentialImportResult.ReconciliationRequired.class
 		});
 		exerciseRemainingExportedTypes();
 	}
@@ -887,7 +938,7 @@ public final class PackagedConsumer {
 			AuthorizationServerMetadataParseResult.Rejected.class, AuthorizationServerMetadataParseResult.Succeeded.class
 		});
 		exerciseExportedTypes("com.revetsec.oauth.server", new Class<?>[] {
-			OAuthAuthorizationServer.Builder.class
+			OAuthAuthorizationServer.Builder.class, OAuthIdentityAssertionContext.class, OAuthIdentityAssertionIssuerHint.class
 		});
 		exerciseExportedTypes("com.revetsec.oidc", new Class<?>[] {
 			OidcProviderMetadataParseResult.Rejected.class
@@ -907,7 +958,9 @@ public final class PackagedConsumer {
 			SamlAuthenticationResult.Rejected.class, SamlAuthenticationResult.StatusCode.class,
 			SamlAuthenticationResult.StatusReceived.class, SamlAuthenticationResult.Succeeded.class,
 			SamlAuthenticationResult.Unavailable.class, SamlIdentityProvider.Builder.class,
-			SamlIdentityProviderMetadataResult.Parsed.class, SamlIdentityProviderMetadataResult.Rejected.class,
+			SamlIdentityProviderMetadata.Endpoint.class, SamlIdentityProviderMetadata.EndpointProblem.class,
+			SamlIdentityProviderMetadataResult.Parsed.class, SamlIdentityProviderMetadataResult.Reason.class,
+			SamlIdentityProviderMetadataResult.Rejected.class,
 			SamlIdentityProviderMetadataResult.Unavailable.class, SamlLogoutPostResult.Prepared.class,
 			SamlLogoutPostResult.Rejected.class, SamlLogoutPostResult.Unavailable.class,
 			SamlLogoutRedirectResult.Prepared.class, SamlLogoutRedirectResult.Rejected.class,
@@ -985,7 +1038,7 @@ public final class PackagedConsumer {
 		});
 		exerciseExportedTypes("com.revetsec.webauthn", new Class<?>[] {
 			WebAuthnAccountDisableResult.Disabled.class, WebAuthnAccountDisableResult.Indeterminate.class,
-			WebAuthnAccountDisableResult.Unavailable.class, WebAuthnAuthentication.Kind.class,
+			WebAuthnAccountDisableResult.Unavailable.class,
 			WebAuthnAuthenticationRequestResult.Indeterminate.class, WebAuthnAuthenticationRequestResult.Prepared.class,
 			WebAuthnAuthenticationRequestResult.Rejected.class, WebAuthnAuthenticationRequestResult.Unavailable.class,
 			WebAuthnAuthenticationResult.Indeterminate.class, WebAuthnAuthenticationResult.Rejected.class,
@@ -1038,7 +1091,7 @@ public final class PackagedConsumer {
     @Override public @NonNull OAuthStoreCommitReceipt commit(@NonNull OAuthStoreTransaction transaction,@NonNull Duration budget){throw new AssertionError("build touched store");}
    }).signingKeys(provider).stateSealer(StateSealer.withActiveKey(SealingKey.fromBase64("consumer-issuer",Base64.getEncoder().encodeToString(sealBytes))).build())
    .resources(Map.of("https://resource.example/mcp",Set.of("read"))).grantPolicy((context,budget)->OAuthAuthorizationDecision.deniedInstance()).clock(Clock.fixed(NOW,ZoneOffset.UTC)).build();
-  require(server.getIssuer().equals(ISSUER) && server.getTokenEndpoint().toString().equals(ISSUER+"/token") && server.getAuthorizationEndpoint()!=null
+  require(server.getIssuer().equals(ISSUER) && server.getTokenEndpoint().toString().equals(ISSUER+"/token") && server.getAuthorizationEndpoint().orElseThrow().toString().equals(ISSUER+"/authorize")
    && server.getJwksEndpoint()!=null && server.getRevocationEndpoint().isEmpty() && server.getIntrospectionEndpoint().isEmpty(),"public issuer builder/getters without I/O");
   require(server.metadataResponse("GET").getStatusCode()==200 && server.jwksResponse("HEAD").getStatusCode()==200,"public metadata/JWKS endpoints");
   require(server.tokenResult("GET",null,new byte[0],Map.of()) instanceof OAuthTokenResult.Rejected,"public bounded method result");
@@ -1046,6 +1099,9 @@ public final class PackagedConsumer {
 	}
 
 	private static void exerciseIssuerApplicationContracts() {
+		java.util.function.Function<OAuthIssuerClientAccessTokenResult.Succeeded, String> checkedClientAccessor =
+				OAuthIssuerClientAccessTokenResult.Succeeded::getClientId;
+		require(checkedClientAccessor != null, "machine token client accessor");
 		java.util.function.Function<OAuthIssuerAccessTokenResult.Succeeded, String> checkedGrantAccessor =
 				OAuthIssuerAccessTokenResult.Succeeded::getGrantValue;
 		String resource = "https://resource.example/mcp";
@@ -1066,6 +1122,37 @@ public final class PackagedConsumer {
 				|| OAuthServerClientAuthentication.publicClientInstance() == authentication || policy == null
 				|| checkedGrantAccessor == null)
 			throw new IllegalStateException("Issuer application contracts did not retain configuration.");
+		exerciseIdentityAssertions(resource);
+	}
+
+	/** Exercises client keys and the identity assertion contracts, which only configuration and the issuer itself create. */
+	private static void exerciseIdentityAssertions(@NonNull String resource) {
+		// The public example key of RFC 7515, Appendix A.3.
+		StaticJwksSource keys = StaticJwksSource.fromJwks(parsedJwks(Jwks.fromJsonResult("{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\","
+				+ "\"x\":\"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\",\"y\":\"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"}]}")));
+		OAuthServerClientRegistration client = OAuthServerClientRegistration.withClientId("key-client").configurationVersion("v1")
+				.authentication(OAuthServerClientAuthentication.fromJwksSource(keys)).redirectUris(List.of(URI.create("https://client.example/callback")))
+				.allowedScopesByResource(Map.of(resource, Set.of("read"))).identityAssertionPermitted(true).build();
+		OAuthIdentityAssertionIssuer.Builder connection = OAuthIdentityAssertionIssuer.withIssuer("https://idp.example");
+		OAuthIdentityAssertionIssuer trusted = connection.connectionId("customer").tenant("tenant").audienceTenant("workspace").jwksSource(keys)
+				.allowedAlgorithms(Set.of(JwsAlgorithm.ES256)).build();
+		OAuthIdentityAssertionAuthorizer authorizer = new OAuthIdentityAssertionAuthorizer() {
+			@Override public @NonNull Optional<@NonNull OAuthIdentityAssertionIssuer> findIssuer(@NonNull OAuthIdentityAssertionIssuerHint hint, @NonNull Duration remainingTime) {
+				return hint.getIssuer().equals(trusted.getIssuer()) ? Optional.of(trusted) : Optional.empty();
+			}
+			@Override public @NonNull OAuthAuthorizationDecision authorizeIdentityAssertion(@NonNull OAuthIdentityAssertionContext context, @NonNull Duration remainingTime) {
+				return OAuthAuthorizationDecision.withSubject(context.getConnectionId() + ":" + context.getSubject())
+						.authorizedScopesByResource(Map.of(context.getResource(), context.getScopes())).build();
+			}
+		};
+		OAuthIdentityAssertionPolicy.Builder policyBuilder = OAuthIdentityAssertionPolicy.withAuthorizer(authorizer);
+		OAuthIdentityAssertionPolicy policy = policyBuilder.maximumAssertionLifetime(Duration.ofMinutes(5)).build();
+		require(client.isIdentityAssertionPermitted() && trusted.getConnectionId().equals("customer") && OAuthIdentityAssertionIssuer.fromIssuerAndConnectionId("https://idp.example", "other").getTenant().isEmpty()
+				&& trusted.getAllowedAlgorithms().equals(Set.of(JwsAlgorithm.ES256))
+				&& policy.getEnabled() && policy.getAuthorizer().orElseThrow() == authorizer && !OAuthIdentityAssertionPolicy.disabledInstance().getEnabled(),
+				"identity assertion configuration");
+		require(OAuthAuthorizationServer.withIssuer(ISSUER).clientAssertionAlgorithms(Set.of(JwsAlgorithm.ES256)).identityAssertionPolicy(policy) != null,
+				"issuer settings for client keys and identity assertions");
 	}
 	private static void exerciseIssuerStorageCarriers() {
   String nonce = "A".repeat(43);
@@ -1282,6 +1369,9 @@ public final class PackagedConsumer {
         String accessCompact=signRs256(header.replace("JWT","at+jwt"),accessClaims,keyPair);
         JwtAccessTokenValidator.Builder accessBuilder=JwtAccessTokenValidator.withIssuer(ISSUER).expectedAudiences(Set.of(AUDIENCE)).jwksSource(source).clock(Clock.fixed(NOW,ZoneOffset.UTC)).observer(AccessTokenObserver.disabledInstance());
         AccessTokenValidator access=accessBuilder.build();((JwtAccessTokenValidator)access).warmUp();
+        DpopAccessTokenValidator dpop=DpopAccessTokenValidator.withAccessTokenValidator(access).publicBaseUri(URI.create("https://api.example.com")).replayCache(InMemoryDpopReplayCache.fromLimit(16)).build();
+        require(dpop.validateResult("GET","/items",List.of(),List.of())instanceof DpopAccessTokenResult.NotPresented,"DPoP request without a credential");
+        require(DpopChallenge.withAlgorithms(dpop.getAllowedAlgorithms()).error(DpopError.INVALID_DPOP_PROOF).build().getHeaderValue().startsWith("DPoP "),"DPoP challenge");
         AccessTokenValidationResult accessResult=access.validateResult(parsedBearer(BearerToken.fromAuthorizationHeaderValuesResult(List.of("Bearer "+accessCompact))));
         require(accessResult instanceof AccessTokenValidationResult.Succeeded,"packaged access-token validation");VerifiedAccessToken proof=((AccessTokenValidationResult.Succeeded)accessResult).getAccessToken();
         require(proof.getIssuer().equals(ISSUER)&&proof.getSubject().equals(Optional.of("user-1"))&&proof.getClientId().equals(Optional.of("app"))&&proof.getScopes().equals(Set.of("openid"))&&proof.getAudiences().equals(List.of(AUDIENCE))&&proof.getExpiresAt().isPresent()&&proof.getClaims().find("jti").map(com.revetsec.json.JsonString.class::cast).map(com.revetsec.json.JsonString::getValue).equals(Optional.of("id")),"checked access-token getters");
@@ -1724,6 +1814,15 @@ public final class PackagedConsumer {
 		ClientAuthentication authentication = authenticationBuilder.audience(ClientAssertionAudience.TOKEN_ENDPOINT).audience(null)
 				.assertionLifetime(Duration.ofSeconds(1)).assertionLifetime(null).build();
 		require(ClientAuthentication.fromPrivateKeyJwt(provider) != null && !authentication.toString().contains(KEY_ID), "assertion factories and redaction");
+		ClientAssertionProvider platform = remaining -> "header.claims.signature";
+		ClientAuthentication supplied = ClientAuthentication.fromClientAssertion(platform, ISSUER);
+		require(platform.getClientAssertion(Duration.ofSeconds(1)).equals("header.claims.signature")
+				&& !supplied.toString().contains("header"), "platform-issued assertion factory and redaction");
+		TokenExchangeRequest exchange = TokenExchangeRequest.withSubjectToken(SecurityToken.fromValue(SecurityTokenType.idTokenInstance(), "presented"))
+				.requestedTokenType(SecurityTokenType.accessTokenInstance()).audiences(List.of("orders-api")).build();
+		require(exchange.getSubjectToken().getType().equals(SecurityTokenType.idTokenInstance())
+				&& exchange.getAudiences().equals(List.of("orders-api")) && !exchange.toString().contains("presented"),
+				"token exchange request getters and redaction");
 		AuthorizationServerMetadata role = AuthorizationServerMetadata.withIssuer(ISSUER).authorizationEndpoint(URI.create(ISSUER+"/a"))
 				.tokenEndpoint(URI.create(ISSUER+"/t")).tokenEndpointAuthMethodsSupported(Set.of("private_key_jwt"))
 				.tokenEndpointAuthSigningAlgValuesSupported(Set.of("PS256")).revocationEndpointAuthMethodsSupported(Set.of("private_key_jwt"))

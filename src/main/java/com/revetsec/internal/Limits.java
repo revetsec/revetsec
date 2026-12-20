@@ -40,7 +40,8 @@ import static java.util.Objects.requireNonNull;
  * bounds the magnitude of the adjusted decimal exponent.
  * <p>
  * <strong>Zero</strong> is permitted by the following rows: {@link #JWKS_MAXIMUM_STALENESS} (never serve a stale key
- * set), {@link #CLIENT_CREDENTIALS_RENEW_BEFORE} (renew only at expiry) and {@link #JOSE_CLOCK_SKEW} (compare times
+ * set), {@link #DISCOVERY_MAXIMUM_STALENESS} (never serve a stale discovery document),
+ * {@link #CLIENT_CREDENTIALS_RENEW_BEFORE} (renew only at expiry) and {@link #JOSE_CLOCK_SKEW} (compare times
  * exactly), and {@link #CIMD_MAXIMUM_FRESHNESS} (never reuse metadata). {@link #AS_CLOCK_SKEW} and {@link #AS_PUBLIC_METADATA_HTTP_CACHE_MAX_AGE} also permit zero. Every other row rejects zero and negative values.
  * <p>
  * <strong>Internal rows.</strong> The JSON structural rows other than {@link #SCIM_JSON_NODES} are fixed in 1.0.0:
@@ -81,15 +82,15 @@ public final class Limits {
 			256 * KIB, 16 * KIB, 4 * MIB);
 
 	/**
-	 * Response body of a JWKS request: 256 KiB [16 KiB, 4 MiB].
+	 * Response body of a JWKS request: 1 MiB [16 KiB, 4 MiB]. Microsoft Bot Framework publishes about 783 KB.
 	 */
 	public static final Limit JWKS_RESPONSE_BODY_SIZE = Limit.fromAmounts("JWKS response body size", Unit.BYTES,
-			256 * KIB, 16 * KIB, 4 * MIB);
+			MIB, 16 * KIB, 4 * MIB);
 
 	/**
-	 * Keys in one JWKS: 100 [1, 1,000].
+	 * Keys in one JWKS: 500 [1, 1,000]. Microsoft Bot Framework publishes 222.
 	 */
-	public static final Limit JWKS_KEY_COUNT = Limit.fromAmounts("JWKS key count", Unit.COUNT, 100, 1, 1_000);
+	public static final Limit JWKS_KEY_COUNT = Limit.fromAmounts("JWKS key count", Unit.COUNT, 500, 1, 1_000);
 
 	/**
 	 * Body of a non-2xx response: 16 KiB [1 KiB, 64 KiB]. A larger or encoded error body is dropped unread and the
@@ -193,9 +194,30 @@ public final class Limits {
 	public static final Limit BEARER_CREDENTIAL_SIZE = Limit.fromAmounts("Bearer credential size", Unit.BYTES,
 			64 * KIB, 8 * KIB, MIB);
 
-	/** Maximum rendered WWW-Authenticate Bearer field size, including escaping. */
+	/** Maximum rendered WWW-Authenticate Bearer or DPoP field size, including escaping. */
 	public static final Limit BEARER_CHALLENGE_SIZE = Limit.fromAmounts("Bearer challenge size", Unit.BYTES,
 			8 * KIB, KIB, 64 * KIB);
+
+	// DPoP proofs (RFC 9449)
+
+	/**
+	 * One DPoP proof: 8 KiB [2 KiB, 64 KiB]. A proof signed with ML-DSA-65 or ML-DSA-87 carries a key and a signature
+	 * that do not fit in the default.
+	 */
+	public static final Limit DPOP_PROOF_SIZE = Limit.fromAmounts("DPoP proof size", Unit.BYTES, 8 * KIB, 2 * KIB,
+			64 * KIB);
+
+	/**
+	 * How far a DPoP proof's {@code iat} may lie from the current time, in either direction: 60 s [10 s, 5 min].
+	 */
+	public static final Limit DPOP_PROOF_WINDOW = Limit.fromDurations("DPoP proof window", Duration.ofSeconds(60),
+			Duration.ofSeconds(10), Duration.ofMinutes(5));
+
+	/**
+	 * Live entries in the in-memory DPoP replay cache: 65,536 [1, 1,000,000].
+	 */
+	public static final Limit DPOP_REPLAY_CACHE_ENTRIES = Limit.fromAmounts("DPoP replay cache entries", Unit.COUNT,
+			65_536, 1, 1_000_000);
 
 	// SAML and XML
 
@@ -234,6 +256,13 @@ public final class Limits {
 	 */
 	public static final Limit SAML_METADATA_SIZE = Limit.fromAmounts("SAML metadata size", Unit.BYTES, MIB, 64 * KIB,
 			8 * MIB);
+
+	/**
+	 * Identifier scopes approved for one IdP connection or read from its metadata: 2,048 [32, 2,048]. One IdP that serves
+	 * many organizations can list more than a thousand.
+	 */
+	public static final Limit SAML_IDENTIFIER_SCOPES = Limit.fromAmounts("SAML identifier scope count", Unit.COUNT, 2_048,
+			32, 2_048);
 
 	/**
 	 * An inflated Redirect-binding payload (SLO, M8b; gate 15): 64 KiB [4 KiB, 256 KiB].
@@ -471,6 +500,13 @@ public final class Limits {
 	public static final Limit DISCOVERY_COOLDOWN = Limit.fromDurations(
 			"Discovery cooldown", Duration.ofSeconds(30), Duration.ofSeconds(1), Duration.ofMinutes(10));
 
+	/**
+	 * How long an expired discovery document may still be served while refetches fail: 12 h [0, 24 h]. Zero never
+	 * serves an expired document.
+	 */
+	public static final Limit DISCOVERY_MAXIMUM_STALENESS = Limit.fromDurations("Discovery maximum staleness",
+			Duration.ofHours(12), Duration.ZERO, Duration.ofHours(24));
+
 	// Client credentials (G5-3)
 
 	/**
@@ -502,6 +538,12 @@ public final class Limits {
 	public static final Limit CLIENT_ASSERTION_LIFETIME = Limit.fromDurations("Client assertion lifetime",
 			Duration.ofSeconds(60), Duration.ofSeconds(1), Duration.ofSeconds(300));
 
+	/**
+	 * The longest client assertion accepted from a {@code ClientAssertionProvider}, and the largest file read for one:
+	 * 64 KiB, fixed. Platforms issue tokens of a few KiB, so the limit only bounds a wrong value or file.
+	 */
+	public static final Limit SUPPLIED_CLIENT_ASSERTION_SIZE = Limit.fromAmounts("Supplied client assertion size",
+			Unit.BYTES, 64 * KIB, 64 * KIB, 64 * KIB);
 
 	// Opt-in issuer client metadata limits.
 	/** Opt-in CIMD maximum document bytes: default 5120, inclusive interval [1024, 5120]. */
@@ -514,6 +556,10 @@ public final class Limits {
 	public static final Limit CIMD_MAXIMUM_CONCURRENT_FETCHES = Limit.fromAmounts("CIMD maximum concurrent fetches", Unit.COUNT, 8, 1, 64);
 	/** Opt-in CIMD maximum resolved addresses: default 16, inclusive interval [1, 64]. */
 	public static final Limit CIMD_MAXIMUM_RESOLVED_ADDRESSES = Limit.fromAmounts("CIMD maximum resolved addresses", Unit.COUNT, 16, 1, 64);
+	/** Opt-in CIMD key set bytes, for a document's jwks_uri: a fixed 64 KiB cap. */
+	public static final Limit CIMD_KEY_SET_BYTES = Limit.fromAmounts("CIMD key set bytes", Unit.BYTES, 65536, 65536, 65536);
+	/** Opt-in CIMD cached key sets, one for each jwks_uri: a fixed cap of 128, beyond which the least recently used one is dropped. */
+	public static final Limit CIMD_CACHED_KEY_SETS = Limit.fromAmounts("CIMD cached key sets", Unit.COUNT, 128, 128, 128);
 
 	// Approved AS1 issuer rows; consumers are internal until the public server builder is wired.
 	/** Issuer authorizationInteractionLifetime: default Duration.ofMinutes(15), inclusive interval [Duration.ofMinutes(1), Duration.ofHours(1)]. */
@@ -522,6 +568,18 @@ public final class Limits {
 	public static final Limit AS_AUTHORIZATION_CODE_LIFETIME = Limit.fromDurations("Issuer authorizationCodeLifetime", Duration.ofMinutes(2), Duration.ofSeconds(30), Duration.ofMinutes(10));
 	/** Issuer accessTokenLifetime: default Duration.ofMinutes(5), inclusive interval [Duration.ofSeconds(30), Duration.ofMinutes(15)]. */
 	public static final Limit AS_ACCESS_TOKEN_LIFETIME = Limit.fromDurations("Issuer accessTokenLifetime", Duration.ofMinutes(5), Duration.ofSeconds(30), Duration.ofMinutes(15));
+	/** Issuer clientAccessTokenLifetime, for tokens that a client gets for itself: default Duration.ofMinutes(90), inclusive interval [Duration.ofMinutes(5), Duration.ofHours(6)]. */
+	public static final Limit AS_CLIENT_ACCESS_TOKEN_LIFETIME = Limit.fromDurations("Issuer clientAccessTokenLifetime", Duration.ofMinutes(90), Duration.ofMinutes(5), Duration.ofHours(6));
+	/** How far ahead a client assertion may expire at the issuer: a fixed cap of one hour. Clients choose shorter lifetimes themselves. */
+	public static final Limit AS_CLIENT_ASSERTION_LIFETIME = Limit.fromDurations("Issuer client assertion lifetime", Duration.ofHours(1), Duration.ofHours(1), Duration.ofHours(1));
+	/** How long an identity assertion may be valid, from its iat to its exp: default Duration.ofMinutes(10), inclusive interval [Duration.ofMinutes(1), Duration.ofHours(1)]. */
+	public static final Limit AS_IDENTITY_ASSERTION_LIFETIME = Limit.fromDurations("Issuer identity assertion lifetime", Duration.ofMinutes(10), Duration.ofMinutes(1), Duration.ofHours(1));
+	/** Identity providers whose discovery document and keys the issuer keeps: default 256, inclusive interval [1, 4096]. Beyond it the least recently used one is dropped. */
+	public static final Limit AS_IDENTITY_ISSUER_CACHE_ENTRIES = Limit.fromAmounts("Issuer identity provider cache entries", Unit.COUNT, 256, 1, 4096);
+	/** Active fetches from identity providers: default 8, inclusive interval [1, 64]. */
+	public static final Limit AS_IDENTITY_ISSUER_CONCURRENT_FETCHES = Limit.fromAmounts("Issuer identity provider concurrent fetches", Unit.COUNT, 8, 1, 64);
+	/** A discovery document or key set of an identity provider: a fixed 64 KiB cap. */
+	public static final Limit AS_IDENTITY_ISSUER_RESPONSE_BYTES = Limit.fromAmounts("Issuer identity provider response bytes", Unit.BYTES, 65536, 65536, 65536);
 	/** Issuer refreshTokenIdleLifetime: default Duration.ofHours(24), inclusive interval [Duration.ofMinutes(5), Duration.ofDays(7)]. */
 	public static final Limit AS_REFRESH_TOKEN_IDLE_LIFETIME = Limit.fromDurations("Issuer refreshTokenIdleLifetime", Duration.ofHours(24), Duration.ofMinutes(5), Duration.ofDays(7));
 	/** Issuer refreshTokenAbsoluteLifetime: default Duration.ofDays(7), inclusive interval [Duration.ofHours(1), Duration.ofDays(30)]. */
@@ -561,6 +619,18 @@ public final class Limits {
 	/** Issuer maximumSubjectLength: default 255, inclusive interval [16, 1024]. */
 	public static final Limit AS_MAXIMUM_SUBJECT_LENGTH = Limit.fromAmounts("Issuer maximumSubjectLength", Unit.CHARACTERS, 255, 16, 1024);
 
+	// Importing authenticator-app secrets
+
+	/** Bytes in an imported TOTP secret: at least 16, or 10 where the application allows a short one, at most 64. */
+	public static final Limit TOTP_IMPORTED_SECRET_BYTES = Limit.fromAmounts("Imported TOTP secret bytes", Unit.BYTES, 16, 10, 64);
+	/** Characters in the Base32 text of an imported TOTP secret: 256 [16, 256]. */
+	public static final Limit TOTP_IMPORTED_SECRET_CHARACTERS = Limit.fromAmounts("Imported TOTP secret characters", Unit.CHARACTERS, 256, 16, 256);
+
+	// Passkeys
+
+	/** Age of a sealed passkey sign-in that waits for another factor, counted from the sign-in: fixed at 10 min. */
+	public static final Limit WEBAUTHN_SEALED_SIGN_IN_AGE = Limit.fromDurations("WebAuthn sealed sign-in age", Duration.ofMinutes(10), Duration.ofMinutes(10), Duration.ofMinutes(10));
+
 	private static final List<Limit> ALL = List.of(
 			HTTP_RESPONSE_BODY_SIZE,
 			JWKS_RESPONSE_BODY_SIZE,
@@ -581,12 +651,16 @@ public final class Limits {
 			AUTHORIZATION_RESPONSE_QUERY_SIZE,
 			BEARER_CREDENTIAL_SIZE,
 			BEARER_CHALLENGE_SIZE,
+			DPOP_PROOF_SIZE,
+			DPOP_PROOF_WINDOW,
+			DPOP_REPLAY_CACHE_ENTRIES,
 			SAML_RESPONSE_DECODED_SIZE,
 			XML_DEPTH,
 			XML_ATTRIBUTES_PER_ELEMENT,
 			XML_ELEMENTS,
 			XML_NAME_LENGTH,
 			SAML_METADATA_SIZE,
+			SAML_IDENTIFIER_SCOPES,
 			SAML_REDIRECT_INFLATED_SIZE,
 			SAML_REDIRECT_PARAMETER_SIZE,
 			SCIM_BODY_SIZE,
@@ -636,13 +710,20 @@ public final class Limits {
 			DISCOVERY_DEFAULT_TIME_TO_LIVE,
 			DISCOVERY_MAXIMUM_TIME_TO_LIVE,
 			DISCOVERY_COOLDOWN,
+			DISCOVERY_MAXIMUM_STALENESS,
 			CLIENT_CREDENTIALS_FALLBACK_CACHE_DURATION,
 			CLIENT_CREDENTIALS_MAXIMUM_CACHE_DURATION,
 			CLIENT_CREDENTIALS_RENEW_BEFORE,
-			CLIENT_ASSERTION_LIFETIME, CIMD_MAXIMUM_DOCUMENT_BYTES, CIMD_MAXIMUM_CACHE_ENTRIES, CIMD_MAXIMUM_FRESHNESS, CIMD_MAXIMUM_CONCURRENT_FETCHES, CIMD_MAXIMUM_RESOLVED_ADDRESSES,
+			CLIENT_ASSERTION_LIFETIME, SUPPLIED_CLIENT_ASSERTION_SIZE, CIMD_MAXIMUM_DOCUMENT_BYTES, CIMD_MAXIMUM_CACHE_ENTRIES, CIMD_MAXIMUM_FRESHNESS, CIMD_MAXIMUM_CONCURRENT_FETCHES, CIMD_MAXIMUM_RESOLVED_ADDRESSES, CIMD_KEY_SET_BYTES, CIMD_CACHED_KEY_SETS,
 			AS_AUTHORIZATION_INTERACTION_LIFETIME,
 			AS_AUTHORIZATION_CODE_LIFETIME,
 			AS_ACCESS_TOKEN_LIFETIME,
+			AS_CLIENT_ACCESS_TOKEN_LIFETIME,
+			AS_CLIENT_ASSERTION_LIFETIME,
+			AS_IDENTITY_ASSERTION_LIFETIME,
+			AS_IDENTITY_ISSUER_CACHE_ENTRIES,
+			AS_IDENTITY_ISSUER_CONCURRENT_FETCHES,
+			AS_IDENTITY_ISSUER_RESPONSE_BYTES,
 			AS_REFRESH_TOKEN_IDLE_LIFETIME,
 			AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME,
 			AS_CLOCK_SKEW,
@@ -661,7 +742,10 @@ public final class Limits {
 			AS_MAXIMUM_SCOPE_LENGTH,
 			AS_MAXIMUM_STATE_LENGTH,
 			AS_MAXIMUM_CLIENT_ID_LENGTH,
-			AS_MAXIMUM_SUBJECT_LENGTH);
+			AS_MAXIMUM_SUBJECT_LENGTH,
+			TOTP_IMPORTED_SECRET_BYTES,
+			TOTP_IMPORTED_SECRET_CHARACTERS,
+			WEBAUTHN_SEALED_SIGN_IN_AGE);
 
 	private Limits() {
 		// Constants and static helpers only.

@@ -30,15 +30,18 @@ import java.util.List;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Bounded account credential index for enrollment exclusion and listing. This lists active IDs;
+ * Bounded account credential index for enrollment exclusion, second-factor requests and listing. This lists active
+ * IDs with their transport hints;
  * removal must leave a revoked credential tombstone at the credential key so an ID is never
  * reassigned. Index changes, credential changes and account fence predicates share one commit.
  */
 @Immutable
 final class WebAuthnCredentialIndex {
     static final int MAXIMUM_CREDENTIALS = 64;
-    private static final int VERSION = 1;
-    private static final int MAXIMUM_PAYLOAD_BYTES = 3 + 64 + MAXIMUM_CREDENTIALS * (2 + 1_023);
+    static final int VERSION = 2;
+    /** Bytes before each credential ID: its length and its transports. */
+    static final int ENTRY_HEADER_BYTES = 3;
+    static final int MAXIMUM_PAYLOAD_BYTES = 3 + 64 + MAXIMUM_CREDENTIALS * (ENTRY_HEADER_BYTES + 1_023);
     private static final @NonNull Instant PERMANENT = Instant.ofEpochSecond(Instant.MAX.getEpochSecond());
 
     private final @NonNull String namespace;
@@ -63,18 +66,18 @@ final class WebAuthnCredentialIndex {
         byte[] handle = state.userHandle();
         WebAuthnStoreKey key = WebAuthnStoreKey.forAccountCredentialIndex(
                 this.namespace, this.relyingPartyId, handle);
-        List<byte[]> ids = state.credentialIds();
+        List<Entry> entries = state.entries();
         int length = 3 + handle.length;
-        for (byte[] id : ids) length += 2 + id.length;
+        for (Entry entry : entries) length += ENTRY_HEADER_BYTES + entry.credentialId.length;
         byte[] payload = new byte[length];
         try {
             ByteBuffer writer = ByteBuffer.wrap(payload);
-            writer.put((byte) VERSION).put((byte) handle.length).put((byte) ids.size()).put(handle);
-            for (byte[] id : ids) writer.putShort((short) id.length).put(id);
+            writer.put((byte) VERSION).put((byte) handle.length).put((byte) entries.size()).put(handle);
+            for (Entry entry : entries) writer.putShort((short) entry.credentialId.length)
+                    .put((byte) entry.transports).put(entry.credentialId);
             return new Encoded(key, this.records.sealEntity(key, payload, PERMANENT, floor));
         } finally {
             Arrays.fill(handle, (byte) 0);
-            for (byte[] id : ids) Arrays.fill(id, (byte) 0);
             Arrays.fill(payload, (byte) 0);
         }
     }
@@ -95,89 +98,96 @@ final class WebAuthnCredentialIndex {
             int handleLength = reader.get() & 0xff;
             int count = reader.get() & 0xff;
             if (handleLength < 1 || handleLength > 64 || count > MAXIMUM_CREDENTIALS
-                    || reader.remaining() < handleLength + count * 3)
+                    || reader.remaining() < handleLength + count * (ENTRY_HEADER_BYTES + 1))
                 throw new WebAuthnRecordException();
             byte[] handle = new byte[handleLength];
             reader.get(handle);
-            List<byte[]> ids = new ArrayList<>(count);
+            List<Entry> entries = new ArrayList<>(count);
             try {
                 byte[] previous = null;
                 for (int index = 0; index < count; index++) {
-                    if (reader.remaining() < 2) throw new WebAuthnRecordException();
+                    if (reader.remaining() < ENTRY_HEADER_BYTES) throw new WebAuthnRecordException();
                     int idLength = Short.toUnsignedInt(reader.getShort());
-                    if (idLength < 1 || idLength > 1_023 || reader.remaining() < idLength)
+                    int transports = reader.get() & 0xff;
+                    if (!WebAuthnTransports.isValid(transports) || idLength < 1 || idLength > 1_023 || reader.remaining() < idLength)
                         throw new WebAuthnRecordException();
                     byte[] id = new byte[idLength];
                     reader.get(id);
                     if (previous != null && Arrays.compareUnsigned(previous, id) >= 0)
                         throw new WebAuthnRecordException();
-                    ids.add(id);
+                    entries.add(new Entry(id, transports));
                     previous = id;
                 }
                 if (reader.hasRemaining() || !key.equals(WebAuthnStoreKey.forAccountCredentialIndex(
                         this.namespace, this.relyingPartyId, handle)))
                     throw new WebAuthnRecordException();
-                return new State(handle, ids);
+                return new State(handle, entries);
             } finally {
                 Arrays.fill(handle, (byte) 0);
-                for (byte[] id : ids) Arrays.fill(id, (byte) 0);
             }
         } catch (IllegalArgumentException failure) {
             throw new WebAuthnRecordException();
         } finally { Arrays.fill(payload, (byte) 0); }
     }
 
+    /** One credential of the account. Transports are a hint for the browser, see {@link WebAuthnTransports}. */
+    @Immutable
+    static final class Entry {
+        private final byte @NonNull [] credentialId;
+        private final int transports;
+
+        Entry(byte @NonNull [] credentialId, int transports) {
+            if (credentialId.length < 1 || credentialId.length > 1_023 || !WebAuthnTransports.isValid(transports))
+                throw new IllegalArgumentException("Invalid WebAuthn credential index");
+            this.credentialId = credentialId.clone();
+            this.transports = transports;
+        }
+
+        byte @NonNull [] credentialId() { return this.credentialId.clone(); }
+        int transports() { return this.transports; }
+        @Override public @NonNull String toString() { return "Entry{id=<redacted>}"; }
+    }
+
     @Immutable
     static final class State {
         private final byte @NonNull [] userHandle;
-        private final byte @NonNull [][] credentialIds;
+        private final @NonNull List<@NonNull Entry> entries;
 
-        private State(byte @NonNull [] userHandle, @NonNull List<byte @NonNull []> ids) {
+        State(byte @NonNull [] userHandle, @NonNull List<@NonNull Entry> entries) {
             requireNonNull(userHandle);
-            if (userHandle.length < 1 || userHandle.length > 64 || ids.size() > MAXIMUM_CREDENTIALS)
+            if (userHandle.length < 1 || userHandle.length > 64 || entries.size() > MAXIMUM_CREDENTIALS)
                 throw new IllegalArgumentException("Invalid WebAuthn credential index");
-            this.userHandle = userHandle.clone();
-            this.credentialIds = new byte[ids.size()][];
-            byte[] previous = null;
-            for (int index = 0; index < ids.size(); index++) {
-                byte[] id = requireNonNull(ids.get(index));
-                if (id.length < 1 || id.length > 1_023
-                        || (previous != null && Arrays.compareUnsigned(previous, id) >= 0))
+            for (int index = 1; index < entries.size(); index++)
+                if (Arrays.compareUnsigned(entries.get(index - 1).credentialId, entries.get(index).credentialId) >= 0)
                     throw new IllegalArgumentException("Invalid WebAuthn credential index");
-                this.credentialIds[index] = id.clone();
-                previous = id;
-            }
+            this.userHandle = userHandle.clone();
+            this.entries = List.copyOf(entries);
         }
 
         byte @NonNull [] userHandle() { return this.userHandle.clone(); }
+        @NonNull List<@NonNull Entry> entries() { return this.entries; }
         @NonNull List<byte @NonNull []> credentialIds() {
-            List<byte[]> copy = new ArrayList<>(this.credentialIds.length);
-            for (byte[] id : this.credentialIds) copy.add(id.clone());
-            return List.copyOf(copy);
+            return this.entries.stream().map(Entry::credentialId).toList();
         }
-        int size() { return this.credentialIds.length; }
+        int size() { return this.entries.size(); }
         boolean contains(byte @NonNull [] id) {
             requireNonNull(id);
-            for (byte[] candidate : this.credentialIds)
-                if (Arrays.equals(candidate, id)) return true;
-            return false;
+            return this.entries.stream().anyMatch(entry -> Arrays.equals(entry.credentialId, id));
         }
-        @NonNull State withAdded(byte @NonNull [] id) {
+        @NonNull State withAdded(byte @NonNull [] id, int transports) {
             requireNonNull(id);
-            if (this.credentialIds.length == MAXIMUM_CREDENTIALS || id.length < 1 || id.length > 1_023
-                    || contains(id)) throw new IllegalArgumentException("Cannot add credential ID");
-            List<byte[]> ids = credentialIds();
-            ids = new ArrayList<>(ids);
-            ids.add(id.clone());
-            ids.sort(Arrays::compareUnsigned);
-            return new State(this.userHandle, ids);
+            if (this.entries.size() == MAXIMUM_CREDENTIALS || contains(id))
+                throw new IllegalArgumentException("Cannot add credential ID");
+            List<Entry> updated = new ArrayList<>(this.entries);
+            updated.add(new Entry(id, transports));
+            updated.sort((left, right) -> Arrays.compareUnsigned(left.credentialId, right.credentialId));
+            return new State(this.userHandle, updated);
         }
         @NonNull State without(byte @NonNull [] id) {
             requireNonNull(id);
             if (!contains(id)) throw new IllegalArgumentException("Credential ID absent");
-            List<byte[]> ids = new ArrayList<>(credentialIds());
-            ids.removeIf(candidate -> Arrays.equals(candidate, id));
-            return new State(this.userHandle, ids);
+            return new State(this.userHandle, this.entries.stream()
+                    .filter(entry -> !Arrays.equals(entry.credentialId, id)).toList());
         }
         @Override public @NonNull String toString() { return "CredentialIndex{ids=<redacted>}"; }
     }

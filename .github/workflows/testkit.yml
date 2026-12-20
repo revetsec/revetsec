@@ -1,0 +1,69 @@
+name: Test kit
+
+on:
+  push:
+    branches: [main, develop, 'feature/**', 'release/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  testkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '27']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: ${{ matrix.java }}
+          cache-jdk: true
+
+      - name: Locate Maven repository
+        id: maven
+        run: printf 'repository=%s\n' "$HOME/.m2/repository" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
+            setup-java-${{ runner.os }}-x64-maven-
+
+      - &exclude-revetsec
+        name: Keep locally built Revetsec artifacts out of the dependency cache
+        shell: bash
+        run: |
+          repository="$HOME/.m2/repository"
+          mkdir -p "$repository"
+          if [[ -d "$repository/com/revetsec" ]]; then
+            mv "$repository/com/revetsec" "$(mktemp -d)/"
+          fi
+      - name: Install core, then test and install the kit
+        run: |
+          mvn -B -ntp -Dmaven.javadoc.skip=true -Dmaven.test.skip=true install
+          mvn -B -ntp -f testkit/pom.xml install
+      - name: Check the installed POMs
+        run: |
+          version=$(python3 -B -c "from pathlib import Path; from verification.examples.artifact_names import project_version; print(project_version(Path('testkit/pom.xml')))")
+          for artifact in revetsec revetsec-testkit; do
+            python3 verification/verify-published-pom.py \
+              "$HOME/.m2/repository/com/revetsec/$artifact/$version/$artifact-$version.pom" --expect "com.revetsec:$artifact:$version"
+          done
+      - name: Run the packaged consumer on the class path
+        run: mvn -B -ntp -f testkit/consumer/pom.xml test
+      - name: Run the packaged consumer in a named Java module
+        run: sh testkit/consumer/test-module-path.sh
+
+      - *exclude-revetsec

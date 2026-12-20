@@ -1,0 +1,7 @@
+{
+  "polls": [
+    {"status": 200, "contentType": "application/json; charset=utf-8", "body": {"error": "authorization_pending"}},
+    {"status": 200, "contentType": "application/json; charset=utf-8", "body": {"error": "access_denied"}}
+  ],
+  "answers": ["AUTHORIZATION_PENDING"]
+}

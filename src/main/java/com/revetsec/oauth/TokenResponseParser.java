@@ -22,6 +22,7 @@ import com.revetsec.internal.json.JsonCodec;
 import com.revetsec.internal.json.JsonLimits;
 import com.revetsec.internal.json.JsonParseException;
 import com.revetsec.json.JsonArray;
+import com.revetsec.json.JsonNull;
 import com.revetsec.json.JsonNumber;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
@@ -31,6 +32,7 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.concurrent.ThreadSafe;
+import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -47,6 +49,8 @@ import java.util.function.Supplier;
 final class TokenResponseParser {
 	private static final Set<String> SENSITIVE = Set.of("access_token", "token_type", "expires_in",
 			"refresh_token", "scope", "id_token", "error", "error_description", "error_uri");
+	private static final int MAXIMUM_CLAIMS_CHALLENGE_LENGTH = 8_192;
+	private static final Set<String> CREDENTIALS = Set.of("access_token", "refresh_token", "id_token", "device_code");
 
 	private TokenResponseParser() {
 	}
@@ -76,9 +80,8 @@ final class TokenResponseParser {
 				throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 			Map<String, JsonValue> members = object.getMembers();
 			if (members.containsKey("error")) {
-				String error = safeErrorString(object);
-				throw OAuthErrorResponseException.fromResponse(status, error,
-						OAuthClock.retryAfter(response, dateReference));
+				OAuthErrorResponseException error = errorSentWithSuccess(members, response, dateReference);
+				throw error != null ? error : OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 			}
 			String value = requiredString(members, "access_token");
 			if (!isVisibleAscii(value))
@@ -115,6 +118,7 @@ final class TokenResponseParser {
 		byte[] body = response.body();
 		try {
 			String code = "";
+			String claims = null;
 			if (body.length > 0) {
 				try {
 					JsonValue parsed = JsonCodec.parse(body,
@@ -125,16 +129,52 @@ final class TokenResponseParser {
 								&& "rate_limit_exceeded".equals(quota.getValue()))
 							return OAuthErrorResponseException.fromGoogleDeviceQuota(OAuthClock.retryAfter(response, dateReference));
 						code = safeErrorString(object);
+						claims = claimsChallenge(object.getMembers(), code);
 					}
 				} catch (JsonParseException ignored) {
 					// A failed endpoint may return arbitrary error text.
 				}
 			}
 			return OAuthErrorResponseException.fromResponse(response.status(), code,
-					OAuthClock.retryAfter(response, dateReference));
+					OAuthClock.retryAfter(response, dateReference), claims);
 		} finally {
 			Arrays.fill(body, (byte) 0);
 		}
+	}
+
+	/**
+	 * Interprets an OAuth error sent with HTTP 200, as GitHub and Slack send theirs. Returns {@code null} when the body
+	 * contradicts itself: the error is not a nonempty string, or a credential stands beside it.
+	 */
+	static @Nullable OAuthErrorResponseException errorSentWithSuccess(@NonNull Map<@NonNull String, @NonNull JsonValue> members,
+			@NonNull RawResponse response, @NonNull Supplier<@NonNull Instant> dateReference) {
+		if (!(members.get("error") instanceof JsonString error) || error.getValue().isEmpty()) return null;
+		for (String credential : CREDENTIALS)
+			if (!isAbsentOrEmpty(members.get(credential))) return null;
+		return OAuthErrorResponseException.fromResponse(response.status(), error.getValue(),
+				OAuthClock.retryAfter(response, dateReference), claimsChallenge(members, error.getValue()));
+	}
+
+	/**
+	 * Keeps the claims that Microsoft Entra asks for beside {@code interaction_required}. Anything but one bounded JSON
+	 * object in printable ASCII is dropped, which leaves the rejection itself unchanged.
+	 */
+	private static @Nullable String claimsChallenge(@NonNull Map<@NonNull String, @NonNull JsonValue> members, @NonNull String code) {
+		if (!"interaction_required".equals(code) || !(members.get("claims") instanceof JsonString text)) return null;
+		String claims = text.getValue();
+		if (claims.length() > MAXIMUM_CLAIMS_CHALLENGE_LENGTH || !isVisibleAscii(claims)) return null;
+		try {
+			JsonValue parsed = JsonCodec.parse(claims.getBytes(StandardCharsets.US_ASCII),
+					JsonLimits.protocolDocument(MAXIMUM_CLAIMS_CHALLENGE_LENGTH));
+			return parsed instanceof JsonObject ? claims : null;
+		} catch (JsonParseException malformed) {
+			return null;
+		}
+	}
+
+	/** Whether a member carries nothing: some providers send {@code null} or an empty string for a token they withhold. */
+	private static boolean isAbsentOrEmpty(@Nullable JsonValue value) {
+		return value == null || value instanceof JsonNull || (value instanceof JsonString text && text.getValue().isEmpty());
 	}
 
 	private static @NonNull String safeErrorString(@NonNull JsonObject object) {

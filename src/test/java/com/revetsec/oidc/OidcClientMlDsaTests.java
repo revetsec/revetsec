@@ -183,7 +183,7 @@ final class OidcClientMlDsaTests {
 				IllegalArgumentException.class, () -> client(ADVERTISED).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.HS256,
 						JwsAlgorithm.ML_DSA_65)).clientAuthentication(ClientAuthentication.fromClientSecretPost("s".repeat(32)))
 						.build()).getMessage());
-		Assertions.assertEquals("The OIDC provider does not support this client's code-flow policy.",
+		Assertions.assertEquals("The provider does not advertise any of the client's configured ID-token signing algorithms.",
 				Assertions.assertThrows(IllegalArgumentException.class, () -> client(Set.of("RS256"))
 						.idTokenSigningAlgorithms(mlDsa65).build()).getMessage());
 		Assertions.assertEquals("The configured UserInfo signing algorithm is not advertised.", Assertions.assertThrows(

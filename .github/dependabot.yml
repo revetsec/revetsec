@@ -13,6 +13,8 @@ updates:
       - "/conformance"
       - "/verification/packaged-consumer"
       - "/verification/issuer-store"
+      - "/testkit"
+      - "/testkit/consumer"
       - "/examples/barebones-oidc"
       - "/examples/playground"
       - "/examples/postgresql-pending-store"

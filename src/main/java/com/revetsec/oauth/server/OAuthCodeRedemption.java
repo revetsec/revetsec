@@ -62,31 +62,31 @@ final class OAuthCodeRedemption {
  }
  @NonNull OAuthTokenResponse redeem(@NonNull OAuthServerRequest request, @NonNull OAuthServerClientSelection clients,
    @NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> resources, @NonNull OAuthGrantPolicy policy, @NonNull Deadline deadline) {
-  OAuthServerAuthorizationAdmission.requireTokenGrant(request); requireNonNull(policy);
-  if (!request.required("grant_type").equals("authorization_code") || request.value("scope") != null) throw OAuthServerRequest.invalid();
+  OAuthServerGrant.AUTHORIZATION_CODE.requireFields(request); requireNonNull(policy);
   String codeId, verifier;
   try { codeId = OAuthServerCredential.codeDigest(request.required("code")); verifier = OAuthAuthorizationRecord.verifierDigest(request.required("code_verifier")); }
   catch (IllegalArgumentException failure) { throw invalid(); }
   Map<String, Set<String>> server = OAuthServerConfiguration.resources(resources, this.limits.resources);
+  String resource = OAuthServerConfiguration.configuredResource(request.required("resource"), server.keySet());
   for (int attempt = 0; attempt < this.attempts; attempt++) {
    // Registry/Basic precedence remains intact. Only a possible, locally bound transition may fetch CIMD.
-   OAuthServerClientSelection.Selected selectedClient = clients.authenticate(request, server, deadline, () -> {
-    admitMetadata(request, codeId, verifier, deadline); return true;
+   OAuthServerClientSelection.Authenticated authenticated = clients.authenticate(request, OAuthServerGrant.AUTHORIZATION_CODE, server, deadline, (clientId, assertion) -> {
+    admitMetadata(request, clientId, assertion, resource, codeId, verifier, deadline); return true;
    }).orElseThrow(OAuthCodeRedemption::invalid);
+   OAuthServerClientSelection.Selected selectedClient = authenticated.selected();
    OAuthServerClientRegistration client = selectedClient.client();
    if (!client.isAuthorizationCodePermitted()) throw OAuthServerClientAdmission.failure(UNAUTHORIZED_CLIENT);
-   String fingerprint = selectedClient.fingerprint();
    // Re-read after the external fetch so the commit uses a current atomic-store observation.
-   CredentialRead credential = readCredential(codeId, null, deadline);
+   CredentialRead credential = readCredential(codeId, null, authenticated.assertion(), deadline);
    OAuthStoreCoordinator.Session session = credential.session();
    OAuthStoreKey codeKey = this.codec.key(OAuthStoreKey.Kind.CODE, codeId);
    OAuthAuthorizationRecord code = credential.credential();
    OAuthStoreKey grantKey = this.codec.key(OAuthStoreKey.Kind.GRANT, code.text("grantId"));
    OAuthAuthorizationRecord grant = credential.grant();
-   if (!grant.text("codeId").equals(codeId) || !code.sameLineage(grant)) throw new OAuthStoreFailure(CORRUPT_STATE);
-   if (!grant.text("clientId").equals(client.getClientId()) || !OAuthAuthorizationRecord.equalDigest(grant.text("clientHash"), fingerprint)
-     || !grant.text("resource").equals(request.required("resource")) || !OAuthAuthorizationRecord.equalDigest(code.text("challenge"), verifier)
-     || (request.value("redirect_uri") != null && !code.text("redirect").equals(request.value("redirect_uri")))) throw invalid();
+   if (!grant.beganWith(OAuthAuthorizationRecord.Origin.AUTHORIZATION_CODE, codeId) || !code.sameLineage(grant)) throw new OAuthStoreFailure(CORRUPT_STATE);
+   if (!selectedClient.owns(grant) || !grant.text("resource").equals(resource)
+     || (request.value("redirect_uri") != null && !grant.text("redirect").equals(request.value("redirect_uri")))) throw invalid();
+   if (!OAuthAuthorizationRecord.equalDigest(code.text("challenge"), verifier)) throw OAuthServerClientAdmission.failure(PKCE_MISMATCH);
    if (!code.matchesIssuer(session.issuer()) || !grant.matchesSubject(session.subject(grant.text("subject")))) throw invalid();
    String status = code.text("status");
    if (status.equals("USED")) {
@@ -105,6 +105,8 @@ final class OAuthCodeRedemption {
    if (current == null || !current.containsAll(approved)) {
     if (terminate(session, codeKey, code, grantKey, grant)) throw invalid(); else continue;
    }
+   // The registration or document can change after consent. The code is refused while it no longer permits what the user approved.
+   if (!selectedClient.permitsRedirect(grant.text("redirect")) || !selectedClient.permitsScopes(resource, approved)) throw invalid();
    OAuthAuthorizationDecision decision = authorize(policy, grant, deadline);
    if (decision.isDenied()) { if (terminate(session, codeKey, code, grantKey, grant)) throw invalid(); else continue; }
    Map<String, Set<String>> choices = decision.getAuthorizedScopesByResource(); Set<String> selected = choices.get(grant.text("resource"));
@@ -123,7 +125,7 @@ final class OAuthCodeRedemption {
    Instant horizon = calculatedHorizon.isBefore(code.expires()) ? code.expires() : calculatedHorizon;
    Instant codeHorizon = horizon;
    OAuthAuthorizationRecord active = prepared(() -> grant.activated(grantExpiry, horizon, this.retention.maximumAccessLifetime(), selected,
-    refreshId, this.limits, this.subjectLimit));
+    refreshId, this.limits, this.subjectLimit).issuedTo(selectedClient.clientHash(), this.limits, this.subjectLimit));
    String jti = prepared(this.codec::freshVersion); OAuthStoreKey accessKey = this.codec.key(OAuthStoreKey.Kind.ACCESS_TOKEN, jti);
    if (session.read(accessKey).isPresent()) continue;
    List<OAuthStoreTransaction.Mutation> mutations = new ArrayList<>();
@@ -137,21 +139,22 @@ final class OAuthCodeRedemption {
     Instant refreshExpiry = idle.isAfter(grantExpiry) ? grantExpiry : idle;
     mutations.add(put(session, refreshKey, prepared(() -> OAuthAuthorizationRecord.refresh(refreshId, active, refreshExpiry, this.limits, this.subjectLimit))));
    }
-   OAuthTokenResponse response = prepareResponse(active, jti, issued, expires, selected, refreshCredential, deadline, session);
+   OAuthTokenResponse response = prepareResponse(request, active, jti, issued, expires, selected, refreshCredential, deadline, session);
    if (session.commit(mutations) == OAuthStoreCommitStatus.COMMITTED) return response;
   }
   throw new OAuthStoreFailure(UNAVAILABLE);
  }
- /** Admission to external work only: every final fact and fresh client fingerprint is checked again below. */
- private void admitMetadata(@NonNull OAuthServerRequest request, @NonNull String codeId, @NonNull String verifier,
-   @NonNull Deadline deadline) {
-  CredentialRead observed = readCredential(codeId, request.required("client_id"), deadline);
+ /** Admission to external work only: every final fact is checked again above, with the fresh document. */
+ private void admitMetadata(@NonNull OAuthServerRequest request, @NonNull String clientId, @Nullable OAuthOneUseAssertion assertion,
+   @NonNull String resource, @NonNull String codeId, @NonNull String verifier, @NonNull Deadline deadline) {
+  CredentialRead observed = readCredential(codeId, clientId, assertion, deadline);
   OAuthStoreCoordinator.Session session = observed.session();
   OAuthAuthorizationRecord code = observed.credential(), grant = observed.grant();
-  if (!grant.text("codeId").equals(codeId) || !code.sameLineage(grant)) throw new OAuthStoreFailure(CORRUPT_STATE);
-  if (!grant.text("resource").equals(request.required("resource")) || !OAuthAuthorizationRecord.equalDigest(code.text("challenge"), verifier)
-    || (request.value("redirect_uri") != null && !code.text("redirect").equals(request.value("redirect_uri")))
-    || !code.matchesIssuer(session.issuer()) || !grant.matchesSubject(session.subject(grant.text("subject")))) throw invalid();
+  if (!grant.beganWith(OAuthAuthorizationRecord.Origin.AUTHORIZATION_CODE, codeId) || !code.sameLineage(grant)) throw new OAuthStoreFailure(CORRUPT_STATE);
+  if (!grant.text("resource").equals(resource)
+    || (request.value("redirect_uri") != null && !grant.text("redirect").equals(request.value("redirect_uri")))) throw invalid();
+  if (!OAuthAuthorizationRecord.equalDigest(code.text("challenge"), verifier)) throw OAuthServerClientAdmission.failure(PKCE_MISMATCH);
+  if (!code.matchesIssuer(session.issuer()) || !grant.matchesSubject(session.subject(grant.text("subject")))) throw invalid();
   if (code.text("status").equals("USED")) {
    if ((!grant.text("status").equals("ACTIVE") && !grant.text("status").equals("REVOKED"))
      || code.horizon().isBefore(grant.horizon())) throw new OAuthStoreFailure(CORRUPT_STATE);
@@ -166,8 +169,8 @@ final class OAuthCodeRedemption {
  private record CredentialRead(OAuthStoreCoordinator.@NonNull Session session, @NonNull OAuthAuthorizationRecord credential,
    @NonNull OAuthAuthorizationRecord grant) {}
  private @NonNull CredentialRead readCredential(@NonNull String codeId, @Nullable String claimedClient,
-   @NonNull Deadline deadline) {
-  OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline);
+   @Nullable OAuthOneUseAssertion assertion, @NonNull Deadline deadline) {
+  OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline, assertion);
   OAuthStoreKey codeKey = this.codec.key(OAuthStoreKey.Kind.CODE, codeId);
   OAuthAuthorizationRecord code = read(session, codeKey, false);
   OAuthStoreKey grantKey = this.codec.key(OAuthStoreKey.Kind.GRANT, code.text("grantId"));
@@ -184,9 +187,9 @@ final class OAuthCodeRedemption {
   catch (Throwable failure) { if (failure instanceof InterruptedException) Thread.currentThread().interrupt(); throw OAuthServerClientAdmission.failure(INFRASTRUCTURE); }
   OAuthServerClientAdmission.remaining(deadline); if (decision == null) throw OAuthServerClientAdmission.failure(INFRASTRUCTURE); return decision;
  }
- private @NonNull OAuthTokenResponse prepareResponse(@NonNull OAuthAuthorizationRecord grant, @NonNull String jti,
+ private @NonNull OAuthTokenResponse prepareResponse(@NonNull OAuthServerRequest request, @NonNull OAuthAuthorizationRecord grant, @NonNull String jti,
    @NonNull Instant issued, @NonNull Instant expires, @NonNull Set<@NonNull String> scopes, @Nullable String refresh, @NonNull Deadline deadline, OAuthStoreCoordinator.@NonNull Session session) {
-  try { return this.encoder.prepare(grant, jti, issued, expires, scopes, refresh, deadline, session); }
+  try { return this.encoder.prepare(request, grant, jti, issued, expires, scopes, refresh, deadline, session); }
   catch (VirtualMachineError fatal) { throw fatal; }
   catch (OAuthStoreFailure failure) {throw failure;}
   catch (OAuthServerException failure) {throw failure;}

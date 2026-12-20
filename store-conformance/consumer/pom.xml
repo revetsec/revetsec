@@ -19,7 +19,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>example.stores</groupId>
   <artifactId>store-conformance-consumer</artifactId>
-  <version>1.1.1</version>
+  <version>1.2.0</version>
   <name>Revetsec store conformance consumer</name>
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
@@ -71,7 +71,7 @@
       </configuration></execution></executions>
     </plugin>
     <plugin>
-      <artifactId>maven-surefire-plugin</artifactId><version>3.6.0</version>
+      <artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version>
       <configuration><useModulePath>false</useModulePath><failIfNoTests>true</failIfNoTests>
         <includes><include>example/stores/*Tests.java</include></includes>
       </configuration>

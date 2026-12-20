@@ -1,0 +1,23 @@
+{
+  "preset": "entra",
+  "resourceType": "User",
+  "request": "patch",
+  "stored": {
+    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+    "id": "u1",
+    "userName": "sample@example.com",
+    "emails": [{"primary": true, "type": "work", "value": "sample@example.com"}],
+    "name": {"familyName": "User", "givenName": "Sample"}
+  },
+  "body": {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [
+      {"op": "Replace", "path": "emails[type eq \"work\"].value", "value": "new@example.com"},
+      {"op": "Replace", "path": "name.familyName", "value": "Newname"}
+    ]
+  },
+  "resource": {
+    "emails": [{"primary": true, "type": "work", "value": "new@example.com"}],
+    "name": {"familyName": "Newname", "givenName": "Sample"}
+  }
+}

@@ -1,1 +1,1 @@
-{"alg":"ES256","zip":"DEF","jku":"https://issuer.example.com/jwks","typ":"logout+jwt","cty":"JWT","kid":""}
+{"alg":"ES256","zip":"DEF","jwk":{},"typ":"logout+jwt","cty":"JWT","kid":""}

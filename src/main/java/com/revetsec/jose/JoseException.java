@@ -129,8 +129,8 @@ public abstract sealed class JoseException extends RevetsecException
 		TOKEN_SYNTAX(ErrorCategory.MALFORMED_INPUT, "The token is not a well-formed JWS compact serialization."),
 		/**
 		 * The JOSE header is not a strict UTF-8 JSON object within the limits, has duplicate members, has no string
-		 * {@code alg}, or has a {@code kid} that is not a string of 1 to 256 characters.
-		 * {@link MalformedJoseInputException}.
+		 * {@code alg}, or has a {@code kid} that is not a string of 1 to 256 characters. For a DPoP proof, also: it has
+		 * no {@code jwk} object. {@link MalformedJoseInputException}.
 		 */
 		HEADER(ErrorCategory.MALFORMED_INPUT, "The token's JOSE header is malformed."),
 		/**
@@ -178,8 +178,11 @@ public abstract sealed class JoseException extends RevetsecException
 		 */
 		ALGORITHM_NOT_ALLOWED(ErrorCategory.VALIDATION_FAILURE, "The token's algorithm is not allowed."),
 		/**
-		 * The header carries its own key or a key location ({@code jwk}, {@code jku} or {@code x5u}), which Revetsec
-		 * never trusts or fetches. {@link JwtValidationException}.
+		 * The header embeds its own key ({@code jwk}), which Revetsec never trusts in a token. Key locations and
+		 * certificate headers ({@code jku}, {@code x5u}, {@code x5c}, {@code x5t} and {@code x5t#S256}) do not cause this:
+		 * they are ignored and never fetched. A DPoP proof must embed its key (RFC 9449 section 4.2); there this reason
+		 * means that the key itself was refused, for example because it is weak, has private members or refers to a
+		 * certificate or URL. {@link JwtValidationException}.
 		 */
 		UNTRUSTED_KEY_REFERENCE(ErrorCategory.VALIDATION_FAILURE, "The token's header refers to a key that is not "
 				+ "trusted."),

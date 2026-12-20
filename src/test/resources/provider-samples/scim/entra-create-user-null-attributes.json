@@ -1,0 +1,27 @@
+{
+  "preset": "entra",
+  "resourceType": "User",
+  "request": "create",
+  "body": {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:User",
+      "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+    ],
+    "externalId": "sample-user",
+    "userName": "sample@example.com",
+    "active": true,
+    "addresses": null,
+    "displayName": "Sample User",
+    "meta": {"resourceType": "User"},
+    "phoneNumbers": null,
+    "preferredLanguage": null,
+    "title": null
+  },
+  "resource": {
+    "displayName": "Sample User",
+    "addresses": null,
+    "phoneNumbers": null,
+    "preferredLanguage": null,
+    "title": null
+  }
+}

@@ -20,6 +20,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -28,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -237,6 +240,216 @@ final class PasswordWorkGateTests {
         assertThrows(IllegalArgumentException.class, () -> PasswordWorkGate.fromInMemoryLimits(1, 4_194_305));
     }
 
+    @Test void aBurstWaitsForCapacityInsteadOfFailing() throws Exception {
+        PasswordWorkGate gate = waitingGate(1, MEMORY, 4);
+        List<Attempt> burst = new ArrayList<>();
+        try (PasswordWorkGate.Permit existing = requireNonNull(gate.tryAcquire(MEMORY))) {
+            for (Operation operation : Operation.values())
+                burst.add(startWaiting(gate, operation(operation, gate), burst.size() + 1));
+        }
+        assertInstanceOf(PasswordHashResult.Succeeded.class, finished(burst.get(0)));
+        for (Attempt attempt : burst.subList(1, burst.size()))
+            assertInstanceOf(PasswordVerificationResult.Matched.class, finished(attempt));
+        assertEntireBudgetAvailable(gate, MEMORY);
+    }
+
+    @Test void waitingCallsAreAdmittedInArrivalOrderWithoutStarvingALargeOne() throws Exception {
+        PasswordWorkGate gate = waitingGate(3, 2 * MEMORY, 3);
+        PasswordWorkGate.Permit existing = requireNonNull(gate.tryAcquire(MEMORY));
+        Attempt large = startWaiting(gate, () -> gate.tryAcquire(2 * MEMORY), 1);
+        // Both would fit next to the existing permit, but the large call came first.
+        Attempt small = startWaiting(gate, () -> gate.tryAcquire(MEMORY), 2);
+        Attempt free = startWaiting(gate, () -> gate.tryAcquire(0), 3);
+
+        existing.close();
+        PasswordWorkGate.Permit largePermit = (PasswordWorkGate.Permit) finished(large);
+        // The zero-memory call fits now, but it still waits behind the small one.
+        assertEquals(2, waitingCalls(gate));
+        largePermit.close();
+        ((PasswordWorkGate.Permit) finished(small)).close();
+        ((PasswordWorkGate.Permit) finished(free)).close();
+        assertEntireBudgetAvailable(gate, 2 * MEMORY);
+    }
+
+    @Test void aFullLineAndACallThatCanNeverFitAreRefusedAtOnce() throws Exception {
+        PasswordWorkGate gate = waitingGate(1, MEMORY, 1);
+        PasswordWorkGate.Permit existing = requireNonNull(gate.tryAcquire(MEMORY));
+        Attempt neverFits = new Attempt(() -> gate.tryAcquire(MEMORY + 1) == null);
+        neverFits.worker.start();
+        assertEquals(true, finished(neverFits));
+
+        Attempt waiting = startWaiting(gate, () -> gate.tryAcquire(MEMORY), 1);
+        for (Operation operation : Operation.values()) {
+            Attempt refused = new Attempt(operation(operation, gate));
+            refused.worker.start();
+            assertUnavailable(operation, finished(refused), PasswordUnavailableReason.WORK_CAPACITY);
+            assertFalse(refused.interrupted.get());
+        }
+        existing.close();
+        ((PasswordWorkGate.Permit) finished(waiting)).close();
+        assertEntireBudgetAvailable(gate, MEMORY);
+    }
+
+    @Test void aWaitThatRunsOutReportsCapacity() {
+        PasswordWorkGate gate = PasswordWorkGate.fromInMemoryLimits(1, MEMORY, Duration.ofMillis(1), 1);
+        try (PasswordWorkGate.Permit existing = requireNonNull(gate.tryAcquire(MEMORY))) {
+            for (Operation operation : Operation.values())
+                assertUnavailable(operation, operation(operation, gate).get(), PasswordUnavailableReason.WORK_CAPACITY);
+        }
+        assertFalse(Thread.currentThread().isInterrupted());
+        assertEntireBudgetAvailable(gate, MEMORY);
+    }
+
+    @Test void interruptionEndsTheWaitAndKeepsTheFlag() throws Exception {
+        PasswordWorkGate gate = waitingGate(1, MEMORY, 1);
+        try (PasswordWorkGate.Permit existing = requireNonNull(gate.tryAcquire(MEMORY))) {
+            for (Operation operation : Operation.values()) {
+                Attempt attempt = startWaiting(gate, operation(operation, gate), 1);
+                attempt.worker.interrupt();
+                assertUnavailable(operation, finished(attempt), PasswordUnavailableReason.INTERRUPTED);
+                assertTrue(attempt.interrupted.get());
+                assertEquals(0, waitingCalls(gate));
+            }
+        }
+        assertEntireBudgetAvailable(gate, MEMORY);
+    }
+
+    @Test void aCallThatLeavesTheLineLetsTheNextOneMoveUp() throws Exception {
+        PasswordWorkGate gate = waitingGate(2, 2 * MEMORY, 2);
+        try (PasswordWorkGate.Permit existing = requireNonNull(gate.tryAcquire(MEMORY))) {
+            Attempt large = startWaiting(gate, () -> gate.tryAcquire(2 * MEMORY) == null, 1);
+            Attempt small = startWaiting(gate, () -> gate.tryAcquire(MEMORY), 2);
+            large.worker.interrupt();
+            assertEquals(true, finished(large));
+            ((PasswordWorkGate.Permit) finished(small)).close();
+        }
+        assertEntireBudgetAvailable(gate, 2 * MEMORY);
+    }
+
+    @Test void admissionThatCoincidesWithInterruptionLosesNoPermit() throws Exception {
+        for (boolean interruptFirst : new boolean[] {false, true}) {
+            PasswordWorkGate gate = waitingGate(1, MEMORY, 1);
+            PasswordWorkGate.Permit existing = requireNonNull(gate.tryAcquire(MEMORY));
+            Attempt attempt = startWaiting(gate, operation(Operation.VERIFY, gate), 1);
+            ReentrantLock lock = bookkeepingLock(gate);
+            // The waiting thread cannot act on either event until the mutex is released.
+            lock.lock();
+            try {
+                if (interruptFirst) {
+                    attempt.worker.interrupt();
+                    awaitQueued(lock, attempt);
+                }
+                existing.close();
+                assertEquals(0, waitingCalls(gate), "The waiting call is admitted by the release");
+                if (!interruptFirst) attempt.worker.interrupt();
+            } finally {
+                lock.unlock();
+            }
+            assertUnavailable(Operation.VERIFY, finished(attempt), PasswordUnavailableReason.INTERRUPTED);
+            assertTrue(attempt.interrupted.get());
+            assertEntireBudgetAvailable(gate, MEMORY);
+        }
+    }
+
+    @Test void admissionThatCoincidesWithTheEndOfTheWaitLosesNoPermit() throws Exception {
+        PasswordWorkGate gate = PasswordWorkGate.fromInMemoryLimits(1, MEMORY, Duration.ofMillis(200), 1);
+        ReentrantLock lock = bookkeepingLock(gate);
+        PasswordWorkGate.Permit existing = requireNonNull(gate.tryAcquire(MEMORY));
+        // Waiting on this condition hands the mutex to the worker and takes it back.
+        Condition handOver = lock.newCondition();
+        Attempt attempt;
+        lock.lock();
+        try {
+            // On a stalled machine the wait can end before this thread holds the mutex; then try again.
+            do {
+                attempt = new Attempt(operation(Operation.VERIFY, gate));
+                attempt.worker.start();
+                while (waitingCalls(gate) == 0 && attempt.done.getCount() != 0)
+                    handOver.awaitNanos(TimeUnit.MILLISECONDS.toNanos(1));
+            } while (waitingCalls(gate) == 0);
+            // The thread asks for the mutex again when its wait has run out. Admit it only then.
+            awaitQueued(lock, attempt);
+            existing.close();
+        } finally {
+            lock.unlock();
+        }
+        assertInstanceOf(PasswordVerificationResult.Matched.class, finished(attempt));
+        assertEntireBudgetAvailable(gate, MEMORY);
+    }
+
+    @Test void waitLimitsAreInspectableAtBothSupportedBoundaries() {
+        PasswordWorkGate none = PasswordWorkGate.fromInMemoryLimits(1, MEMORY);
+        assertEquals(Duration.ZERO, none.getMaximumWait());
+        assertEquals(0, none.getMaximumWaitingCalls());
+        Duration shortest = Duration.ofMillis(1);
+        Duration longest = Duration.ofSeconds(30);
+        PasswordWorkGate minimum = PasswordWorkGate.fromInMemoryLimits(1, MEMORY, shortest, 1);
+        assertEquals(1, minimum.getMaximumConcurrentCalls());
+        assertEquals(MEMORY, minimum.getMaximumMemoryKiB());
+        assertEquals(shortest, minimum.getMaximumWait());
+        assertEquals(1, minimum.getMaximumWaitingCalls());
+        PasswordWorkGate maximum = PasswordWorkGate.fromInMemoryLimits(256, 4_194_304, longest, 1_024);
+        assertEquals(longest, maximum.getMaximumWait());
+        assertEquals(1_024, maximum.getMaximumWaitingCalls());
+        for (Duration wait : List.of(Duration.ZERO, Duration.ofSeconds(-1), shortest.minusNanos(1),
+                longest.plusNanos(1), Duration.ofSeconds(Long.MAX_VALUE)))
+            assertThrows(IllegalArgumentException.class, () -> PasswordWorkGate.fromInMemoryLimits(1, MEMORY, wait, 1));
+        for (int calls : new int[] {-1, 0, 1_025})
+            assertThrows(IllegalArgumentException.class,
+                    () -> PasswordWorkGate.fromInMemoryLimits(1, MEMORY, shortest, calls));
+        assertThrows(IllegalArgumentException.class, () -> PasswordWorkGate.fromInMemoryLimits(0, MEMORY, shortest, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> PasswordWorkGate.fromInMemoryLimits(1, MEMORY - 1, shortest, 1));
+    }
+
+    /** The wait is far longer than any test step, so only capacity or interruption can end it in time. */
+    private static @NonNull PasswordWorkGate waitingGate(int calls, int memory, int waitingCalls) {
+        return PasswordWorkGate.fromInMemoryLimits(calls, memory, Duration.ofSeconds(30), waitingCalls);
+    }
+
+    /** Starts a call and returns once it waits in the given place. */
+    private static @NonNull Attempt startWaiting(@NonNull PasswordWorkGate gate,
+            @NonNull Supplier<@NonNull Object> operation, int place) throws Exception {
+        Attempt attempt = new Attempt(operation);
+        attempt.worker.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (waitingCalls(gate) != place && System.nanoTime() < deadline)
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        assertEquals(place, waitingCalls(gate));
+        return attempt;
+    }
+
+    private static @NonNull Object finished(@NonNull Attempt attempt) throws InterruptedException {
+        assertTrue(attempt.done.await(5, TimeUnit.SECONDS));
+        return attempt.result();
+    }
+
+    private static void awaitQueued(@NonNull ReentrantLock lock, @NonNull Attempt attempt) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!lock.hasQueuedThread(attempt.worker) && System.nanoTime() < deadline)
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        assertTrue(lock.hasQueuedThread(attempt.worker));
+    }
+
+    /** A call is in the line only while its thread waits or holds the mutex, so this count needs no settling. */
+    private static int waitingCalls(@NonNull PasswordWorkGate gate) throws Exception {
+        var field = PasswordWorkGate.class.getDeclaredField("waiting");
+        field.setAccessible(true);
+        ReentrantLock lock = bookkeepingLock(gate);
+        lock.lock();
+        try {
+            return ((ArrayDeque<?>) requireNonNull(field.get(gate))).size();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private static @NonNull ReentrantLock bookkeepingLock(@NonNull PasswordWorkGate gate) throws Exception {
+        var field = PasswordWorkGate.class.getDeclaredField("lock");
+        field.setAccessible(true);
+        return (ReentrantLock) requireNonNull(field.get(gate));
+    }
+
     private static @NonNull Supplier<@NonNull Object> operation(@NonNull Operation operation,
             @NonNull PasswordWorkGate gate) {
         PasswordHasher hasher = PasswordHasher.withArgon2id(PARAMETERS).workGate(gate)
@@ -274,9 +487,7 @@ final class PasswordWorkGateTests {
     private static @NonNull Attempt contend(@NonNull PasswordWorkGate gate,
             @NonNull Supplier<@NonNull Object> operation, boolean interrupt) throws Exception {
         // Hold the actual bookkeeping mutex to force the schedule, without a production test hook.
-        var field = PasswordWorkGate.class.getDeclaredField("lock");
-        field.setAccessible(true);
-        ReentrantLock counterLock = (ReentrantLock) requireNonNull(field.get(gate));
+        ReentrantLock counterLock = bookkeepingLock(gate);
         Attempt attempt = new Attempt(operation);
         counterLock.lock();
         try {

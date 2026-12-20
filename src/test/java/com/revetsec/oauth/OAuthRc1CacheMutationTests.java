@@ -346,7 +346,7 @@ final class OAuthRc1CacheMutationTests {
                 HttpExchange.fromHttpClient(TestTls.httpClient(), OutboundUriPolicy.defaultInstance(), true),
                 OutboundUriPolicy.defaultInstance(), true, Duration.ofSeconds(2), clock,
                 OAuthObserver.disabledInstance(), Duration.ofSeconds(30), Duration.ofSeconds(30),
-                Duration.ofSeconds(30), Duration.ofSeconds(30), validate, nanos::get);
+                Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ZERO, validate, nanos::get);
     }
 
     private static @NonNull AuthorizationServerCache authorization(@NonNull TestHttpsServer server,
@@ -354,7 +354,7 @@ final class OAuthRc1CacheMutationTests {
         return new AuthorizationServerCache(server.uri("/tenant"),
                 HttpExchange.fromHttpClient(TestTls.httpClient(), OutboundUriPolicy.defaultInstance(), true),
                 OutboundUriPolicy.defaultInstance(), true, Duration.ofSeconds(2), clock, observer,
-                Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(30));
+                Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ZERO);
     }
 
     private static @NonNull String document(@NonNull TestHttpsServer server) {

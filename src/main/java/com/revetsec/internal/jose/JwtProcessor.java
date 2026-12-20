@@ -18,12 +18,16 @@ package com.revetsec.internal.jose;
 
 import com.revetsec.internal.crypto.VerifyResult;
 import com.revetsec.jose.JoseException;
+import com.revetsec.json.JsonObject;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.concurrent.ThreadSafe;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static java.util.Objects.requireNonNull;
 
@@ -48,6 +52,8 @@ import static java.util.Objects.requireNonNull;
  * </ol>
  * The {@code WithSecret} variants verify over a configured HMAC secret instead of a selected key; they are reachable
  * only internally, for the later ID token profile and the vector runners.
+ * {@link #verifyWithEmbeddedKey(String, JoseHeaderPolicy)} verifies with the key in the JWS's own header, for DPoP
+ * proofs only: it proves possession of that key and nothing about who holds it.
  * <p>
  * Every failure is a {@link JoseFailure} whose reason the entry point reports. An unexpected
  * {@link RuntimeException} inside a step becomes that step's reason (INV-G1).
@@ -56,6 +62,16 @@ import static java.util.Objects.requireNonNull;
  */
 @ThreadSafe
 public final class JwtProcessor {
+	/**
+	 * The largest RSA modulus accepted for a key that a JWS carries itself, in bits.
+	 */
+	public static final int MAXIMUM_EMBEDDED_RSA_BITS = 4_096;
+
+	/**
+	 * The JWK members that point at a certificate or another document. An embedded key has none of them.
+	 */
+	private static final List<@NonNull String> EMBEDDED_KEY_REFERENCES = List.of("x5c", "x5u", "jku");
+
 	private JwtProcessor() {
 		// Static helpers only.
 	}
@@ -79,6 +95,16 @@ public final class JwtProcessor {
 		CompactJws jws = CompactJwsParser.parse(compactSerialization, headerPolicy.getMaximumTokenLength());
 		// Step 4.
 		JoseHeader header = headerPolicy.check(jws.getHeader());
+		return prepare(compactSerialization, jws, header, new KeyQuery(header.algorithm(), header.keyId(),
+				headerPolicy.getAllowedAlgorithms()), headerPolicy);
+	}
+
+	@NonNull
+	private static PreparedJws prepare(@NonNull String compactSerialization,
+																		 @NonNull CompactJws jws,
+																		 @NonNull JoseHeader header,
+																		 @NonNull KeyQuery query,
+																		 @NonNull JoseHeaderPolicy headerPolicy) throws JoseFailure {
 		byte[] signature = jws.getSignature();
 
 		// Step 5, before any key is looked up.
@@ -91,9 +117,59 @@ public final class JwtProcessor {
 		if (shapeFailure.isPresent())
 			throw new JoseFailure(JoseException.Reason.SIGNATURE_MALFORMED);
 
-		return new PreparedJws(compactSerialization, header.algorithm(), header.keyId(), header.type(),
-				jws.getSigningInput(), jws.getPayload(), signature, new KeyQuery(header.algorithm(), header.keyId(),
-				headerPolicy.getAllowedAlgorithms()), headerPolicy.getJsonLimits());
+		return new PreparedJws(compactSerialization, header.algorithm(), query.keyId(), header.type(),
+				jws.getSigningInput(), jws.getPayload(), signature, query, headerPolicy.getJsonLimits());
+	}
+
+	/**
+	 * Runs steps 1 to 7 on a JWS that is verified with the key in its own header, as a DPoP proof is (RFC 9449
+	 * section 4.3). The key is never fetched, and passes every {@link JwkParser} rule. On top of those rules it must
+	 * have no {@code x5c}, {@code x5u} or {@code jku}, and an RSA modulus of at most
+	 * {@value #MAXIMUM_EMBEDDED_RSA_BITS} bits, because the sender chooses the key and so the cost of the check. The
+	 * header's {@code kid} must be well formed, but is otherwise ignored: the key is already at hand.
+	 *
+	 * @param compactSerialization the JWS, untrusted
+	 * @param headerPolicy         the length, algorithm and type settings
+	 * @return the verified JWS, its payload not parsed, with the embedded key
+	 * @throws NullPointerException if an argument is {@code null}
+	 * @throws JoseFailure          with the reason of the first check that failed:
+	 *                              {@link JoseException.Reason#UNTRUSTED_KEY_REFERENCE} for a refused key, and
+	 *                              {@link JoseException.Reason#KEY_ALGORITHM_MISMATCH} for one that does not fit the
+	 *                              header's algorithm
+	 */
+	@NonNull
+	public static VerifiedJws verifyWithEmbeddedKey(@NonNull String compactSerialization,
+																									@NonNull JoseHeaderPolicy headerPolicy) throws JoseFailure {
+		requireNonNull(compactSerialization);
+		requireNonNull(headerPolicy);
+
+		CompactJws jws = CompactJwsParser.parse(compactSerialization, headerPolicy.getMaximumTokenLength());
+		JoseHeaderPolicy.EmbeddedKeyHeader checked = headerPolicy.checkEmbeddedKey(jws.getHeader());
+		JoseHeader header = checked.header();
+		// The query holds the proof's own algorithm alone, so an RSA key without alg fits whichever one the proof names.
+		PreparedJws prepared = prepare(compactSerialization, jws, header, new KeyQuery(header.algorithm(), null,
+				Set.of(header.algorithm())), headerPolicy);
+
+		return verify(prepared, KeySelection.fromKey(embeddedKey(checked.key())));
+	}
+
+	@NonNull
+	private static VerificationKey embeddedKey(@NonNull JsonObject jwk) throws JoseFailure {
+		for (String reference : EMBEDDED_KEY_REFERENCES)
+			if (jwk.getMembers().containsKey(reference))
+				throw new JoseFailure(JoseException.Reason.UNTRUSTED_KEY_REFERENCE);
+
+		VerificationKey key;
+		try {
+			key = JwkParser.parse(jwk);
+		} catch (SkippedKeyException refused) {
+			throw new JoseFailure(JoseException.Reason.UNTRUSTED_KEY_REFERENCE);
+		}
+
+		if (key.publicKey() instanceof RSAPublicKey rsa && rsa.getModulus().bitLength() > MAXIMUM_EMBEDDED_RSA_BITS)
+			throw new JoseFailure(JoseException.Reason.UNTRUSTED_KEY_REFERENCE);
+
+		return key;
 	}
 
 	/**

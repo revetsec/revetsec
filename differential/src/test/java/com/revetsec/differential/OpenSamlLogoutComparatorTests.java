@@ -70,6 +70,7 @@ import java.security.SecureRandom;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Arrays;
@@ -98,6 +99,8 @@ final class OpenSamlLogoutComparatorTests {
     private static final @NonNull String ASSERTION = "urn:oasis:names:tc:SAML:2.0:assertion";
     private static final @NonNull Instant NOW = Instant.parse("2026-09-01T00:01:00Z");
     private static final @NonNull Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
+    /** Shorter than the default, because the signed request-expired case ends one minute before NOW. */
+    private static final @NonNull Duration SKEW = Duration.ofSeconds(30);
     private static final @NonNull List<@NonNull String> REQUEST_CASES = List.of(
             "request-valid", "request-wrong-destination", "request-wrong-issuer",
             "request-future-issue", "request-expired", "request-duplicate-nameid",
@@ -198,9 +201,9 @@ final class OpenSamlLogoutComparatorTests {
                 || !SLO.equals(request.getDestination())
                 || request.getIssuer() == null || !IDP.equals(request.getIssuer().getValue())
                 || request.getIssueInstant() == null
-                || request.getIssueInstant().isAfter(NOW.plusSeconds(180))
-                || NOW.isAfter(request.getIssueInstant().plusSeconds(480))
-                || request.getNotOnOrAfter() == null || !NOW.isBefore(request.getNotOnOrAfter())
+                || request.getIssueInstant().isAfter(NOW.plus(SKEW))
+                || NOW.isAfter(request.getIssueInstant().plus(SKEW).plusSeconds(300))
+                || request.getNotOnOrAfter() == null || !NOW.isBefore(request.getNotOnOrAfter().plus(SKEW))
                 || request.getNameID() == null || !"minted-user".equals(request.getNameID().getValue())
                 || request.getExtensions() != null
                 || request.getSessionIndexes().size() != 1
@@ -219,8 +222,8 @@ final class OpenSamlLogoutComparatorTests {
                 || !SP_REQUEST_ID.equals(response.getInResponseTo())
                 || response.getIssuer() == null || !IDP.equals(response.getIssuer().getValue())
                 || response.getIssueInstant() == null
-                || response.getIssueInstant().isAfter(NOW.plusSeconds(180))
-                || NOW.isAfter(response.getIssueInstant().plusSeconds(480))
+                || response.getIssueInstant().isAfter(NOW.plus(SKEW))
+                || NOW.isAfter(response.getIssueInstant().plus(SKEW).plusSeconds(300))
                 || response.getStatus() == null || response.getStatus().getStatusCode() == null
                 || !StatusCode.SUCCESS.equals(response.getStatus().getStatusCode().getValue())
                 || countChildren(root, ASSERTION, "Issuer") != 1
@@ -336,6 +339,7 @@ final class OpenSamlLogoutComparatorTests {
                 .singleLogoutServiceUrl(URI.create(SLO))
                 .signingCredential(signing)
                 .replayCache(InMemorySamlReplayCache.fromLimit(CLOCK, 16))
+                .clockSkew(SKEW)
                 .random(zeroRandom).clock(CLOCK).build();
     }
 

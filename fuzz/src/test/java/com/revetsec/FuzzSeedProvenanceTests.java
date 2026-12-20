@@ -106,7 +106,7 @@ final class FuzzSeedProvenanceTests {
 		try (Stream<Path> files = Files.walk(root)) {
 			actual.addAll(files.filter(Files::isRegularFile).map(fuzz::relativize).map(Path::toString).collect(Collectors.toSet()));
 		}
-		Assertions.assertEquals(expected, actual); Assertions.assertEquals(256, actual.size());
+		Assertions.assertEquals(expected, actual); Assertions.assertEquals(272, actual.size());
 	}
 
 	@Test
@@ -160,7 +160,7 @@ final class FuzzSeedProvenanceTests {
 			try (Stream<Path> files = Files.walk(resources.resolve("com/revetsec/oauth/server/" + root))) {
 				actual.addAll(files.filter(Files::isRegularFile).map(fuzz::relativize).map(Path::toString).collect(Collectors.toSet()));
 			}
-		Assertions.assertEquals(expected, actual); Assertions.assertEquals(161, actual.size());
+		Assertions.assertEquals(expected, actual); Assertions.assertEquals(195, actual.size());
 	}
 
 	@Test
@@ -191,7 +191,7 @@ final class FuzzSeedProvenanceTests {
 				actual.addAll(files.filter(Files::isRegularFile).map(fuzz::relativize).map(Path::toString).collect(Collectors.toSet()));
 			}
 		}
-		Assertions.assertEquals(expected, actual); Assertions.assertEquals(256, actual.size());
+		Assertions.assertEquals(expected, actual); Assertions.assertEquals(296, actual.size());
 	}
 
 	@Test
@@ -266,13 +266,22 @@ final class FuzzSeedProvenanceTests {
 		}
 	}
 
-	// M5 authored semantic inputs are synthetic and completely inventoried, including binary edge cases.
+	// Authored semantic inputs are synthetic and completely inventoried, including binary edge cases.
 	@Test
 	void resourceServerSemanticSeedsMatchTheirCompleteManifest() throws Exception {
+		requireCompleteOAuthManifest("ResourceServerFuzzTestsInputs", "resource-server-seeds.sha256");
+	}
+
+	@Test
+	void workloadIdentitySeedsMatchTheirCompleteManifest() throws Exception {
+		requireCompleteOAuthManifest("WorkloadIdentityFuzzTestsInputs", "workload-identity-seeds.sha256");
+	}
+
+	private static void requireCompleteOAuthManifest(@NonNull String inputs, @NonNull String manifest) throws Exception {
 		Path resources = coreBasedir().resolve(FuzzSeedGenerator.FUZZ_RESOURCES);
-		Path root = resources.resolve("com/revetsec/oauth/ResourceServerFuzzTestsInputs");
+		Path root = resources.resolve("com/revetsec/oauth/" + inputs);
 		Set<String> expected = new TreeSet<>();
-		for (String line : Files.readAllLines(resources.resolve("com/revetsec/oauth/resource-server-seeds.sha256"))) {
+		for (String line : Files.readAllLines(resources.resolve("com/revetsec/oauth/" + manifest))) {
 			Assertions.assertTrue(line.matches("[0-9a-f]{64}  .+"));
 			String relative = line.substring(66);
 			Path file = root.resolve(relative).normalize();

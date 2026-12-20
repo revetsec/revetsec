@@ -151,6 +151,70 @@ class ScimM11MembershipEquivalenceTests {
         assertEquals(List.of("A", "B"), ids(original));
     }
 
+    @Test void ignoredMemberDisplayReducesToTheFullResultAndIsObservedOnceOnBothPaths() {
+        List<ScimCompatibilityFeature> observed = new ArrayList<>();
+        ScimServiceProvider okta = provider(ScimCompatibility.oktaInstance(), recording(observed));
+        ScimResource original = original();
+        String remove = "{\"op\":\"remove\",\"path\":\"members[value eq \\\"B\\\"]\"}";
+        String add = "{\"op\":\"add\",\"path\":\"members\",\"value\":[{\"value\":\"C\",\"display\":\"c@example.com\"},"
+                + "{\"value\":\"A\",\"display\":\"Forged\"}]}";
+        for (String operations : List.of(add, remove + "," + add, add.replace("\"add\"", "\"replace\""),
+                add.replace("\"c@example.com\"", "null").replace("{\"value\":\"C\"", "{\"$ref\":null,\"value\":\"C\""))) {
+            ScimPatchRequest request = parse(okta, operations);
+            assertEquals(List.of(), observed, "parsing uses no relaxation");
+            ScimPatchResult full = applied(okta, original, request);
+            assertEquals(List.of(ScimCompatibilityFeature.PATCH_GROUP_MEMBER_DISPLAY_IGNORED), observed);
+            observed.clear();
+            ScimMembershipPatch reduced = reduce(okta, request);
+            assertEquals(List.of(ScimCompatibilityFeature.PATCH_GROUP_MEMBER_DISPLAY_IGNORED), observed, operations);
+            observed.clear();
+            assertEquals(full.getResource().getDocument(), executeAtomically(original, reduced), operations);
+            assertEquals(full.getRequestedAttributePaths(), reduced.getRequestedAttributePaths());
+            assertEquals(full.getSuppliedAttributePaths(), reduced.getSuppliedAttributePaths());
+            assertEquals("Alpha", ((JsonString) memberOf(full.getResource(), "A").find("display").orElseThrow()).getValue());
+            assertTrue(memberOf(full.getResource(), "C").find("display").isEmpty());
+        }
+        // The parser refuses a display that is not a string, so neither path can ignore one.
+        for (String display : List.of("7", "true", "{}", "[]"))
+            assertInstanceOf(ScimPatchParseResult.Rejected.class, okta.parsePatchRequestResult(
+                    ScimResourceType.groupInstance(), ("{\"schemas\":[\"" + PATCH + "\"],\"Operations\":["
+                            + add.replace("\"c@example.com\"", display) + "]}").getBytes(StandardCharsets.UTF_8)), display);
+        // Nothing was ignored here, so nothing is reported.
+        reduce(okta, parse(okta, remove + ",{\"op\":\"add\",\"path\":\"members\",\"value\":[{\"value\":\"C\"}]}"));
+        assertEquals(List.of(), observed);
+    }
+
+    @Test void displayIsIgnoredOnlyWithItsFeatureAndHidesNoOtherMemberMetadata() {
+        String display = "{\"op\":\"add\",\"path\":\"members\",\"value\":[{\"value\":\"C\",\"display\":\"c\"}]}";
+        List<ScimCompatibilityFeature> observed = new ArrayList<>();
+        for (ScimCompatibility without : List.of(ScimCompatibility.strictInstance(), ScimCompatibility.microsoftEntraIdInstance())) {
+            ScimServiceProvider provider = provider(without, recording(observed));
+            ScimPatchRequest request = parse(provider, display);
+            assertFull(provider, request);
+            assertSame(ScimError.mutabilityInstance(), assertInstanceOf(ScimPatchApplicationResult.Rejected.class,
+                    provider.applyPatchResult(original(), request)).getError());
+        }
+        ScimServiceProvider okta = provider(ScimCompatibility.oktaInstance(), recording(observed));
+        for (String operations : List.of(
+                display.replace("\"display\"", "\"type\":\"User\",\"display\""),
+                display.replace("\"display\"", "\"$ref\":\"https://example.invalid/Users/C\",\"display\""),
+                display + ",{\"op\":\"add\",\"path\":\"members\",\"value\":[{\"value\":\"D\",\"type\":\"User\"}]}",
+                display.replace("\"value\":\"C\",", ""),
+                "{\"op\":\"replace\",\"path\":\"members[value eq \\\"A\\\"]\",\"value\":{\"display\":\"c\"}}",
+                "{\"op\":\"replace\",\"path\":\"members.display\",\"value\":\"c\"}",
+                "{\"op\":\"add\",\"value\":{\"members\":[{\"value\":\"C\",\"display\":\"c\"}]}}"))
+            assertFull(okta, parse(okta, operations));
+        assertEquals(List.of(), observed, "a fallback has not used the relaxation");
+        // A direct write to the read-only field is still refused with the feature enabled.
+        assertSame(ScimError.mutabilityInstance(), assertInstanceOf(ScimPatchApplicationResult.Rejected.class,
+                okta.applyPatchResult(original(), parse(okta,
+                        "{\"op\":\"replace\",\"path\":\"members.display\",\"value\":\"c\"}"))).getError());
+    }
+
+    private static void assertFull(@NonNull ScimServiceProvider provider, @NonNull ScimPatchRequest request) {
+        assertInstanceOf(ScimMembershipPatchResult.RequiresFullEvaluation.class, provider.reduceMembershipPatchResult(request));
+    }
+
     @Test void narrowEntraRemoveValueNormalizationRemainsEquivalent() {
         ScimServiceProvider provider = provider(ScimCompatibility.microsoftEntraIdInstance());
         ScimPatchRequest request = parse(provider,
@@ -259,12 +323,23 @@ class ScimM11MembershipEquivalenceTests {
                         .getBytes(StandardCharsets.UTF_8))).getPatchRequest();
     }
 
+    private static @NonNull ScimObserver recording(@NonNull List<@NonNull ScimCompatibilityFeature> observed) {
+        return new ScimObserver() {
+            @Override public void didUseCompatibilityFeature(@NonNull ScimCompatibilityFeature feature) { observed.add(feature); }
+        };
+    }
+
     private static @NonNull ScimServiceProvider provider(@NonNull ScimCompatibility compatibility) {
+        return provider(compatibility, ScimObserver.disabledInstance());
+    }
+
+    private static @NonNull ScimServiceProvider provider(@NonNull ScimCompatibility compatibility,
+            @NonNull ScimObserver observer) {
         // Deliberately case-insensitive strategy: member IDs must still compare exactly.
         return ScimServiceProvider.builder().baseUri(URI.create("https://example.invalid/scim/v2/"))
                 .resourceTypes(List.of(ScimResourceType.groupInstance()))
                 .serviceProviderConfig(ScimServiceProviderConfig.builder().patchSupported(true).build())
-                .compatibility(compatibility)
+                .compatibility(compatibility).observer(observer)
                 .stringMatching((path, definition, operator, value, literal) ->
                         ScimStringMatchResult.fromMatched(value.equalsIgnoreCase(literal))).build();
     }

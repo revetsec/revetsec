@@ -18,6 +18,8 @@ import java.util.Set;
 
 /** Application recipe policy; only validated claims reach the account lookup. */
 final class ProviderTokens {
+    /** The library's default allowance for clock differences between hosts. The validators and the final session check both use it. */
+    static final @NonNull Duration CLOCK_SKEW=Duration.ofSeconds(60);
     static final @NonNull String GOOGLE="https://accounts.google.com",GOOGLE_LEGACY="accounts.google.com",APPLE="https://appleid.apple.com";
     static final @NonNull URI GOOGLE_KEYS=URI.create("https://www.googleapis.com/oauth2/v3/certs"),APPLE_KEYS=URI.create("https://appleid.apple.com/auth/keys");
     private final @NonNull JwtValidator google,googleLegacy,apple;
@@ -42,7 +44,7 @@ final class ProviderTokens {
     private static @NonNull JwtValidator validator(@NonNull String issuer,@NonNull String audience,@NonNull JwksSource keys,@NonNull Clock clock){
         return JwtValidator.withIssuer(issuer).jwksSource(keys).expectedAudiences(Set.of(audience))
                 .allowedAlgorithms(Set.of(JwsAlgorithm.RS256)).requiredClaims(Set.of("sub","iat","nonce"))
-                .maximumTokenLength(8192).clockSkew(Duration.ZERO).clock(clock).build();
+                .maximumTokenLength(8192).clockSkew(CLOCK_SKEW).clock(clock).build();
     }
     @Nullable Identity validate(BackendApplication.@NonNull Provider provider,@NonNull String compact,
             @NonNull String nonce,BackendApplication.@NonNull Budget budget){

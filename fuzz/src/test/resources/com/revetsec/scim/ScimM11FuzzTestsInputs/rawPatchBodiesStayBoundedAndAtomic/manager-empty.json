@@ -1,0 +1,1 @@
+{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"add","path":"manager","value":"manager-1"},{"op":"replace","path":"manager","value":{"value":"","$ref":null}}]}

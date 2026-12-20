@@ -1,0 +1,13 @@
+{
+  "grant": "refresh_token",
+  "requestedScopes": [],
+  "response": {
+    "status": 200,
+    "contentType": "application/json; charset=utf-8",
+    "body": {
+      "error": "bad_refresh_token",
+      "error_description": "The refresh token is not valid.",
+      "error_uri": "https://docs.example/errors"
+    }
+  }
+}

@@ -136,7 +136,9 @@ class OAuthClientMetadataFetchTests {
  }
  @Test void carrierTamperingAndWrongKeysAreMisses() {
   StateSealer sealer=sealer();var c=codec(sealer,policy(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128)));var entry=c.seal(ID,body("display".repeat(100)),NOW,NOW.plusSeconds(120));
-  assertTrue(c.open(ID,copy(entry,entry.toSealedForm().substring(0,entry.toSealedForm().length()-2)+"AA"),NOW).isEmpty());
+  // Every bit of the second-to-last character counts, and it always gets another value: the tampering is never a no-op.
+  String sealed=entry.toSealedForm();int at=sealed.length()-2;String tampered=sealed.substring(0,at)+(sealed.charAt(at)=='A'?'B':'A')+sealed.substring(at+1);
+  assertNotEquals(sealed,tampered);assertTrue(c.open(ID,copy(entry,tampered),NOW).isEmpty());
   assertTrue(c.open(ID,OAuthClientMetadataCacheEntry.fromStoredForm(entry.getKey(),"A".repeat(43),entry.getExpiresAt(),entry.toSealedForm()),NOW).isEmpty());
   assertTrue(c.open(ID,OAuthClientMetadataCacheEntry.fromStoredForm(entry.getKey(),entry.getVersion(),NOW.plusSeconds(121),entry.toSealedForm()),NOW).isEmpty());
   assertTrue(codec(sealer("other",(byte)2,16384),policy(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128))).open(ID,entry,NOW).isEmpty());
@@ -315,7 +317,7 @@ class OAuthClientMetadataFetchTests {
  }
  @Test void unsafeOriginAndCurrentRestrictionRejectBeforeAnyProviderOrFetch() {
   AtomicInteger calls=new AtomicInteger();var f=fetcher(sealer(),policy(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128)),Clock.fixed(NOW,ZoneOffset.UTC),(u,d)->{calls.incrementAndGet();return response("fresh");});
-  assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,assertThrows(OAuthServerAdmissionFailure.class,()->f.reusable("https://127.0.0.1/metadata",deadline())).reason());assertEquals(0,calls.get());
+  assertEquals(OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT,assertThrows(OAuthServerAdmissionFailure.class,()->f.reusable("https://127.0.0.1/metadata",deadline())).reason());assertEquals(0,calls.get());
  }
  @Test void actualParallelAdmissionIsBoundedAndBypassesDoNotShareFetch() throws Exception {
   var p=OAuthClientMetadataPolicy.withAddressResolver((h,b)->List.of()).cache(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128)).maximumConcurrentFetches(1).build();
@@ -374,7 +376,7 @@ class OAuthClientMetadataFetchTests {
   var q=OAuthClientMetadataPolicy.withAddressResolver((h,b)->List.of()).cache(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128)).allowedOrigins(new java.util.LinkedHashSet<>(List.of(URI.create("https://other.example.com"),URI.create("https://client.example.com")))).build();
   assertEquals(codec(sealer(),p).key(ID),codec(sealer(),q).key(ID));assertNotEquals(codec(sealer(),p).key(ID),codec(sealer(),policy(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128))).key(ID));
   var deny=OAuthClientMetadataPolicy.withAddressResolver((h,b)->List.of()).cache(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128)).allowedOrigins(java.util.Set.of()).build();
-  assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,assertThrows(OAuthServerAdmissionFailure.class,()->fetcher(sealer(),deny,Clock.fixed(NOW,ZoneOffset.UTC),(u,d)->{throw new AssertionError("deny before fetch");}).reusable(ID,deadline())).reason());
+  assertEquals(OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT,assertThrows(OAuthServerAdmissionFailure.class,()->fetcher(sealer(),deny,Clock.fixed(NOW,ZoneOffset.UTC),(u,d)->{throw new AssertionError("deny before fetch");}).reusable(ID,deadline())).reason());
  }
  @Test void successfulNoStoreCannotRemoveConcurrentWinningReplacement() {
   var cache=InMemoryOAuthClientMetadataCache.fromDefaults();var p=policy(cache);StateSealer s=sealer();var c=codec(s,p);
@@ -382,6 +384,38 @@ class OAuthClientMetadataFetchTests {
   var newer=c.seal(ID,body("newer"),NOW,NOW.plusSeconds(120));
   var f=fetcher(s,p,Clock.fixed(NOW,ZoneOffset.UTC),(u,d)->{assertTrue(cache.compareAndSet(c.key(ID),old.getVersion(),newer,Duration.ofSeconds(1)));return response("fresh","no-store");});
   assertEquals("fresh",f.reusable(ID,deadline()).clientName());assertEquals(newer.getVersion(),cache.read(c.key(ID),Duration.ofSeconds(1)).orElseThrow().getVersion());
+ }
+ @Test void droppingAContradictedCopyLeavesAConcurrentReplacement() {
+  var memory=InMemoryOAuthClientMetadataCache.fromDefaults();StateSealer s=sealer();var replacement=new AtomicReference<@Nullable OAuthClientMetadataCacheEntry>();
+  var p=policy(new OAuthClientMetadataCache() {
+   @Override public @NonNull Optional<@NonNull OAuthClientMetadataCacheEntry> read(@NonNull OAuthClientMetadataCacheKey key,@NonNull Duration budget){
+    var read=memory.read(key,budget);var next=replacement.getAndSet(null);if(next!=null)assertTrue(memory.compareAndSet(key,read.orElseThrow().getVersion(),next,budget));return read;
+   }
+   @Override public @NonNull Boolean compareAndSet(@NonNull OAuthClientMetadataCacheKey key,@Nullable String version,@Nullable OAuthClientMetadataCacheEntry entry,@NonNull Duration budget){return memory.compareAndSet(key,version,entry,budget);}
+  });
+  var c=codec(s,p);assertTrue(memory.compareAndSet(c.key(ID),null,c.seal(ID,body("old"),NOW,NOW.plusSeconds(120)),Duration.ofSeconds(1)));
+  var newer=c.seal(ID,body("newer"),NOW,NOW.plusSeconds(120));replacement.set(newer);
+  assertEquals("fresh",fetcher(s,p,Clock.fixed(NOW,ZoneOffset.UTC),(u,d)->response("fresh")).fresh(ID,deadline()).clientName());
+  assertEquals(newer.getVersion(),memory.read(c.key(ID),Duration.ofSeconds(1)).orElseThrow().getVersion());
+ }
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> cacheFaultsDoNotChangeAFreshFetch() {
+  return Stream.of(OAuthClientMetadataCacheException.Reason.values()).map(reason->DynamicTest.dynamicTest(reason.name(),()->{
+   var f=fetcher(sealer(),policy(new FaultCache(reason)),Clock.fixed(NOW,ZoneOffset.UTC),(u,d)->response("fresh"));
+   try{
+    if(reason==OAuthClientMetadataCacheException.Reason.INTERRUPTED){infrastructure(()->f.fresh(ID,deadline()));assertTrue(Thread.currentThread().isInterrupted());}
+    else assertEquals("fresh",f.fresh(ID,deadline()).clientName());
+   }finally{Thread.interrupted();}
+  }));
+ }
+ /** A stored copy that cannot be read is not evidence of anything, so it goes too. */
+ @Test void freshFetchRemovesAnUnreadableCopyAndKeepsAnEqualOne() {
+  var cache=InMemoryOAuthClientMetadataCache.fromDefaults();var p=policy(cache);StateSealer s=sealer();var c=codec(s,p);
+  var f=fetcher(s,p,Clock.fixed(NOW,ZoneOffset.UTC),(u,d)->response("fresh"));
+  var equal=c.seal(ID,body("fresh"),NOW.minusSeconds(60),NOW.plusSeconds(60));assertTrue(cache.compareAndSet(c.key(ID),null,equal,Duration.ofSeconds(1)));
+  f.fresh(ID,deadline());assertEquals(equal,cache.read(c.key(ID),Duration.ofSeconds(1)).orElseThrow());
+  var unreadable=OAuthClientMetadataCacheEntry.fromStoredForm(c.key(ID),"A".repeat(43),NOW.plusSeconds(60),equal.toSealedForm());
+  assertTrue(cache.compareAndSet(c.key(ID),equal.getVersion(),unreadable,Duration.ofSeconds(1)));
+  f.fresh(ID,deadline());assertTrue(cache.read(c.key(ID),Duration.ofSeconds(1)).isEmpty());
  }
  private static final class FaultCache implements OAuthClientMetadataCache {
   private final OAuthClientMetadataCacheException.@NonNull Reason reason;

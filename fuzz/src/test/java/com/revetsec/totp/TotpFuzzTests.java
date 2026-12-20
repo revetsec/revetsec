@@ -21,13 +21,17 @@ import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
 import com.revetsec.internal.crypto.TotpPrimitives;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Assertions;
 
 import javax.annotation.concurrent.ThreadSafe;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Clock;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Locale;
 
 /** Public-flow mutation checks that keep one valid credential as a control after each bad input.
  * @since 1.0.0
@@ -89,6 +93,46 @@ public final class TotpFuzzTests {
                 totp.verifyResult(ACCOUNT, next, LOGIN));
         Assertions.assertInstanceOf(TotpVerificationResult.Rejected.class,
                 totp.verifyResult(ACCOUNT, next, LOGIN));
+    }
+
+    /** Imported Base32 text is read exactly as an independent reader reads it, and a secret imports as itself.
+     * @since 1.2.0
+     */
+    @FuzzTest(maxDuration = "2m")
+    public void importedSecretTextAgreesWithAnIndependentReader(byte @NonNull [] input) {
+        byte[] bounded = Arrays.copyOf(input, Math.min(input.length, 256));
+        String text = new String(bounded, StandardCharsets.ISO_8859_1);
+        byte[] expected = independentlyDecoded(text);
+        Assertions.assertArrayEquals(expected, TotpPrimitives.decodeBase32(text));
+        TotpFactorImport.Builder builder = TotpFactorImport.withAccountId(ACCOUNT).allowShortSecret(true);
+        if (expected == null || expected.length < 10 || expected.length > 64) {
+            Assertions.assertThrows(IllegalArgumentException.class, () -> builder.base32Secret(text).build());
+            return;
+        }
+        TotpAuthenticator totp = newAuthenticator();
+        Assertions.assertInstanceOf(TotpFactorImportResult.Imported.class,
+                totp.importFactorResult(builder.secret(expected).build()));
+        Assertions.assertInstanceOf(TotpFactorImportResult.AlreadyPresent.class,
+                totp.importFactorResult(builder.base32Secret(text).build()));
+        expected[0] ^= 1;
+        Assertions.assertInstanceOf(TotpFactorImportResult.Rejected.class,
+                totp.importFactorResult(builder.secret(expected).build()));
+    }
+
+    /** Reads the text as one binary number; null means that an import must refuse it. */
+    private static byte @Nullable [] independentlyDecoded(@NonNull String text) {
+        String compact = text.replace(" ", "");
+        if (!compact.matches("[A-Za-z2-7]+=*")) return null;
+        String digits = compact.replace("=", "");
+        if (compact.length() != digits.length() && (compact.length() % 8 != 0 || compact.length() - digits.length() > 7))
+            return null;
+        int unusedBits = digits.length() * 5 % 8;
+        if (unusedBits > 4) return null; // A whole character would be unused.
+        StringBuilder bits = new StringBuilder("1");
+        for (char digit : digits.toUpperCase(Locale.ROOT).toCharArray())
+            bits.append(Integer.toBinaryString(32 + (digit >= 'A' ? digit - 'A' : digit - '2' + 26)).substring(1));
+        byte[] marked = new BigInteger(bits.substring(0, bits.length() - unusedBits), 2).toByteArray();
+        return Arrays.copyOfRange(marked, 1, marked.length);
     }
 
     private static @NonNull TotpAuthenticator newAuthenticator() {

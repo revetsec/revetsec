@@ -224,9 +224,9 @@ final class FrozenLimitsTests {
 	private static final List<Row> APPROVED_ROWS = List.of(
 			// HTTP body: token, metadata, UserInfo, introspection (G5-1: floor 4 -> 16 KiB).
 			amounts("HTTP_RESPONSE_BODY_SIZE", "HTTP response body size", Unit.BYTES, 256 * KIB, 16 * KIB, 4 * MIB),
-			// HTTP body: JWKS / key count (G5-1: floor 4 -> 16 KiB).
-			amounts("JWKS_RESPONSE_BODY_SIZE", "JWKS response body size", Unit.BYTES, 256 * KIB, 16 * KIB, 4 * MIB),
-			amounts("JWKS_KEY_COUNT", "JWKS key count", Unit.COUNT, 100, 1, 1_000),
+			// HTTP body: JWKS / key count (G5-1: floor 4 -> 16 KiB; 1.2.0: defaults 1 MiB and 500 keys).
+			amounts("JWKS_RESPONSE_BODY_SIZE", "JWKS response body size", Unit.BYTES, MIB, 16 * KIB, 4 * MIB),
+			amounts("JWKS_KEY_COUNT", "JWKS key count", Unit.COUNT, 500, 1, 1_000),
 			// HTTP error body (overflow or encoding keeps the status).
 			amounts("HTTP_ERROR_BODY_SIZE", "HTTP error body size", Unit.BYTES, 16 * KIB, KIB, 64 * KIB),
 			// Per-request timeout / total deadline (G5-5: per public call; timeout <= deadline).
@@ -260,6 +260,11 @@ final class FrozenLimitsTests {
 			// M5-1 approved bearer credential and rendered challenge limits.
 			amounts("BEARER_CREDENTIAL_SIZE", "Bearer credential size", Unit.BYTES, 64 * KIB, 8 * KIB, MIB),
 			amounts("BEARER_CHALLENGE_SIZE", "Bearer challenge size", Unit.BYTES, 8 * KIB, KIB, 64 * KIB),
+			// 1.2.0 DPoP proofs: size, iat window and in-memory replay records.
+			amounts("DPOP_PROOF_SIZE", "DPoP proof size", Unit.BYTES, 8 * KIB, 2 * KIB, 64 * KIB),
+			durations("DPOP_PROOF_WINDOW", "DPoP proof window", Duration.ofSeconds(60), Duration.ofSeconds(10),
+					Duration.ofMinutes(5), false),
+			amounts("DPOP_REPLAY_CACHE_ENTRIES", "DPoP replay cache entries", Unit.COUNT, 65_536, 1, 1_000_000),
 			// SAMLResponse decoded.
 			amounts("SAML_RESPONSE_DECODED_SIZE", "Decoded SAMLResponse size", Unit.BYTES, 256 * KIB, 16 * KIB,
 					4 * MIB),
@@ -270,6 +275,8 @@ final class FrozenLimitsTests {
 			amounts("XML_NAME_LENGTH", "XML name length", Unit.CHARACTERS, 1_000, 64, 10_000),
 			// SAML metadata (G5-1: floor 16 -> 64 KiB; G5-2: cap 32 -> 8 MiB).
 			amounts("SAML_METADATA_SIZE", "SAML metadata size", Unit.BYTES, MIB, 64 * KIB, 8 * MIB),
+			// Identifier scopes per IdP connection; fixed, so the cap is the default.
+			amounts("SAML_IDENTIFIER_SCOPES", "SAML identifier scope count", Unit.COUNT, 2048, 32, 2048),
 			// Redirect inflate / Redirect parameter (M8b, gate 15).
 			amounts("SAML_REDIRECT_INFLATED_SIZE", "Inflated Redirect-binding payload size", Unit.BYTES, 64 * KIB,
 					4 * KIB, 256 * KIB),
@@ -345,6 +352,8 @@ final class FrozenLimitsTests {
 					Duration.ofMinutes(1), Duration.ofHours(24), ZERO_REJECTED),
 			durations("DISCOVERY_COOLDOWN", "Discovery cooldown", Duration.ofSeconds(30),
 					Duration.ofSeconds(1), Duration.ofMinutes(10), ZERO_REJECTED),
+			durations("DISCOVERY_MAXIMUM_STALENESS", "Discovery maximum staleness", Duration.ofHours(12), Duration.ZERO,
+					Duration.ofHours(24), ZERO_ALLOWED),
 			// Client credentials fallback / maximum cache duration / renewBefore (G5-3: new rows).
 			durations("CLIENT_CREDENTIALS_FALLBACK_CACHE_DURATION", "Client-credentials fallback cache duration",
 					Duration.ofMinutes(5), Duration.ofSeconds(10), Duration.ofHours(1), ZERO_REJECTED),
@@ -354,14 +363,23 @@ final class FrozenLimitsTests {
 					Duration.ZERO, Duration.ofMinutes(10), ZERO_ALLOWED),
 			durations("CLIENT_ASSERTION_LIFETIME", "Client assertion lifetime", Duration.ofSeconds(60),
 					Duration.ofSeconds(1), Duration.ofSeconds(300), ZERO_REJECTED),
+			amounts("SUPPLIED_CLIENT_ASSERTION_SIZE", "Supplied client assertion size", Unit.BYTES, 65536, 65536, 65536),
 			amounts("CIMD_MAXIMUM_DOCUMENT_BYTES", "CIMD maximum document bytes", Unit.BYTES, 5120, 1024, 5120),
 			amounts("CIMD_MAXIMUM_CACHE_ENTRIES", "CIMD maximum cache entries", Unit.COUNT, 128, 1, 4096),
 			durations("CIMD_MAXIMUM_FRESHNESS", "CIMD maximum freshness", Duration.ofSeconds(300), Duration.ZERO, Duration.ofHours(1), ZERO_ALLOWED),
 			amounts("CIMD_MAXIMUM_CONCURRENT_FETCHES", "CIMD maximum concurrent fetches", Unit.COUNT, 8, 1, 64),
 			amounts("CIMD_MAXIMUM_RESOLVED_ADDRESSES", "CIMD maximum resolved addresses", Unit.COUNT, 16, 1, 64),
+			amounts("CIMD_KEY_SET_BYTES", "CIMD key set bytes", Unit.BYTES, 65536, 65536, 65536),
+			amounts("CIMD_CACHED_KEY_SETS", "CIMD cached key sets", Unit.COUNT, 128, 128, 128),
 			durations("AS_AUTHORIZATION_INTERACTION_LIFETIME", "Issuer authorizationInteractionLifetime", Duration.ofMinutes(15), Duration.ofMinutes(1), Duration.ofHours(1), ZERO_REJECTED),
 			durations("AS_AUTHORIZATION_CODE_LIFETIME", "Issuer authorizationCodeLifetime", Duration.ofMinutes(2), Duration.ofSeconds(30), Duration.ofMinutes(10), ZERO_REJECTED),
 			durations("AS_ACCESS_TOKEN_LIFETIME", "Issuer accessTokenLifetime", Duration.ofMinutes(5), Duration.ofSeconds(30), Duration.ofMinutes(15), ZERO_REJECTED),
+			durations("AS_CLIENT_ACCESS_TOKEN_LIFETIME", "Issuer clientAccessTokenLifetime", Duration.ofMinutes(90), Duration.ofMinutes(5), Duration.ofHours(6), ZERO_REJECTED),
+			durations("AS_CLIENT_ASSERTION_LIFETIME", "Issuer client assertion lifetime", Duration.ofHours(1), Duration.ofHours(1), Duration.ofHours(1), ZERO_REJECTED),
+			durations("AS_IDENTITY_ASSERTION_LIFETIME", "Issuer identity assertion lifetime", Duration.ofMinutes(10), Duration.ofMinutes(1), Duration.ofHours(1), ZERO_REJECTED),
+			amounts("AS_IDENTITY_ISSUER_CACHE_ENTRIES", "Issuer identity provider cache entries", Unit.COUNT, 256, 1, 4096),
+			amounts("AS_IDENTITY_ISSUER_CONCURRENT_FETCHES", "Issuer identity provider concurrent fetches", Unit.COUNT, 8, 1, 64),
+			amounts("AS_IDENTITY_ISSUER_RESPONSE_BYTES", "Issuer identity provider response bytes", Unit.BYTES, 65536, 65536, 65536),
 			durations("AS_REFRESH_TOKEN_IDLE_LIFETIME", "Issuer refreshTokenIdleLifetime", Duration.ofHours(24), Duration.ofMinutes(5), Duration.ofDays(7), ZERO_REJECTED),
 			durations("AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME", "Issuer refreshTokenAbsoluteLifetime", Duration.ofDays(7), Duration.ofHours(1), Duration.ofDays(30), ZERO_REJECTED),
 			durations("AS_CLOCK_SKEW", "Issuer clockSkew", Duration.ofSeconds(30), Duration.ZERO, Duration.ofSeconds(60), ZERO_ALLOWED),
@@ -380,14 +398,18 @@ final class FrozenLimitsTests {
 			amounts("AS_MAXIMUM_SCOPE_LENGTH", "Issuer maximumScopeLength", Unit.CHARACTERS, 128, 1, 128),
 			amounts("AS_MAXIMUM_STATE_LENGTH", "Issuer maximumStateLength", Unit.CHARACTERS, 1024, 128, 4096),
 			amounts("AS_MAXIMUM_CLIENT_ID_LENGTH", "Issuer maximumClientIdLength", Unit.CHARACTERS, 2048, 256, 4096),
-			amounts("AS_MAXIMUM_SUBJECT_LENGTH", "Issuer maximumSubjectLength", Unit.CHARACTERS, 255, 16, 1024));
+			amounts("AS_MAXIMUM_SUBJECT_LENGTH", "Issuer maximumSubjectLength", Unit.CHARACTERS, 255, 16, 1024),
+			amounts("TOTP_IMPORTED_SECRET_BYTES", "Imported TOTP secret bytes", Unit.BYTES, 16, 10, 64),
+			amounts("TOTP_IMPORTED_SECRET_CHARACTERS", "Imported TOTP secret characters", Unit.CHARACTERS, 256, 16, 256),
+			durations("WEBAUTHN_SEALED_SIGN_IN_AGE", "WebAuthn sealed sign-in age", Duration.ofMinutes(10), Duration.ofMinutes(10), Duration.ofMinutes(10), ZERO_REJECTED));
 
 
 	/**
 	 * The approved rows that permit zero (M1 plan, "Limits registry": "Zero is allowed only for maximum staleness and
-	 * renewBefore"; G8-10 adds the JOSE clock skew as the third; AS1-C1 adds CIMD maximum freshness as the fourth).
+	 * renewBefore"; G8-10 adds the JOSE clock skew as the third; AS1-C1 adds CIMD maximum freshness as the fourth; 1.2.0 adds
+	 * discovery maximum staleness).
 	 */
-	private static final Set<String> ZERO_ROWS = Set.of("JWKS_MAXIMUM_STALENESS", "CLIENT_CREDENTIALS_RENEW_BEFORE",
+	private static final Set<String> ZERO_ROWS = Set.of("JWKS_MAXIMUM_STALENESS", "DISCOVERY_MAXIMUM_STALENESS", "CLIENT_CREDENTIALS_RENEW_BEFORE",
 			"JOSE_CLOCK_SKEW", "CIMD_MAXIMUM_FRESHNESS", "AS_CLOCK_SKEW", "AS_PUBLIC_METADATA_HTTP_CACHE_MAX_AGE",
 			"SCIM_FILTER_NUMBER_EXPONENT_MAGNITUDE");
 
@@ -395,7 +417,7 @@ final class FrozenLimitsTests {
 	@Test
 	void theRegistryHoldsExactlyTheApprovedRowsInOrder() throws IllegalAccessException {
 		List<String> approved = APPROVED_ROWS.stream().map(Row::getConstant).toList();
-		Assertions.assertEquals(105, approved.size(), "Approved M10 adds twenty bounded SCIM rows");
+		Assertions.assertEquals(122, approved.size(), "1.2.0 adds discovery maximum staleness, the supplied client assertion size, SAML identifier scopes, two imported TOTP secret limits, the sealed passkey sign-in age, three DPoP limits, the client access-token lifetime, three for client assertions and four for identity assertions");
 
 		Map<String, Limit> constants = constants();
 		IdentityHashMap<Limit, String> names = new IdentityHashMap<>();
@@ -416,7 +438,7 @@ final class FrozenLimitsTests {
 	// Every approved zero row is explicitly transcribed, including the M9 exponent magnitude.
 	@Test
 	void zeroIsAllowedForExactlyTheApprovedZeroRows() throws IllegalAccessException {
-		Assertions.assertEquals(7, ZERO_ROWS.size());
+		Assertions.assertEquals(8, ZERO_ROWS.size());
 		Assertions.assertEquals(ZERO_ROWS, APPROVED_ROWS.stream().filter(Row::isZeroAllowed).map(Row::getConstant)
 				.collect(Collectors.toSet()));
 		Assertions.assertEquals(ZERO_ROWS, constants().entrySet().stream()

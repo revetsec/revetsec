@@ -61,8 +61,10 @@ final class PlaygroundOidc {
     @NonNull Response begin(@NonNull PlaygroundConfig config, @NonNull OidcClient client,
             BrowserSessions.@NonNull Session session, boolean sealed, boolean formPost, boolean capture) {
         synchronized (session) {
-            if (session.flow != null || session.journal != null)
-                return PlaygroundResources.fixed(409, "One pending or journaled demonstration per session.");
+            if (session.journal != null)
+                return PlaygroundResources.fixed(409, "One journaled demonstration per session.");
+            // A callback holds this monitor until it finishes, so a flow found here is one the user left unfinished.
+            Flow earlier = session.flow;
             AuthorizationStartResult start = client.beginAuthenticationResult(OidcAuthenticationOptions.builder()
                     .responseMode(formPost ? AuthorizationRequestOptions.ResponseMode.FORM_POST
                             : AuthorizationRequestOptions.ResponseMode.QUERY).build());
@@ -88,7 +90,8 @@ final class PlaygroundOidc {
             ResponseCookie flowCookie = ResponseCookie.with(redirect.getPerFlowCookieName(), sealedForm)
                     .path("/").secure(true).httpOnly(true).sameSite(ResponseCookie.SameSite.NONE)
                     .maxAge(Duration.ofSeconds(cookieSeconds)).build();
-            Response response = SokletOAuth.redirect(redirect.getAuthorizationUri(), Set.of(flowCookie));
+            Response response = SokletOAuth.redirect(redirect.getAuthorizationUri(),
+                    earlier == null ? Set.of(flowCookie) : Set.of(flowCookie, clearCookie(earlier.cookieName)));
             if (!sessions.saveOidcFlow(session, flow, redirect))
                 return PlaygroundResources.fixed(400, "Browser session or authorization request is no longer available.");
             return response;

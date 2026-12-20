@@ -353,6 +353,23 @@ final class JwtClaimsPolicyTests {
 			assertReason(JoseException.Reason.CONFIRMATION_NOT_VERIFIED, POLICY, with("\"cnf\":" + value), null);
 	}
 
+	// INV-O13: the DPoP form leaves cnf to its caller and keeps every other check.
+	@Test
+	void theDpopFormSkipsOnlyTheConfirmationCheck() throws Exception {
+		JwtClaimsPolicy policy = JwtClaimsPolicy.fromSettings(ISSUER, Set.of("api"), Set.of("scope"), Duration.ZERO);
+		JwtClaimsPolicy dpop = policy.forDpopBinding();
+		String bound = with("\"scope\":\"s\",\"cnf\":{}");
+
+		dpop.check(claims(bound), null, NOW);
+		assertReason(JoseException.Reason.CONFIRMATION_NOT_VERIFIED, policy, bound, null);
+		assertReason(JoseException.Reason.KEY_ISSUER_MISMATCH, dpop, bound, key("y"));
+		assertReason(JoseException.Reason.ISSUER_MISMATCH, dpop, bound.replace(ISSUER, "x"), null);
+		assertReason(JoseException.Reason.AUDIENCE_MISMATCH, dpop, bound.replace("\"api\"", "\"x\""), null);
+		assertReason(JoseException.Reason.MISSING_CLAIM, dpop, with("\"cnf\":{}"), null);
+		assertReason(JoseException.Reason.EXPIRED, dpop,
+				"{\"iss\":\"" + ISSUER + "\",\"aud\":\"api\",\"exp\":1,\"scope\":\"s\",\"cnf\":{}}", null);
+	}
+
 	// The checks run in order (issuer, key issuer, audience, time, required claims, cnf), and the first failure
 	// names the reason.
 	@Test

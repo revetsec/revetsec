@@ -117,6 +117,10 @@ public final class ProviderFixture implements AutoCloseable {
     }
 
     /** Sign synthetic hostile/control tokens with no real account or provider private key. */
+    private static void times(@NonNull Map<@NonNull String, @NonNull JsonValue> claims, @NonNull Instant now, long issued, long expires) {
+        claims.put("iat", com.revetsec.json.JsonNumber.fromValue(now.plusSeconds(issued).getEpochSecond()));
+        claims.put("exp", com.revetsec.json.JsonNumber.fromValue(now.plusSeconds(expires).getEpochSecond()));
+    }
     public @NonNull JsonObject token(@NonNull String provider, @NonNull String nonce, @NonNull String mode) {
         if (!nonce.matches("[A-Za-z0-9_-]{43}") || !(provider.equals("google") || provider.equals("apple")))
             throw new IllegalArgumentException("Invalid fixture input");
@@ -139,9 +143,13 @@ public final class ProviderFixture implements AutoCloseable {
             case "wrong-presenter" -> claims.put("azp", com.revetsec.json.JsonString.fromValue("attacker-client"));
             case "wrong-domain" -> claims.put("hd", com.revetsec.json.JsonString.fromValue("attacker.example"));
             case "unmapped" -> claims.put("sub", com.revetsec.json.JsonString.fromValue("unmapped-sub"));
-            case "expired" -> claims.put("exp", com.revetsec.json.JsonNumber.fromValue(now.getEpochSecond()));
+            // ProviderTokens and the final session check allow 60 seconds of clock difference in either direction.
+            case "expired" -> times(claims, now, -300, -60);
+            case "host-clock-ahead" -> times(claims, now, -300, -59);
+            case "host-clock-behind" -> times(claims, now, 60, 360);
+            case "future-issued" -> times(claims, now, 61, 361);
             case "signature" -> signingKey = OTHER;
-            case "jku" -> header.put("jku", uri("attacker").toString());
+            case "jku" -> { signingKey = OTHER; header.put("jku", uri("attacker").toString()); }
             default -> throw new IllegalArgumentException("Invalid fixture mutation");
         }
         return JsonObject.builder().put("token", sign(signingKey, header.build().toJson(),

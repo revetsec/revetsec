@@ -25,7 +25,7 @@ import java.time.Duration;
  * and refresh. Implementations must be thread safe and honor the remaining budget. Decisions must retain the
  * checked subject and may only narrow scope/resource/refresh authority. Denial terminates authorization.
  * Policies must explicitly deny grant types they do not recognize; never treat an unknown type as approval.
- * Future client-credentials issuance requires a separate policy interface and namespaced client subjects.
+ * Machine clients that get tokens for themselves never reach this policy; the client repository decides about them.
  * Null, nonfatal exceptions and exhausted budgets are unavailable service failures. A returned decision that
  * changes the checked subject or widens resource/scope/refresh authority is an application configuration fault.
  *

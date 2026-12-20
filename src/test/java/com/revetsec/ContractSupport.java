@@ -120,6 +120,12 @@ final class ContractSupport {
 			"com.revetsec.webauthn");
 
 	/**
+	 * The one package of the published test kit, and its main sources without {@code module-info.java}.
+	 */
+	static final String TEST_KIT_PACKAGE = "com.revetsec.testkit";
+	static final String TEST_KIT_SOURCES = "testkit/src/main/java/com";
+
+	/**
 	 * Directory names skipped when the repository file list comes from a directory walk (no git listing): VCS
 	 * metadata, build output, and local tool caches that are never committed.
 	 */
@@ -635,6 +641,17 @@ final class ContractSupport {
 	 */
 	static <T> @NonNull T analyze(@NonNull Path sourceRoot, @NonNull Function<@NonNull SourceAnalysis, @NonNull T> function) throws IOException {
 		return analyze(sourceRoot, annotationClasspath(), function);
+	}
+
+	/**
+	 * {@link #analyze(Path, Function)} for a module outside the core JAR, with the whole test class path so its
+	 * references to core resolve. {@code sourceRoot} leaves out {@code module-info.java}, because the annotations are
+	 * on the class path.
+	 */
+	static <T> @NonNull T analyzeKit(@NonNull Path sourceRoot, @NonNull Function<@NonNull SourceAnalysis, @NonNull T> function)
+			throws IOException {
+		return analyze(sourceRoot,
+				System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")), function);
 	}
 
 	static <T> @NonNull T analyze(@NonNull Path sourceRoot, @NonNull String classpath,

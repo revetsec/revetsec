@@ -17,6 +17,7 @@
 package com.revetsec.oauth;
 
 import com.revetsec.json.JsonObject;
+import com.revetsec.json.JsonString;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -78,6 +79,22 @@ final class TokenEndpointPayload {
 	boolean idTokenPresent() { return this.idTokenPresent; }
 	@NonNull String accessToken() { return this.accessToken; }
 	@NonNull String tokenType() { return this.tokenType; }
+	@Nullable Instant expiresAt() { return this.expiresAt; }
+	@Nullable Set<@NonNull String> grantedScopes() { return this.grantedScopes; }
+
+	/**
+	 * Refuses the response of a token exchange unless it names exactly the type of token that was asked for. The
+	 * {@code token_type} member does not say what was issued: some servers send {@code Bearer} for every kind.
+	 */
+	void requireIssuedTokenType(@NonNull SecurityTokenType expected) {
+		if (!(this.safeParameters.find("issued_token_type").orElse(null) instanceof JsonString issued))
+			throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
+		if (!issued.getValue().equals(expected.getUri()))
+			throw OAuthValidationException.fromReason(OAuthException.Reason.ISSUED_TOKEN_TYPE_MISMATCH);
+		// RFC 8693 section 2.2.1: N_A means that the issued token is not an access token.
+		if (expected.equals(SecurityTokenType.accessTokenInstance()) && "N_A".equalsIgnoreCase(this.tokenType))
+			throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
+	}
 
 	com.revetsec.internal.oauth.OidcTransactionAccess.@NonNull RefreshCompletion oidcCompletion() {
 		return new com.revetsec.internal.oauth.OidcTransactionAccess.RefreshCompletion(idToken(), idTokenPresent(), accessToken(),

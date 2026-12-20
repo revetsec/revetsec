@@ -149,7 +149,7 @@ final class HttpExchangeHostileTests {
 	}
 
 	// M2 exit criterion 14: every case of the JWKS catalog ends as expected when it is requested the way a JSON Web Key
-	// Set fetch requests it, under the JWKS profile and its 256 KiB default body limit, on the transport it names, with
+	// Set fetch requests it, under the JWKS profile and its 1 MiB default body limit, on the transport it names, with
 	// the same client-close and redirect-target checks as above.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> everyJwksRejectionEndsAsExpectedUnderTheJwksProfile() {

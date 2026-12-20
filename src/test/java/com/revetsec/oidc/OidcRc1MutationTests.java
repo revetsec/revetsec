@@ -426,7 +426,7 @@ final class OidcRc1MutationTests {
             OidcProviderCache<OidcProviderMetadata> cache = new OidcProviderCache<>(server.uri("/tenant/"),
                     HttpExchange.fromHttpClient(TestTls.httpClient(), OutboundUriPolicy.defaultInstance(), false),
                     OutboundUriPolicy.defaultInstance(), false, Duration.ofSeconds(2), clock, OidcObserver.disabledInstance(),
-                    Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(30),
+                    Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(30), Duration.ZERO,
                     value -> {
                         if (validations.incrementAndGet() == 2) throw new IllegalStateException("TEST-ONLY-late-secret");
                         return value;
@@ -662,7 +662,8 @@ final class OidcRc1MutationTests {
                         @Override public void willRequestEndpoint(@NonNull OAuthEndpoint kind, @NonNull URI uri) { callbacks.incrementAndGet(); }
                     }, new UserInfoAttemptGate(Duration.ofSeconds(1), System::nanoTime));
             assertEquals(OAuthException.Reason.NETWORK_FAILURE, assertThrows(OAuthException.class,
-                    () -> endpoint.fetch(authenticated.metadata(), authenticated.keys(), authenticated.authentication(), "client", null,
+                    () -> endpoint.fetch(authenticated.metadata(), authenticated.keys(), authenticated.authentication().getTokens(), authenticated.authentication().getIssuer(),
+                            authenticated.authentication().getSubject(), "client", null,
                             Duration.ZERO, Set.of(), Deadline.fromNow(Duration.ZERO), authenticated.policy())).getReason());
             assertEquals(0, reads.get());
             assertEquals(0, callbacks.get());
@@ -690,7 +691,8 @@ final class OidcRc1MutationTests {
             Deadline current = Deadline.fromNow(Duration.ofMillis(250));
             deadline.set(current);
             assertEquals(OAuthException.Reason.NETWORK_FAILURE, assertThrows(OAuthException.class,
-                    () -> endpoint.fetch(authenticated.metadata(), authenticated.keys(), authenticated.authentication(), "client", null,
+                    () -> endpoint.fetch(authenticated.metadata(), authenticated.keys(), authenticated.authentication().getTokens(), authenticated.authentication().getIssuer(),
+                            authenticated.authentication().getSubject(), "client", null,
                             Duration.ZERO, Set.of(), current, authenticated.policy())).getReason());
             assertEquals(1, callbacks.get());
             assertEquals(1, server.getHitCount("/userinfo"));
@@ -751,7 +753,7 @@ final class OidcRc1MutationTests {
                 OidcProviderCache<OidcProviderMetadata> cache = new OidcProviderCache<>(issuer,
                         HttpExchange.fromHttpClient(TestTls.httpClient(), OutboundUriPolicy.defaultInstance(), false),
                         OutboundUriPolicy.defaultInstance(), false, Duration.ofSeconds(2), CLOCK, observer,
-                        Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(30),
+                        Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(30), Duration.ZERO,
                         value -> value, nanos::get);
                 if (fails) {
                     OAuthException failure = assertThrows(OAuthException.class,
@@ -780,7 +782,7 @@ final class OidcRc1MutationTests {
         return new OidcProviderCache<>(server.uri("/tenant/"),
                 HttpExchange.fromHttpClient(TestTls.httpClient(), OutboundUriPolicy.defaultInstance(), false),
                 OutboundUriPolicy.defaultInstance(), false, Duration.ofSeconds(2), clock, OidcObserver.disabledInstance(),
-                Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(30),
+                Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(30), Duration.ZERO,
                 value -> value, nanos::get);
     }
 

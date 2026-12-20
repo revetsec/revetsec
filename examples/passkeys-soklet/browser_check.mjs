@@ -9,7 +9,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Test-only Chrome browser lanes. Node built-ins serve the exact DNS HTTPS edge.
+// Test-only Chrome browser lanes. Node built-ins serve the exact DNS HTTPS edge, or http://localhost with --localhost.
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -24,14 +24,16 @@ import { promisify } from "node:util";
 
 const HOST = "passkeys.example.test";
 const PHYSICAL_CEREMONY_TIMEOUT = 300_000;
-const POST_ROUTES = new Set(["/access-login", "/register/start", "/register/finish",
+const POST_ROUTES = new Set(["/access-login", "/register/start", "/register/finish", "/register/upgrade/start",
+  "/register/security-key/start", "/second-factor/start", "/second-factor/finish", "/reset/start", "/reset/finish",
+  "/review/finish",
   "/sign-in/start", "/sign-in/finish", "/reauth/start", "/reauth/finish",
   "/sensitive", "/credentials/list", "/credentials/remove", "/credentials/self-remove/start",
   "/credentials/self-remove/finish", "/credentials/self-remove", "/logout"]);
 const execFileAsync = promisify(execFile);
 const SENSITIVE_HEADERS = new Set([
   "host", "origin", "cookie", "content-type", "x-csrf-token", "x-ceremony-id",
-  "x-credential-id", "x-demo-access-key"
+  "x-credential-id", "x-demo-access-key", "x-demo-reset-code"
 ]);
 
 export function options(argv = process.argv.slice(2)) {
@@ -41,7 +43,7 @@ export function options(argv = process.argv.slice(2)) {
   const supplied = new Map();
   for (let index = 0; index < argv.length; index++) {
     const name = argv[index];
-    if (name === "--restart-app" || name === "--physical-key") {
+    if (name === "--restart-app" || name === "--physical-key" || name === "--localhost") {
       if (supplied.has(name)) throw new Error("Duplicate browser-check argument");
       supplied.set(name, true);
       continue;
@@ -56,7 +58,9 @@ export function options(argv = process.argv.slice(2)) {
       throw new Error("Key metadata must be bounded nonsecret text; report path must be absolute");
     supplied.set(name, strings.has(name) ? value : resolve(value));
   }
-  if (["--tls-dir", "--java", "--chrome"].some((name) => !supplied.has(name))
+  if (["--java", "--chrome"].some((name) => !supplied.has(name))
+      || supplied.has("--tls-dir") === supplied.has("--localhost")
+      || (supplied.has("--localhost") && (!supplied.has("--jar") || supplied.has("--physical-key")))
       || supplied.has("--jar") === supplied.has("--classpath-file")
       || (supplied.has("--jar") && supplied.has("--main-class"))
       || (supplied.has("--restart-app") && !supplied.has("--main-class"))
@@ -73,8 +77,8 @@ export function chromeArguments({ physical, profile, debugPort, pin }) {
   return [...(physical ? [] : ["--headless=new"]), "--no-first-run",
     "--no-default-browser-check", "--disable-background-networking", "--disable-extensions",
     "--no-proxy-server", `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`,
-    `--host-resolver-rules=MAP ${HOST} 127.0.0.1`,
-    `--ignore-certificate-errors-spki-list=${pin}`, "about:blank"];
+    ...(pin ? [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`, `--ignore-certificate-errors-spki-list=${pin}`] : []),
+    "about:blank"];
 }
 
 export async function configureAuthenticator(cdp, physical) {
@@ -153,9 +157,10 @@ async function waitFor(task, description, timeout = 15_000) {
   throw new Error(description + " timed out" + (last instanceof Error ? ": " + last.message : ""));
 }
 
-function secureEdge(cert, key, appPort, outcomes) {
-  const server = createHttpsServer({ cert, key }, (incoming, outgoing) => {
-    const expectedHost = `${HOST}:${server.address().port}`;
+/** With a certificate the edge is HTTPS at the test DNS name; without one it is plain HTTP at localhost. */
+function browserEdge(tls, appPort, outcomes) {
+  const listener = (incoming, outgoing) => {
+    const expectedHost = `${tls ? HOST : "localhost"}:${server.address().port}`;
     const seen = new Set();
     for (let index = 0; index < incoming.rawHeaders.length; index += 2) {
       const name = incoming.rawHeaders[index].toLowerCase();
@@ -179,7 +184,8 @@ function secureEdge(cert, key, appPort, outcomes) {
     });
     upstream.on("error", () => { if (!outgoing.headersSent) outgoing.writeHead(502); outgoing.end(); });
     incoming.pipe(upstream);
-  });
+  };
+  const server = tls ? createHttpsServer(tls, listener) : createHttpServer(listener);
   return server;
 }
 
@@ -231,6 +237,7 @@ class Cdp {
 
 async function pageState(cdp) {
   return cdp.evaluate("({ready:document.readyState,auth:document.body?.dataset.authenticated," +
+    "step:document.body?.dataset.step," +
     "status:document.getElementById('status')?.textContent," +
     "count:document.querySelectorAll('#credentials li').length," +
     "title:document.title,secure:isSecureContext})");
@@ -282,6 +289,7 @@ async function database(command, container) {
 async function main() {
   const args = options();
   const physical = args.has("--physical-key");
+  const localhost = args.has("--localhost");
   const evidence = physical ? {
     schema: "revetsec-physical-passkey-check-v1", status: "incomplete",
     startedAt: new Date().toISOString(), finishedAt: null,
@@ -309,10 +317,10 @@ async function main() {
   process.on("SIGINT", onInterrupt);
   process.on("SIGTERM", onTerminate);
   try {
-    const tls = args.get("--tls-dir");
-    const cert = await readFile(join(tls, "leaf.crt"));
-    const key = await readFile(join(tls, "leaf.key"));
-    const pin = createHash("sha256").update(new X509Certificate(cert)
+    const tlsDirectory = args.get("--tls-dir");
+    const tls = localhost ? null : { cert: await readFile(join(tlsDirectory, "leaf.crt")),
+      key: await readFile(join(tlsDirectory, "leaf.key")) };
+    const pin = localhost ? null : createHash("sha256").update(new X509Certificate(tls.cert)
       .publicKey.export({ type: "spki", format: "der" })).digest("base64");
     const appJar = args.get("--jar");
     const classpath = appJar ? null
@@ -362,20 +370,59 @@ async function main() {
       } else await waitPage(cdp, predicate, stage);
       completeStage(stage, since, expected);
     }
+    async function enter(values) {
+      for (const [selector, value] of Object.entries(values)) await cdp.evaluate("document.querySelector("
+        + JSON.stringify(selector) + ").value=" + JSON.stringify(value));
+    }
+    /** Password, security key, password reset and passkey review. The fixture account has no credential before this. */
+    async function secondFactorAndReset() {
+      const password = (await readFile(accessFile, "utf8")).trim();
+      const newPassword = randomBytes(24).toString("base64url");
+      const atStep = (step) => (state) => state.ready === "complete" && state.step === step;
+      await enter({ "#access": password });
+      await click(cdp, "#access-login");
+      await waitPage(cdp, atStep("account"), "password sign-in");
+      await enter({ "#management-access": password });
+      await ceremony("#register-security-key", "security key registration", null,
+        (state) => state.status === "Security key added. The password alone no longer signs in.",
+        [["/register/security-key/start", 200], ["/register/finish", 200]]);
+      await click(cdp, "#logout");
+      await waitPage(cdp, atStep("login"), "sign-out before the second factor");
+      await enter({ "#access": password });
+      await click(cdp, "#access-login");
+      await waitPage(cdp, atStep("second-factor"), "password without the security key");
+      await ceremony("#second-factor-sign-in", "second factor", null, atStep("account"),
+        [["/second-factor/start", 200], ["/second-factor/finish", 200]]);
+      await click(cdp, "#logout");
+      await waitPage(cdp, atStep("login"), "sign-out before the reset");
+      ownerMail = "";
+      await click(cdp, "#reset-start");
+      const code = await waitFor(() => /reset code[^:]*: ([A-Za-z0-9_-]{43})/u.exec(ownerMail)?.[1], "reset message");
+      await enter({ "#reset-code": code, "#new-password": newPassword });
+      await click(cdp, "#reset-finish");
+      await waitPage(cdp, atStep("second-factor"), "second factor after the reset");
+      await ceremony("#second-factor-sign-in", "second factor after the reset", null,
+        (state) => atStep("review")(state) && state.count === 1, [["/second-factor/finish", 200]]);
+      await click(cdp, "#review-finish");
+      await waitPage(cdp, atStep("account"), "finished passkey review");
+    }
     const appPort = await freePort();
-    edge = secureEdge(cert, key, appPort, outcomes);
+    edge = browserEdge(tls, appPort, outcomes);
     await new Promise((yes, no) => edge.once("error", no).listen(0, "127.0.0.1", yes));
     const edgePort = edge.address().port;
-    const authority = `${HOST}:${edgePort}`;
-    const origin = `https://${authority}`;
+    const rpId = localhost ? "localhost" : HOST;
+    const authority = `${rpId}:${edgePort}`;
+    const origin = `${localhost ? "http" : "https"}://${authority}`;
+    let ownerMail = "";
     async function startApp() {
       const child = spawn(args.get("--java"), appJar ? ["-jar", appJar]
         : ["-cp", classpath, args.get("--main-class") ?? "example.passkeys.PasskeyPlayground"], {
-        env: { ...process.env, REVETSEC_PASSKEY_RP_ID: HOST,
+        env: { ...process.env, REVETSEC_PASSKEY_RP_ID: rpId,
           REVETSEC_PASSKEY_ORIGIN: origin, REVETSEC_PASSKEY_HTTP_PORT: String(appPort),
           REVETSEC_PASSKEY_ACCESS_KEY_FILE: accessFile },
-        stdio: ["ignore", "ignore", "pipe"]
+        stdio: ["ignore", "pipe", "pipe"]
       });
+      child.stdout.on("data", (bytes) => { ownerMail = (ownerMail + bytes.toString()).slice(-4_000); });
       let appError = "";
       let spawnFailed = false;
       child.once("error", () => { spawnFailed = true; });
@@ -526,6 +573,7 @@ async function main() {
       + "A browser cancellation does not prove server rejection.",
     (state) => state.status === "Authentication rejected.",
     [["/sign-in/start", 200], ["/sign-in/finish", 400]]);
+    if (appJar && !physical) await secondFactorAndReset();
     if (physical) {
       evidence.status = "passed";
       evidence.stage = "complete";
@@ -537,7 +585,8 @@ async function main() {
     } else process.stdout.write("Chrome virtual WebAuthn browser flow passed: register, reject bogus "
         + "signature, sign in, reauthenticate, remove and reject removed credential"
         + (args.has("--restart-app") ? " across two Soklet restarts" : "")
-        + (args.has("--postgres-container") ? " and a primary outage." : ".") + "\n");
+        + (args.has("--postgres-container") ? " and a primary outage." : ".")
+        + (appJar ? " Security key as second factor, password reset and passkey review passed." : "") + "\n");
   } finally {
     let recoveryFailure;
     let cleanupFailure;

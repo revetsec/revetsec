@@ -41,7 +41,7 @@ import static java.util.Objects.requireNonNull;
  * itself can fail: text that is not strict JSON, not an object, without a {@code keys} array of objects, or over the
  * size and key-count limits.
  * <p>
- * The {@link #fromJsonResult(String)} operation applies the default limits of {@link RemoteJwksSource}: 256 KiB and 100 keys, every
+ * The {@link #fromJsonResult(String)} operation applies the default limits of {@link RemoteJwksSource}: 1 MiB and 500 keys, every
  * element of {@code keys} counted. So at the default limits a document is accepted the same way from a string as from
  * the network.
  * <p>
@@ -74,7 +74,7 @@ public final class Jwks {
 	 * This static facade returns usable keys only: it exposes no skipped-key count, original indices or per-key
 	 * skip reasons and emits no observer events. Remote fetches have separate JoseObserver skip callbacks.
 	 *
-	 * @param json untrusted document, at most 256 KiB as UTF-8 and 100 elements in its keys array
+	 * @param json untrusted document, at most 1 MiB as UTF-8 and 500 elements in its keys array
 	 * @return the parsing outcome; a successful key set may have no usable keys
 	 * @throws NullPointerException if the document is null
 	 * @since 1.0.0

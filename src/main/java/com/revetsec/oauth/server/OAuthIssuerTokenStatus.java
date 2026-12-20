@@ -79,42 +79,47 @@ final class OAuthIssuerTokenStatus {
   return validatePrepared(compact,resource,keys,deadline,prepare,null,()->{});
  }
  <T> @NonNull T validate(@NonNull String compact,@NonNull String resource,@NonNull OAuthIssuerKeyLifecycle keys,
-   @NonNull Deadline deadline,@NonNull Function<@NonNull JsonObject,@NonNull T> prepare,@NonNull Runnable beforeAttempt){
-  beforeAttempt.run();
-  return validatePrepared(compact,resource,keys.recognitionKeys(deadline),deadline,(claims,authorityClock)->prepare.apply(claims),keys,beforeAttempt);
+   @NonNull Deadline deadline,@NonNull Function<@NonNull JsonObject,@NonNull T> prepare,@NonNull Runnable beforeRetry){
+  return validatePrepared(compact,resource,keys.recognitionKeys(deadline),deadline,(claims,authorityClock)->prepare.apply(claims),keys,beforeRetry);
  }
  private <T> @NonNull T validatePrepared(@NonNull String compact,@NonNull String resource,
    @NonNull StaticJwksSource keys,@NonNull Deadline deadline,
    @NonNull BiFunction<@NonNull JsonObject,@NonNull Clock,@NonNull T> prepare,
-   @Nullable OAuthIssuerKeyLifecycle lifecycle,@NonNull Runnable beforeAttempt){
+   @Nullable OAuthIssuerKeyLifecycle lifecycle,@NonNull Runnable beforeRetry){
   requireNonNull(prepare); requireNonNull(resource);
   JsonObject claims = verify(compact, resource, keys, deadline);
   String jti = claimString(claims, "jti").orElseThrow(OAuthIssuerTokenStatus::invalid);
   // Every conflict starts a new authoritative read set while preserving the original operation budget.
   for (int attempt = 0; attempt < this.attempts; attempt++) {
-   if(attempt>0)beforeAttempt.run();
+   if(attempt>0)beforeRetry.run();
    OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline);
    session.expiresAs(OAuthServerException.Reason.TOKEN_REVOKED);
-   if(lifecycle!=null){JsonObject current=verify(compact,resource,lifecycle.verificationKeys(deadline,session::authorityNow),deadline);
-    if(!current.toJson().equals(claims.toJson()))throw invalid();
-   }
+   if(lifecycle!=null)requireCurrentKey(claims,compact,resource,lifecycle,session,deadline);
    OAuthAuthorizationRecord access = read(session, this.codec.key(OAuthStoreKey.Kind.ACCESS_TOKEN, jti));
    if (access == null) { if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) throw invalid(); else continue; }
    OAuthAuthorizationRecord grant = read(session, this.codec.key(OAuthStoreKey.Kind.GRANT, access.text("grantId")));
    if (grant == null) { if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) throw invalid(); else continue; }
    OAuthStoreFence subject = session.subject(access.text("subject"));
    checkAccessGrant(access, grant);
-   Instant lastAdmission = prepared(() -> access.expires().plus(this.skew));
-   Instant earliestAdmission = prepared(() -> Instant.ofEpochSecond(access.number("issued")).minus(this.skew));
+   Instant lastAdmission = lastAdmission(access);
    String state = grant.text("status");
    boolean valid = state.equals("ACTIVE") && access.matchesIssuer(session.issuer()) && access.matchesSubject(subject)
-     && session.effectiveNow().isBefore(lastAdmission) && !session.effectiveNow().isBefore(earliestAdmission)
-     && matches(claims, access, resource);
+     && admitsTime(session, access) && matches(claims, access, resource);
    T response = valid ? requireNonNull(prepare.apply(claims,Clock.fixed(session.effectiveNow(),ZoneOffset.UTC))) : null;
    if (valid) session.requireBefore(lastAdmission);
    if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) { if (!valid) throw invalid(); return requireNonNull(response); }
   }
   throw new OAuthStoreFailure(UNAVAILABLE);
+ }
+ /** The keys that the provider names at the time of this attempt must verify the token too, so a withdrawn key counts at once. */
+ void requireCurrentKey(@NonNull JsonObject claims,@NonNull String compact,@NonNull String resource,
+   @NonNull OAuthIssuerKeyLifecycle keys,OAuthStoreCoordinator.@NonNull Session session,@NonNull Deadline deadline){
+  JsonObject current=verify(compact,resource,keys.verificationKeys(deadline,session::authorityNow),deadline);
+  if(!current.toJson().equals(claims.toJson()))throw invalid();
+ }
+ /** Signature and exact profile recognition for one resource; never an admission proof. */
+ @NonNull JsonObject recognize(@NonNull String compact,@NonNull String resource,@NonNull StaticJwksSource keys,@NonNull Deadline deadline){
+  return verify(compact,requireNonNull(resource),keys,deadline);
  }
  /** Signature/profile failures keep their fixed M5 diagnostics without constructing a worker-time proof. */
  @NonNull JsonObject recognizeForProof(@NonNull String compact,@NonNull String resource,
@@ -138,10 +143,9 @@ final class OAuthIssuerTokenStatus {
    OAuthAuthorizationRecord grant=read(session,this.codec.key(OAuthStoreKey.Kind.GRANT,access.text("grantId")));
    if(grant==null){if(session.barrier()==OAuthStoreCommitStatus.COMMITTED)return OAuthIssuerAccessTokenResult.fromRejection(OAuthServerException.Reason.TOKEN_REVOKED,null,null);continue;}
    OAuthStoreFence subject=session.subject(access.text("subject"));checkAccessGrant(access,grant);
-   Instant upper=prepared(()->access.expires().plus(this.skew));
+   Instant upper=lastAdmission(access);
    boolean valid=grant.text("status").equals("ACTIVE") && access.matchesIssuer(session.issuer()) && access.matchesSubject(subject)
-     && session.effectiveNow().isBefore(upper) && !session.effectiveNow().isBefore(prepared(()->Instant.ofEpochSecond(access.number("issued")).minus(this.skew)))
-     && matches(claims,access,resource);
+     && admitsTime(session,access) && matches(claims,access,resource);
    if(valid)session.requireBefore(upper);
    if(session.barrier()==OAuthStoreCommitStatus.COMMITTED)return valid
      ? OAuthIssuerAccessTokenResult.fromSucceeded(preparedProof.token(),access.text("grantId"))
@@ -165,6 +169,7 @@ final class OAuthIssuerTokenStatus {
   private static final long serialVersionUID=1L;
   private final JoseException.@Nullable Reason joseReason;
   private RecognitionFailure(JoseException.@Nullable Reason reason){super("The issuer access token was rejected.",null,false,false);this.joseReason=reason;}
+  JoseException.@Nullable Reason joseReason(){return this.joseReason;}
   @NonNull OAuthIssuerAccessTokenResult result(){return OAuthIssuerAccessTokenResult.fromRejection(OAuthServerException.Reason.TOKEN_REVOKED,AccessTokenValidationException.Reason.JWT_REJECTED,this.joseReason);}
  }
  /** Signature and exact profile recognition only; never an admission proof. */
@@ -209,14 +214,25 @@ final class OAuthIssuerTokenStatus {
   String state = grant.text("status");
   if (!state.equals("ACTIVE") && !state.equals("REVOKED")) throw new OAuthStoreFailure(CORRUPT_STATE);
   Instant issued = prepared(() -> Instant.ofEpochSecond(access.number("issued")));
-  if (access.expires().isAfter(prepared(() -> issued.plus(grant.maximumAccessLifetime())))
+  // The row keeps the issue time in whole seconds, so a fractional maximum can end in the second after their sum.
+  if (access.expires().isAfter(prepared(() -> OAuthGrantRetention.retain(issued.plus(grant.maximumAccessLifetime()))))
     || access.expires().isAfter(prepared(() -> grant.expires().plus(grant.maximumAccessLifetime())))
     || access.retention().isAfter(grant.horizon())
-    || access.retention().isBefore(prepared(() -> access.expires().plus(this.skew)))) throw new OAuthStoreFailure(CORRUPT_STATE);
+    || !access.retention().isAfter(access.expires())) throw new OAuthStoreFailure(CORRUPT_STATE);
+ }
+ /** Whether the store's time lies within the life of this token, with the configured clock skew on both sides. */
+ boolean admitsTime(OAuthStoreCoordinator.@NonNull Session session, @NonNull OAuthAuthorizationRecord access) {
+  return session.effectiveNow().isBefore(lastAdmission(access))
+    && !session.effectiveNow().isBefore(prepared(() -> Instant.ofEpochSecond(access.number("issued")).minus(this.skew)));
+ }
+ /** A row kept its retention from the settings at issue, so a later, larger skew cannot admit a token beyond it. */
+ @NonNull Instant lastAdmission(@NonNull OAuthAuthorizationRecord access) {
+  Instant skewed = prepared(() -> access.expires().plus(this.skew));
+  return skewed.isBefore(access.retention()) ? skewed : access.retention();
  }
  boolean matches(@NonNull JsonObject claims, @NonNull OAuthAuthorizationRecord access, @NonNull String resource) {
   return resource.equals(access.text("resource")) && resource.equals(claimString(claims, "aud").orElse(null)) && this.codec.issuer().equals(claimString(claims, "iss").orElse(null))
-   && access.text("subject").equals(claimString(claims, "sub").orElse(null))
+   && access.tokenSubject().equals(claimString(claims, "sub").orElse(null))
    && access.text("clientId").equals(claimString(claims, "client_id").orElse(null))
    && claimLong(claims, "iat").orElse(Long.MIN_VALUE) == access.number("issued")
    && claimLong(claims, "exp").orElse(Long.MIN_VALUE) == access.expires().getEpochSecond()

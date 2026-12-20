@@ -164,7 +164,7 @@ final class JoseComparatorTests {
                         case "numeric-audience" -> CLAIMS.replace("\"aud\":\"" + AUDIENCE + "\"", "\"aud\":1");
                         default -> CLAIMS;
                     };
-                    // Nimbus 10.10's required-claim set checks presence: a present null exp is not timed.
+                    // Nimbus 10.11's required-claim set checks presence: a present null exp is not timed.
                     // Revetsec and jose4j reject it. Retain this exact parser/claims-policy difference.
                     assertEquals(new Verdict(false, attack.equals("null-expiry"), false), compare(f,
                             jcaSign(f.algorithm(), f.privateKey(), header, claims)), f.id() + ":" + attack);
@@ -172,22 +172,32 @@ final class JoseComparatorTests {
     }
 
     @TestFactory Stream<DynamicTest> documentedHeaderAndConfirmationStrictnessDifferencesAreExact() {
-        // These parameters are outside Revetsec's JWT bearer profile. Fixed trusted keys mean neither oracle
-        // fetches jku/x5u or promotes embedded keys. Ordinary JWT oracles do not enforce bearer cnf policy.
-        return FIXTURES.stream().flatMap(f -> List.of("jku", "x5u", "embedded-jwk", "confirmation")
+        // Both are outside Revetsec's JWT bearer profile. Fixed trusted keys mean neither oracle promotes an embedded
+        // key. Ordinary JWT oracles do not enforce bearer cnf policy.
+        return FIXTURES.stream().flatMap(f -> List.of("embedded-jwk", "confirmation")
                 .stream().map(difference -> DynamicTest.dynamicTest(f.id() + ":" + difference, () -> {
                     String header = header(f.algorithm());
                     String claims = CLAIMS;
                     if (difference.equals("confirmation")) claims = CLAIMS.substring(0, CLAIMS.length() - 1)
                             + ",\"cnf\":{\"jkt\":\"test-only-confirmation\"}}";
-                    else header = header.substring(0, header.length() - 1) + switch (difference) {
-                        case "embedded-jwk" -> ",\"jwk\":" + f.publicJwk() + "}";
-                        case "jku" -> ",\"jku\":\"https://uncontacted.example.test/keys\"}";
-                        default -> ",\"x5u\":\"https://uncontacted.example.test/cert\"}";
-                    };
+                    else header = header.substring(0, header.length() - 1) + ",\"jwk\":" + f.publicJwk() + "}";
                     String token = jcaSign(f.algorithm(), f.privateKey(), header, claims);
                     assertEquals(new Verdict(false, true, !f.algorithm().equals("Ed25519")), compare(f, token),
                             f.id() + ":" + difference);
+                })));
+    }
+
+    // All three use only their fixed trusted key, so a key location changes neither verdict and is never fetched.
+    @TestFactory Stream<DynamicTest> keyLocationHeadersNeverChangeTheVerdict() {
+        return FIXTURES.stream().flatMap(f -> List.of("jku", "x5u").stream().map(member ->
+                DynamicTest.dynamicTest(f.id() + ":" + member, () -> {
+                    String header = header(f.algorithm());
+                    header = header.substring(0, header.length() - 1) + ",\"" + member
+                            + "\":\"https://uncontacted.example.test/keys\"}";
+                    String token = jcaSign(f.algorithm(), f.privateKey(), header, CLAIMS);
+                    assertEquals(new Verdict(true, true, !f.algorithm().equals("Ed25519")), compare(f, token),
+                            f.id() + ":" + member);
+                    assertEquals(new Verdict(false, false, false), compare(wrongTrust(f), token), f.id() + ":" + member);
                 })));
     }
 

@@ -179,7 +179,69 @@ final class SamlDecryptionBudgetTests {
         cases.add(new Case("CBC outer cipher requires a verified outer Response", () ->
                 publicCase(pool, false, true, 1, 0, false, true, true, true, "none", false,
                         SamlAuthenticationResult.Reason.DECRYPTION, 0)));
+        for (boolean post : List.of(true, false)) {
+            String binding = post ? "POST" : "Redirect";
+            for (int count : List.of(1, 8)) cases.add(new Case(binding + " logout encrypted ID candidates=" + count, () ->
+                    logoutCase(pool, post, count, false, false, "none", SamlReplayCache.MarkResult.MARKED, true, 1, count * 4)));
+            cases.add(new Case(binding + " logout opted-in CBC", () ->
+                    logoutCase(pool, post, 1, true, true, "none", SamlReplayCache.MarkResult.MARKED, true, 1, 4)));
+            cases.add(new Case(binding + " logout CBC without opt-in", () ->
+                    logoutCase(pool, post, 1, true, false, "none", SamlReplayCache.MarkResult.MARKED, false, 1, 0)));
+            cases.add(new Case(binding + " logout over the candidate limit", () ->
+                    logoutCase(pool, post, 9, false, false, "none", SamlReplayCache.MarkResult.MARKED, false, 1, 0)));
+            for (String fault : List.of("gcm-tag", "wrapped-key")) cases.add(new Case(binding + " logout " + fault, () ->
+                    logoutCase(pool, post, 1, false, false, fault, SamlReplayCache.MarkResult.MARKED, false, 1, 4)));
+            for (String fault : List.of("signature", "destination", "issued", "expired", "issuer", "session", "extra-subject", "wrapper"))
+                cases.add(new Case(binding + " logout " + fault + " does no encrypted ID work", () ->
+                        logoutCase(pool, post, 8, false, false, fault, SamlReplayCache.MarkResult.MARKED, false, 0, 0)));
+            for (SamlReplayCache.MarkResult mark : SamlReplayCache.MarkResult.values())
+                if (mark != SamlReplayCache.MarkResult.MARKED) cases.add(new Case(binding + " logout replay admission " + mark
+                        + " does no encrypted ID work", () -> logoutCase(pool, post, 8, false, false, "none", mark, false, 1, 0)));
+        }
         return cases;
+    }
+
+    /** Private-key work for an encrypted logout subject, counted only after every other check and replay admission. */
+    private static void logoutCase(@NonNull List<@NonNull SamlCredential> credentials, boolean post, int idKeys, boolean cbc,
+            boolean allowCbc, @NonNull String fault, SamlReplayCache.@NonNull MarkResult mark, boolean succeeds, int marks,
+            int work) throws Exception {
+        int[] replay = {0};
+        SamlServiceProvider sp = SamlServiceProvider.withEntityId(SP).assertionConsumerServiceUrl(URI.create("https://sp.example.test/acs"))
+                .singleLogoutServiceUrl(SamlPostLogoutTests.SP_LOGOUT).postSingleLogoutServiceUrl(SamlPostLogoutTests.SP_LOGOUT)
+                .signingPrivateKey(SIGNER.getKeyPair().getPrivate()).decryptionCredentials(credentials).clock(CLOCK)
+                .replayCache((key, end, remaining) -> { replay[0]++; return mark; }).build();
+        SamlIdentityProvider idp = SamlIdentityProvider.withEntityId(IDP).connectionId("budget-connection")
+                .redirectSingleSignOnService(URI.create("https://idp.example.test/sso"))
+                .signingKeys(List.of(SIGNER.getPublicKey())).allowAesCbcEncryption(allowCbc).build();
+        String subject = encrypt(PAYLOAD, credentials.get(0), idKeys, cbc).replace("EncryptedAssertion", "EncryptedID");
+        String xml = SamlPostLogoutTests.request("_budget").replace(SamlPostLogoutTests.NAME, switch (fault) {
+            case "gcm-tag" -> damage(subject, false);
+            case "wrapped-key" -> damage(subject, true);
+            case "extra-subject" -> subject + SamlPostLogoutTests.NAME;
+            case "wrapper" -> subject.replace("</a:EncryptedID>", "<a:BaseID/></a:EncryptedID>");
+            default -> subject;
+        });
+        xml = switch (fault) {
+            case "destination" -> xml.replace("Destination='https://sp.", "Destination='https://other.");
+            case "issued" -> xml.replace("2026-10-09T00:01:00Z", "2026-10-08T00:01:00Z");
+            case "expired" -> xml.replace("Version='2.0'", "Version='2.0' NotOnOrAfter='2026-10-08T23:58:00Z'");
+            case "issuer" -> xml.replace("<a:Issuer>https://idp.", "<a:Issuer>https://other.");
+            case "session" -> xml.replace("session-123", "");
+            default -> xml;
+        };
+        KeyPair signer = fault.equals("signature") ? new KeyPair(SIGNER.getPublicKey(), credentials.get(1).privateKey()) : SIGNER.getKeyPair();
+        Probe.reset();
+        SamlLogoutRequestResult result = SamlPostLogoutTests.acceptLogout(sp, idp, xml, signer, post);
+        if (succeeds) {
+            SamlLogoutRequest request = assertInstanceOf(SamlLogoutRequestResult.Accepted.class, result).getRequest();
+            assertEquals("alice", request.getNameId().getValue()); assertEquals(List.of("session-123"), request.getSessionIndexes());
+        } else assertSame(switch (mark) {
+            case MARKED, ALREADY_PRESENT -> SamlLogoutRequestResult.Rejected.INSTANCE;
+            case CAPACITY_REFUSED, UNAVAILABLE -> SamlLogoutRequestResult.Unavailable.INSTANCE;
+            case INDETERMINATE -> SamlLogoutRequestResult.Indeterminate.INSTANCE;
+        }, result);
+        assertEquals(marks, replay[0], "replay admissions");
+        Probe.expect(work, work);
     }
 
     private static void publicCase(@NonNull List<@NonNull SamlCredential> credentials, boolean solicited, boolean encryptedAssertion, int assertionKeys,
@@ -237,7 +299,7 @@ final class SamlDecryptionBudgetTests {
     }
 
     private static @NonNull List<@NonNull PrivateKey> keys(@NonNull List<@NonNull SamlCredential> credentials) { return credentials.stream().map(SamlCredential::privateKey).toList(); }
-    private static @NonNull SamlCredential credential(@NonNull String stem) throws Exception {
+    static @NonNull SamlCredential credential(@NonNull String stem) throws Exception {
         String key; String certificate;
         try (var input = SamlDecryptionBudgetTests.class.getResourceAsStream("/fixtures/keys/" + stem + "-key.pem")) {
             key = new String(Objects.requireNonNull(input).readAllBytes(), StandardCharsets.US_ASCII);
@@ -251,7 +313,7 @@ final class SamlDecryptionBudgetTests {
         return assertInstanceOf(SecureXmlParser.Result.Accepted.class, SecureXmlParser.parseResponse(xml.getBytes(StandardCharsets.UTF_8)))
                 .getDocument().getDocumentElement();
     }
-    private static @NonNull String encrypt(byte @NonNull [] plaintext, @NonNull SamlCredential recipient, int candidates, boolean cbc) throws Exception {
+    static @NonNull String encrypt(byte @NonNull [] plaintext, @NonNull SamlCredential recipient, int candidates, boolean cbc) throws Exception {
         byte[] cek = new byte[16]; new SecureRandom().nextBytes(cek);
         try { return encryptWithCek(plaintext, recipient, candidates, cbc, cek); } finally { Arrays.fill(cek, (byte) 0); }
     }
@@ -277,7 +339,7 @@ final class SamlDecryptionBudgetTests {
                 + "'/><ds:KeyInfo>" + key.repeat(candidates) + "</ds:KeyInfo><xenc:CipherData><xenc:CipherValue>"
                 + Base64.getEncoder().encodeToString(wire) + "</xenc:CipherValue></xenc:CipherData></xenc:EncryptedData></a:EncryptedAssertion>";
     }
-    private static @NonNull String referenced(@NonNull String xml, int count) {
+    static @NonNull String referenced(@NonNull String xml, int count) {
         int start = xml.indexOf("<xenc:EncryptedKey>"); int end = xml.indexOf("</xenc:EncryptedKey>", start) + "</xenc:EncryptedKey>".length();
         String key = xml.substring(start, end); StringBuilder siblings = new StringBuilder();
         for (int i = 0; i < count; i++) siblings.append(key.replace("<xenc:EncryptedKey>", "<xenc:EncryptedKey Id='_selected_" + i + "'>"));
@@ -285,7 +347,7 @@ final class SamlDecryptionBudgetTests {
                 + "EncryptedKey' URI='#_selected_" + (count - 1) + "'/></ds:KeyInfo>")
                 .replace("</a:EncryptedAssertion>", siblings + "</a:EncryptedAssertion>");
     }
-    private static @NonNull String damage(@NonNull String xml, boolean wrapped) {
+    static @NonNull String damage(@NonNull String xml, boolean wrapped) {
         String tag = "<xenc:CipherValue>"; int start = (wrapped ? xml.indexOf(tag) : xml.lastIndexOf(tag)) + tag.length();
         int end = xml.indexOf("</xenc:CipherValue>", start); byte[] bytes = Base64.getDecoder().decode(xml.substring(start, end)); bytes[bytes.length - 1] ^= 1;
         return xml.substring(0, start) + Base64.getEncoder().encodeToString(bytes) + xml.substring(end);

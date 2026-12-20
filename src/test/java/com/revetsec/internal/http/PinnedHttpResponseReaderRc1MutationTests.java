@@ -105,14 +105,14 @@ final class PinnedHttpResponseReaderRc1MutationTests {
  @Test void finalPublicationGuardRefusesInterruptedOrExpiredCall() throws Exception {
   // Isolate the last guard after framing work; a concurrent interrupt or expiry can occur after the last byte.
   Constructor<PinnedHttpResponseReader> constructor = PinnedHttpResponseReader.class.getDeclaredConstructor(
-    PinnedHttpResponseReader.ByteReader.class, int.class, Deadline.class);
+    PinnedHttpResponseReader.ByteReader.class, ResponseProfile.class, int.class, Deadline.class);
   constructor.setAccessible(true);
   Method result = PinnedHttpResponseReader.class.getDeclaredMethod("result", int.class, HttpHeaders.class,
     byte[].class, MediaType.class, boolean.class, long.class);
   result.setAccessible(true);
   for (boolean interrupted : List.of(false, true)) {
    PinnedHttpResponseReader reader = constructor.newInstance((PinnedHttpResponseReader.ByteReader) () -> -1,
-     1024, Deadline.fromNow(interrupted ? Duration.ofSeconds(10) : Duration.ZERO));
+     ResponseProfile.METADATA, 1024, Deadline.fromNow(interrupted ? Duration.ofSeconds(10) : Duration.ZERO));
    try {
     if (interrupted) Thread.currentThread().interrupt();
     InvocationTargetException wrapper = Assertions.assertThrows(InvocationTargetException.class,

@@ -144,31 +144,37 @@ final class OAuthClientSelectionTests {
  private static void failure(OAuthServerAdmissionFailure.@NonNull Reason reason,@NonNull Executable call) {
   var e=assertThrows(OAuthServerAdmissionFailure.class,call);assertEquals(reason,e.reason());assertNull(e.getCause());assertEquals("OAuth server admission failed.",e.getMessage());
  }
+ private static OAuthServerClientSelection.@NonNull Authenticated authenticated(@NonNull OAuthServerClientSelection selection,@NonNull OAuthServerRequest request) {
+  return request.endpoint()==OAuthServerRequest.Endpoint.REVOCATION ? selection.authenticate(request,deadline(),(client,assertion)->true).orElseThrow()
+   : selection.authenticate(request,OAuthServerGrant.REFRESH_TOKEN,resources(),deadline(),(client,assertion)->true).orElseThrow();
+ }
+ private static OAuthServerClientSelection.@NonNull Selected authenticate(@NonNull OAuthServerClientSelection selection,@NonNull OAuthServerRequest request) {
+  return authenticated(selection,request).selected();
+ }
  private static void invalid(@NonNull Executable call) {failure(OAuthServerAdmissionFailure.Reason.INVALID_GRANT,call);}
  @TestFactory @NonNull Stream<@NonNull DynamicTest> missingOrEmptyClientIdentityCannotFetch() {
   return Stream.of("", "&client_id=").map(suffix->DynamicTest.dynamicTest("missing-id"+suffix,()->{
    var request=OAuthServerRequest.parse(OAuthServerRequest.Endpoint.TOKEN,"POST",null,("grant_type=refresh_token&refresh_token="+BROWSER+"&resource="+encode(RESOURCE)+suffix).getBytes(StandardCharsets.UTF_8),Map.of("Content-Type",List.of("application/x-www-form-urlencoded")),LIMITS);
-   failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->this.dynamic.authenticate(request,resources(),deadline()));assertEquals(0,this.fetches.get());
+   failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->authenticate(this.dynamic,request));assertEquals(0,this.fetches.get());
   }));
  }
  @Test void exactRegisteredUrlHasPrecedenceWithoutCacheOrTransport() {
   var client=registered(false);var selected=selection((id,b)->Optional.of(client)).authorization(ID,resources(),deadline());
-  assertSame(client,selected.client());assertEquals(OAuthAuthorizationRecord.clientFingerprint(client),selected.fingerprint());assertEquals(0,this.fetches.get());assertEquals(0,this.cacheReads.get());
+  assertSame(client,selected.client());assertEquals(OAuthServerClientSelection.registered(client).clientHash(),selected.clientHash());assertEquals(0,this.fetches.get());assertEquals(0,this.cacheReads.get());
  }
  @Test void selectorCapabilityAndSuccessfulTokenWrapperAreExplicit() {
   var disabled=new OAuthServerClientSelection((id,b)->Optional.empty(),LIMITS,null);
   assertFalse(disabled.metadataEnabled());assertTrue(this.dynamic.metadataEnabled());
-  var client=registered(false);var selected=selection((id,b)->Optional.of(client))
-   .authenticate(token(BROWSER,false,Map.of(),null),resources(),deadline());
-  assertSame(client,selected.client());assertEquals(OAuthAuthorizationRecord.clientFingerprint(client),selected.fingerprint());
+  var client=registered(false);var selected=authenticate(selection((id,b)->Optional.of(client)),token(BROWSER,false,Map.of(),null));
+  assertSame(client,selected.client());assertEquals(OAuthServerClientSelection.registered(client).clientHash(),selected.clientHash());
  }
  @Test void registeredCodeAndRefreshNeedNoMetadataFetch() {
   var client=registered(false);var selection=selection((id,b)->Optional.of(client));String code=code(selection);
   var first=this.codes.redeem(token(code,false,Map.of(),null),selection,resources(),allow(),deadline());
   this.refresh.rotate(token(refreshValue(first),true,Map.of(),null),selection,resources(),allow(),deadline());assertEquals(0,this.fetches.get());assertEquals(0,this.cacheReads.get());
  }
- @Test void disabledMetadataUnknownUrlNeverFetches() {failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->new OAuthServerClientSelection((id,b)->Optional.empty(),LIMITS,null).authorization(ID,resources(),deadline()));assertEquals(0,this.fetches.get());}
- @Test void unknownNonUrlCannotFetch() {failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->this.dynamic.authorization("unregistered",resources(),deadline()));assertEquals(0,this.fetches.get());}
+ @Test void disabledMetadataUnknownUrlNeverFetches() {failure(OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT,()->new OAuthServerClientSelection((id,b)->Optional.empty(),LIMITS,null).authorization(ID,resources(),deadline()));assertEquals(0,this.fetches.get());}
+ @Test void unknownNonUrlCannotFetch() {failure(OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT,()->this.dynamic.authorization("unregistered",resources(),deadline()));assertEquals(0,this.fetches.get());}
  @Test void registryFaultDoesNotFallThrough() {failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->selection((id,b)->{throw new IllegalStateException("private");}).authorization(ID,resources(),deadline()));assertEquals(0,this.fetches.get());}
  @Test @SuppressWarnings("NullAway") void nullRegistryResultDoesNotFallThrough() {failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->selection((id,b)->null).authorization(ID,resources(),deadline()));assertEquals(0,this.fetches.get());}
  @Test void registryMismatchedIdentityDoesNotFallThrough() {
@@ -179,32 +185,31 @@ final class OAuthClientSelectionTests {
   try{failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->selection((id,b)->{Thread.currentThread().interrupt();throw new IllegalStateException();}).authorization(ID,resources(),deadline()));assertTrue(Thread.currentThread().isInterrupted());assertEquals(0,this.fetches.get());}finally{Thread.interrupted();}
  }
  @Test void registryFatalPropagates() {assertThrows(Fatal.class,()->selection((id,b)->{throw new Fatal();}).authorization(ID,resources(),deadline()));assertEquals(0,this.fetches.get());}
- @Test void confidentialRegisteredClientCannotFallBackToPublicMetadata() {failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->selection((id,b)->Optional.of(registered(true))).authenticate(token(BROWSER,false,Map.of(),null),resources(),deadline()));assertEquals(0,this.fetches.get());}
+ @Test void confidentialRegisteredClientCannotFallBackToPublicMetadata() {failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->authenticate(selection((id,b)->Optional.of(registered(true))),token(BROWSER,false,Map.of(),null)));assertEquals(0,this.fetches.get());}
  @Test void failedRegisteredBasicVerificationCannotFallBackToPublicMetadata() {
   AtomicInteger verifications=new AtomicInteger();var client=OAuthServerClientRegistration.withClientId(ID).configurationVersion("v1")
    .redirectUris(List.of(URI.create(REDIRECT))).allowedScopesByResource(resources()).refreshTokenPermitted(true)
    .authentication(OAuthServerClientAuthentication.fromClientSecretVerifier((id,secret,budget)->{verifications.incrementAndGet();return false;})).build();
-  failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->selection((id,b)->Optional.of(client))
-   .authenticate(token(BROWSER,false,Map.of(),basic()),resources(),deadline()));
+  failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->authenticate(selection((id,b)->Optional.of(client)),token(BROWSER,false,Map.of(),basic())));
   assertEquals(1,verifications.get());assertEquals(0,this.fetches.get());assertEquals(0,this.cacheReads.get());
  }
- @Test void basicUnknownNeverFetches() {failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->this.dynamic.authenticate(token(BROWSER,false,Map.of(),basic()),resources(),deadline()));assertEquals(0,this.fetches.get());}
- @Test void basicPublicRegistrationNeverFetchesOrDowngrades() {failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->selection((id,b)->Optional.of(registered(false))).authenticate(token(BROWSER,false,Map.of(),basic()),resources(),deadline()));assertEquals(0,this.fetches.get());}
+ @Test void basicUnknownNeverFetches() {failure(OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT,()->authenticate(this.dynamic,token(BROWSER,false,Map.of(),basic())));assertEquals(0,this.fetches.get());}
+ @Test void basicPublicRegistrationNeverFetchesOrDowngrades() {failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->authenticate(selection((id,b)->Optional.of(registered(false))),token(BROWSER,false,Map.of(),basic())));assertEquals(0,this.fetches.get());}
  @Test void basicWithTheSameUrlClientIdInTheBodyStaysRegistryOnly() {
   var headers=Map.of("Content-Type",List.of("application/x-www-form-urlencoded"),"Authorization",List.of(basic()));
   for(var endpoint:List.of(OAuthServerRequest.Endpoint.TOKEN,OAuthServerRequest.Endpoint.REVOCATION)) {
    var request=OAuthServerRequest.parse(endpoint,"POST",null,("token=x&client_id="+encode(ID)).getBytes(StandardCharsets.UTF_8),headers,LIMITS);
-   failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->this.dynamic.authenticate(request,resources(),deadline()));
-   failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->selection((id,b)->Optional.of(registered(false))).authenticate(request,resources(),deadline()));
-   var confidential=registered(true);assertSame(confidential,selection((id,b)->Optional.of(confidential)).authenticate(request,resources(),deadline()).client());
+   failure(OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT,()->authenticate(this.dynamic,request));
+   failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->authenticate(selection((id,b)->Optional.of(registered(false))),request));
+   var confidential=registered(true);assertSame(confidential,authenticate(selection((id,b)->Optional.of(confidential)),request).client());
   }
   assertEquals(0,this.fetches.get());assertEquals(0,this.cacheReads.get());
  }
  @Test void dynamicIntrospectionNeverFetches() {
   var request=OAuthServerRequest.parse(OAuthServerRequest.Endpoint.INTROSPECTION,"POST",null,("token=x&client_id="+encode(ID)).getBytes(StandardCharsets.UTF_8),Map.of("Content-Type",List.of("application/x-www-form-urlencoded")),LIMITS);
-  failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->this.dynamic.authenticate(request,resources(),deadline()));assertEquals(0,this.fetches.get());
+  failure(OAuthServerAdmissionFailure.Reason.INVALID_REQUEST,()->authenticate(this.dynamic,request));assertEquals(0,this.fetches.get());
  }
- @Test void authorizationCannotUseTokenAuthenticationHelper() {assertThrows(OAuthServerAdmissionFailure.class,()->this.dynamic.authenticate(authorize(null,REDIRECT),resources(),deadline()));assertEquals(0,this.fetches.get());}
+ @Test void authorizationCannotUseTokenAuthenticationHelper() {assertThrows(OAuthServerAdmissionFailure.class,()->authenticate(this.dynamic,authorize(null,REDIRECT)));assertEquals(0,this.fetches.get());}
  @Test void metadataScopesCannotGrantOrRestrictConfiguredRequestCeiling() {
   change("scope",JsonString.fromValue("admin"));var admission=OAuthServerAuthorizationAdmission.admit(authorize(null,REDIRECT),this.dynamic,deadline(),resources(),LIMITS,true,true);
   assertEquals(Set.of("read","write"),admission.scopes());failure(OAuthServerAdmissionFailure.Reason.INVALID_SCOPE,()->OAuthServerAuthorizationAdmission.admit(authorize("admin",REDIRECT),this.dynamic,deadline(),resources(),LIMITS,true,true));
@@ -215,10 +220,10 @@ final class OAuthClientSelectionTests {
   assertEquals(OAuthStoreCommitStatus.COMMITTED,this.coordinator.initializeFreshIssuer(deadline()).getStatus());this.coordinator.establishNewSubject("subject",deadline());var a=OAuthServerAuthorizationAdmission.admit(authorize(null,REDIRECT),this.dynamic,deadline(),resources(),LIMITS,true,true);
   String interaction=this.ledger.begin(a,BROWSER,deadline());assertTrue(this.ledger.complete(interaction,BROWSER,this.dynamic.authorization(ID,resources(),deadline()),resources(),OAuthAuthorizationDecision.withSubject("subject").authorizedScopesByResource(Map.of(RESOURCE,Set.of())).build(),deadline()).isEmpty());assertFalse(this.store.rows.keySet().stream().anyMatch(k->k.getKind()==OAuthStoreKey.Kind.CODE));
  }
- @Test void dynamicCodeAndRefreshEachFetchOwn200IgnoringSharedCache() {
+ @Test void dynamicCodeAndRefreshEachFetchOwn200AndOnlyCompareTheSharedCache() {
   String code=code();assertEquals(1,this.fetches.get());int reads=this.cacheReads.get(),writes=this.cacheWrites.get();
-  var response=redeem(code);assertEquals(2,this.fetches.get());assertEquals(reads,this.cacheReads.get());assertEquals(writes,this.cacheWrites.get());
-  String first=refreshValue(response),second=refreshValue(rotate(first));assertNotEquals(first,second);assertEquals(3,this.fetches.get());rotate(second);assertEquals(4,this.fetches.get());assertEquals(3,this.policies.get());assertEquals(reads,this.cacheReads.get());assertEquals(writes,this.cacheWrites.get());
+  var response=redeem(code);assertEquals(2,this.fetches.get());assertEquals(reads+1,this.cacheReads.get());assertEquals(writes,this.cacheWrites.get());
+  String first=refreshValue(response),second=refreshValue(rotate(first));assertNotEquals(first,second);assertEquals(3,this.fetches.get());rotate(second);assertEquals(4,this.fetches.get());assertEquals(3,this.policies.get());assertEquals(reads+3,this.cacheReads.get());assertEquals(writes,this.cacheWrites.get());
  }
  @Test void inventedOrWrongOwnerCodeDoesNotConsumeFreshFetchCapacity() {
   String valid=code();int before=this.fetches.get();
@@ -254,13 +259,43 @@ final class OAuthClientSelectionTests {
     ()->{if(refresh)t.rotate(credential);else t.redeem(credential);});assertEquals(commits,t.store.commits);
   })));
  }
- @TestFactory @NonNull Stream<@NonNull DynamicTest> invalidOrChangedSecurityNeverConsumesOrPoisons() {
-  return Stream.of("client_id","token_endpoint_auth_method","redirect_uris","application_type","grant_types").flatMap(field->Stream.of(false,true).map(refresh->DynamicTest.dynamicTest("security-"+field+"-"+refresh,()->{
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> invalidDocumentOrWithdrawnPermissionNeverConsumesOrPoisons() {
+  return Stream.of("client_id","token_endpoint_auth_method","redirect_uris","grant_types").flatMap(field->Stream.of(false,true).filter(refresh->refresh||!field.equals("grant_types")).map(refresh->DynamicTest.dynamicTest("security-"+field+"-"+refresh,()->{
    var t=new OAuthClientSelectionTests();String code=t.code(),credential=refresh?refreshValue(t.redeem(code)):code;int commits=t.store.commits;
-   JsonValue changed=switch(field){case "client_id"->JsonString.fromValue("https://other.example.com/metadata");case "token_endpoint_auth_method"->JsonString.fromValue("client_secret_basic");case "redirect_uris"->JsonArray.fromElements(List.of(JsonString.fromValue("https://client.example.com/other")));case "application_type"->JsonString.fromValue("native");default->JsonArray.fromElements(List.of(JsonString.fromValue("authorization_code")));};
+   JsonValue changed=switch(field){case "client_id"->JsonString.fromValue("https://other.example.com/metadata");case "token_endpoint_auth_method"->JsonString.fromValue("client_secret_basic");case "redirect_uris"->JsonArray.fromElements(List.of(JsonString.fromValue("https://client.example.com/other")));default->JsonArray.fromElements(List.of(JsonString.fromValue("authorization_code")));};
    t.change(field,changed);assertThrows(OAuthServerAdmissionFailure.class,()->{if(refresh)t.rotate(credential);else t.redeem(credential);});assertEquals(commits,t.store.commits);assertEquals(refresh?"ACTIVE":"PENDING",t.row(OAuthStoreKey.Kind.GRANT).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());
    t.document=document();if(refresh)t.rotate(credential);else t.redeem(credential);
   })));
+ }
+ /** The document was edited between the consent page and the exchange, or between two refreshes, and still permits the sign-in. */
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> editsThatStillPermitTheApprovalKeepCodesAndRefreshTokens() {
+  return Stream.of("added redirect","native","both").flatMap(edit->Stream.of(false,true).map(refresh->DynamicTest.dynamicTest(edit+" refresh="+refresh,()->{
+   var t=new OAuthClientSelectionTests();String code=t.code(),credential=refresh?refreshValue(t.redeem(code)):code;
+   if(!edit.equals("native"))t.change("redirect_uris",JsonArray.fromElements(List.of(JsonString.fromValue("https://client.example.com/added"),JsonString.fromValue(REDIRECT))));
+   if(!edit.equals("added redirect"))t.change("application_type",JsonString.fromValue("native"));
+   String next=refreshValue(refresh?t.rotate(credential):t.redeem(credential));t.document=document();t.rotate(next);
+  })));
+ }
+ @Test void withdrawnRefreshPermissionStillLetsTheCodeBuyOneAccessToken() {
+  String code=code();change("grant_types",JsonArray.fromElements(List.of(JsonString.fromValue("authorization_code"))));
+  assertFalse(body(redeem(code)).getMembers().containsKey("refresh_token"));
+ }
+ /** An added redirect URI must not receive a code that was approved for the other one, and an exchange must not name it. */
+ @Test void addedRedirectCannotBeNamedForAnExistingCode() {
+  String code=code(),added="https://client.example.com/added";change("redirect_uris",JsonArray.fromElements(List.of(JsonString.fromValue(added),JsonString.fromValue(REDIRECT))));int commits=this.store.commits;
+  invalid(()->this.codes.redeem(token(code,false,Map.of("redirect_uri",added),null),this.dynamic,resources(),allow(),deadline()));assertEquals(commits,this.store.commits);redeem(code);
+ }
+ /** The exchange reads a newer document than the consent page did. The next consent page must not repeat the old one. */
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> freshDocumentThatDiffersDropsTheCachedOne() {
+  return Stream.of("redirect_uris","grant_types","client_name","unused").map(field->DynamicTest.dynamicTest(field,()->{
+   var t=new OAuthClientSelectionTests();String code=t.code();int writes=t.cacheWrites.get();
+   t.change(field,switch(field){case "redirect_uris"->JsonArray.fromElements(List.of(JsonString.fromValue(REDIRECT),JsonString.fromValue("https://client.example.com/added")));
+    case "grant_types"->JsonArray.fromElements(List.of(JsonString.fromValue("authorization_code")));default->JsonString.fromValue("Renamed");});
+   t.redeem(code);assertEquals(2,t.fetches.get());assertEquals(writes+(field.equals("unused")?0:1),t.cacheWrites.get());
+   var client=t.dynamic.authorization(ID,resources(),deadline()).client();assertEquals(field.equals("unused")?2:3,t.fetches.get());
+   assertEquals(Optional.of(field.equals("client_name")?"Renamed":"Client"),client.getClientName());assertEquals(field.equals("redirect_uris")?2:1,client.getRedirectUris().size());
+   assertEquals(!field.equals("grant_types"),client.isRefreshTokenPermitted());
+  }));
  }
  @Test void displayAndDeclaredScopeChangesDoNotInvalidateCodeOrFamily() {
   String code=code();change("client_name",JsonString.fromValue("Renamed"));change("scope",JsonString.fromValue("admin"));change("software_version",JsonString.fromValue("99"));
@@ -270,13 +305,13 @@ final class OAuthClientSelectionTests {
  @Test void sourceChangeRegisteredToDynamicRequiresNewAuthorization() {String code=code(selection((id,b)->Optional.of(registered(false))));int commits=this.store.commits;invalid(()->redeem(code));assertEquals(commits,this.store.commits);}
  @Test void sourceChangeDuringRefreshDoesNotPoisonWinner() {String credential=refreshValue(redeem(code()));int commits=this.store.commits;invalid(()->this.refresh.rotate(token(credential,true,Map.of(),null),selection((id,b)->Optional.of(registered(false))),resources(),allow(),deadline()));assertEquals(commits,this.store.commits);rotate(credential);}
  @Test void boundUsedCodeRequiresFresh200BeforeReplayInvalidation() {String code=code();redeem(code);int commits=this.store.commits;this.status=304;failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->redeem(code));assertEquals(commits,this.store.commits);this.status=200;invalid(()->redeem(code));assertEquals("REVOKED",row(OAuthStoreKey.Kind.GRANT).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());}
- @Test void boundUsedRefreshRequiresFresh200BeforeReplayInvalidation() {String credential=refreshValue(redeem(code()));rotate(credential);int commits=this.store.commits;this.status=500;failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->rotate(credential));assertEquals(commits,this.store.commits);this.status=200;invalid(()->rotate(credential));assertEquals("REVOKED",row(OAuthStoreKey.Kind.GRANT).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());}
- @Test void changedFingerprintOnUsedCodeCannotRevokeActiveGrant() {String code=code();redeem(code);int commits=this.store.commits;change("application_type",JsonString.fromValue("native"));invalid(()->redeem(code));assertEquals(commits,this.store.commits);assertEquals("ACTIVE",row(OAuthStoreKey.Kind.GRANT).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());}
- @Test void changedFingerprintOnUsedRefreshCannotRevokeRacingWinner() {String credential=refreshValue(redeem(code()));String next=refreshValue(rotate(credential));int commits=this.store.commits;change("application_type",JsonString.fromValue("native"));invalid(()->rotate(credential));assertEquals(commits,this.store.commits);this.document=document();rotate(next);}
- @Test void invalidBindingsCannotPoisonCodeGrant() {String code=code();for(var override:List.of(Map.of("code_verifier","x".repeat(43)),Map.of("resource","https://other.example.com/mcp"),Map.of("redirect_uri","https://client.example.com/other"))){int commits=this.store.commits;invalid(()->this.codes.redeem(token(code,false,override,null),this.dynamic,resources(),allow(),deadline()));assertEquals(commits,this.store.commits);}redeem(code);}
+ @Test void boundUsedRefreshRequiresFresh200BeforeReplayInvalidation() {String credential=refreshValue(redeem(code()));rotate(credential);int commits=this.store.commits;this.status=500;failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->rotate(credential));assertEquals(commits,this.store.commits);this.status=200;failure(OAuthServerAdmissionFailure.Reason.REFRESH_REUSE,()->rotate(credential));assertEquals("REVOKED",row(OAuthStoreKey.Kind.GRANT).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());}
+ @Test void withdrawnRedirectDoesNotHideAReplayedCode() {String code=code();redeem(code);change("redirect_uris",JsonArray.fromElements(List.of(JsonString.fromValue("https://client.example.com/other"))));invalid(()->redeem(code));assertEquals("REVOKED",row(OAuthStoreKey.Kind.GRANT).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());}
+ @Test void withdrawnPermissionDoesNotHideAReplayedRefreshToken() {String credential=refreshValue(redeem(code()));String next=refreshValue(rotate(credential));change("grant_types",JsonArray.fromElements(List.of(JsonString.fromValue("authorization_code"))));failure(OAuthServerAdmissionFailure.Reason.REFRESH_REUSE,()->rotate(credential));this.document=document();invalid(()->rotate(next));}
+ @Test void invalidBindingsCannotPoisonCodeGrant() {String code=code();for(var override:List.of(Map.of("code_verifier","x".repeat(43)),Map.of("resource","https://other.example.com/mcp"),Map.of("redirect_uri","https://client.example.com/other"))){int commits=this.store.commits;failure(override.containsKey("code_verifier")?OAuthServerAdmissionFailure.Reason.PKCE_MISMATCH:OAuthServerAdmissionFailure.Reason.INVALID_GRANT,()->this.codes.redeem(token(code,false,override,null),this.dynamic,resources(),allow(),deadline()));assertEquals(commits,this.store.commits);}redeem(code);}
  @Test void conflictFetchesAgainAndDoesNotReuseFirstOperationResponse() {String code=code();this.store.conflicts=1;redeem(code);assertEquals(3,this.fetches.get());assertEquals(2,this.policies.get());}
  @Test void refreshConflictFetchesAgain() {String credential=refreshValue(redeem(code()));int before=this.fetches.get();this.store.conflicts=1;rotate(credential);assertEquals(before+2,this.fetches.get());}
- @Test void metadataChangeAfterConflictPreventsCredentialRelease() {String code=code();int before=this.fetches.get();this.store.conflicts=1;this.fetchHook=()->{if(this.fetches.get()==before+2)change("application_type",JsonString.fromValue("native"));};invalid(()->redeem(code));assertEquals("UNUSED",row(OAuthStoreKey.Kind.CODE).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());assertEquals("PENDING",row(OAuthStoreKey.Kind.GRANT).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());}
+ @Test void metadataChangeAfterConflictPreventsCredentialRelease() {String code=code();int before=this.fetches.get();this.store.conflicts=1;this.fetchHook=()->{if(this.fetches.get()==before+2)change("redirect_uris",JsonArray.fromElements(List.of(JsonString.fromValue("https://client.example.com/other"))));};invalid(()->redeem(code));assertEquals("UNUSED",row(OAuthStoreKey.Kind.CODE).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());assertEquals("PENDING",row(OAuthStoreKey.Kind.GRANT).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());}
  @Test void originalDeadlineIsRetainedFromRegistryThroughFetchAndPolicy() {
   String code=code();Deadline deadline=deadline();AtomicReference<Duration> registryBudget=new AtomicReference<>(),policyBudget=new AtomicReference<>();
   var selection=selection((id,b)->{registryBudget.set(b);return Optional.empty();});this.codes.redeem(token(code,false,Map.of(),null),selection,resources(),(context,b)->{policyBudget.set(b);return decision(context.getSubject());},deadline);
@@ -286,13 +321,13 @@ final class OAuthClientSelectionTests {
  @Test void fetchInterruptionDoesNotConsumeStore() {String code=code();int reads=this.store.reads,commits=this.store.commits;this.fetchHook=()->Thread.currentThread().interrupt();try{failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->redeem(code));assertTrue(Thread.currentThread().isInterrupted());assertTrue(this.store.reads>reads);assertEquals(commits,this.store.commits);}finally{Thread.interrupted();}}
  @Test void applicationDenialStillTerminatesAfterFreshFetch() {String code=code();invalid(()->this.codes.redeem(token(code,false,Map.of(),null),this.dynamic,resources(),(context,b)->OAuthAuthorizationDecision.deniedInstance(),deadline()));assertEquals(2,this.fetches.get());assertEquals("CANCELLED",row(OAuthStoreKey.Kind.CODE).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());}
  @Test void callbackFaultAfterFetchLeavesUnusedCode() {String code=code();int commits=this.store.commits;failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->this.codes.redeem(token(code,false,Map.of(),null),this.dynamic,resources(),(context,b)->{throw new IllegalStateException("private");},deadline()));assertEquals(commits,this.store.commits);assertEquals(2,this.fetches.get());redeem(code);}
- @Test void resumeAndCompleteUsePersistedSourceSeparatedFingerprint() {
+ @Test void resumeAndCompleteUsePersistedSourceSeparatedClientHash() {
   assertEquals(OAuthStoreCommitStatus.COMMITTED,this.coordinator.initializeFreshIssuer(deadline()).getStatus());this.coordinator.establishNewSubject("subject",deadline());var a=OAuthServerAuthorizationAdmission.admit(authorize(null,REDIRECT),this.dynamic,deadline(),resources(),LIMITS,true,true);String handle=this.ledger.begin(a,BROWSER,deadline());
-  var selected=this.dynamic.authorization(ID,resources(),deadline());assertEquals(selected.fingerprint(),this.ledger.resume(handle,BROWSER,selected,deadline()).text("clientHash"));
+  var selected=this.dynamic.authorization(ID,resources(),deadline());assertEquals(selected.clientHash(),this.ledger.resume(handle,BROWSER,selected,deadline()).text("clientHash"));
   assertThrows(OAuthServerAdmissionFailure.class,()->this.ledger.resume(handle,BROWSER,registered(false),deadline()));assertThrows(OAuthServerAdmissionFailure.class,()->this.ledger.complete(handle,BROWSER,registered(false),resources(),decision("subject"),deadline()));
   assertTrue(this.ledger.complete(handle,BROWSER,selected,resources(),decision("subject"),deadline()).isPresent());
  }
  @Test void metadataSnapshotCannotBypassFreshCredentialSelection() {String code=code();var old=this.dynamic.authorization(ID,resources(),deadline());assertNotNull(old.client());this.status=304;failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->redeem(code));assertEquals("UNUSED",row(OAuthStoreKey.Kind.CODE).find("status").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow());}
- @Test void internalDiagnosticsRedactClientAndFingerprint() {var selected=this.dynamic.authorization(ID,resources(),deadline());for(String text:List.of(selected.toString(),this.dynamic.toString())){assertFalse(text.contains(ID));assertFalse(text.contains(selected.fingerprint()));assertTrue(text.contains("redacted"));}}
+ @Test void internalDiagnosticsRedactClientAndClientHash() {var selected=this.dynamic.authorization(ID,resources(),deadline());for(String text:List.of(selected.toString(),this.dynamic.toString())){assertFalse(text.contains(ID));assertFalse(text.contains(selected.clientHash()));assertTrue(text.contains("redacted"));}}
  private static final class Fatal extends VirtualMachineError {private static final long serialVersionUID=1L;Fatal(){super("fixture");}}
 }

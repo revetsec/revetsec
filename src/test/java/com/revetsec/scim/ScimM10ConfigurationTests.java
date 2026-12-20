@@ -151,12 +151,13 @@ class ScimM10ConfigurationTests {
                 ScimCompatibilityFeature.BOOLEAN_STRINGS, ScimCompatibilityFeature.PATCH_REMOVE_WITH_VALUE,
                 ScimCompatibilityFeature.PATCH_VALUE_PATH_UPSERT, ScimCompatibilityFeature.PATCH_VALUE_OBJECT_ATTRIBUTE_PATHS,
                 ScimCompatibilityFeature.FILTER_VALUE_PATH_SUB_ATTRIBUTE_COMPARISON,
-                ScimCompatibilityFeature.INFER_MISSING_EXTENSION_SCHEMAS, ScimCompatibilityFeature.IGNORE_UNDECLARED_SCHEMA_URIS),
+                ScimCompatibilityFeature.INFER_MISSING_EXTENSION_SCHEMAS, ScimCompatibilityFeature.IGNORE_UNDECLARED_SCHEMA_URIS,
+                ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES, ScimCompatibilityFeature.ROLE_DISPLAY_NAME_IGNORED,
+                ScimCompatibilityFeature.TOP_LEVEL_EXTENSION_NULLS_IGNORED),
                 ScimCompatibility.microsoftEntraIdInstance().getFeatures());
         assertEquals(Set.of(ScimCompatibilityFeature.PATCH_OPERATION_NAME_CASE_INSENSITIVE, ScimCompatibilityFeature.PATCH_READ_ONLY_ID_ECHO,
                 ScimCompatibilityFeature.PATCH_GROUP_MEMBER_DISPLAY_IGNORED),
                 ScimCompatibility.oktaInstance().getFeatures());
-        assertFalse(ScimCompatibility.microsoftEntraIdInstance().getFeatures().contains(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR));
         assertFalse(ScimCompatibility.microsoftEntraIdInstance().getFeatures().contains(ScimCompatibilityFeature.IGNORE_UNKNOWN_ATTRIBUTES));
         assertSame(ScimCompatibility.strictInstance(), ScimCompatibility.strictInstance());
         assertSame(ScimCompatibility.microsoftEntraIdInstance(), ScimCompatibility.microsoftEntraIdInstance());
@@ -166,7 +167,7 @@ class ScimM10ConfigurationTests {
     @Test void compatibilitySetSnapshotsReplaceAndReset() {
         Set<@NonNull ScimCompatibilityFeature> input = EnumSet.of(ScimCompatibilityFeature.BOOLEAN_STRINGS);
         ScimCompatibility.Builder builder = ScimCompatibility.builder().features(input);
-        input.add(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR);
+        input.add(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES);
         ScimCompatibility first = builder.build();
         assertEquals(Set.of(ScimCompatibilityFeature.BOOLEAN_STRINGS), first.getFeatures());
         assertThrows(UnsupportedOperationException.class, () -> first.getFeatures().clear());

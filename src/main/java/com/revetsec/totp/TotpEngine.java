@@ -144,7 +144,7 @@ final class TotpEngine {
 					return result; // Snapshot-point query: no write, quota action or barrier.
 				} else {
 					TotpRecordState.Account account=state.account;
-					if(account==null && command.action==Action.BEGIN) {
+					if(account==null && (command.action==Action.BEGIN || command.action==Action.IMPORT)) {
 						account=new TotpRecordState.Account(Objects.requireNonNull(command.accountId),this.records.freshId(),state.now);
 						state.account=account;
 					}
@@ -155,6 +155,7 @@ final class TotpEngine {
 							begin(command,account,state.now,result,run);
 							upper=minimum(run.artifactUpper(),account.pending==null?null:account.pending.expiresAt);
 						}
+						case IMPORT -> importFactor(command,account,state.now,result);
 						case CANCEL -> {
 							TotpRecordState.Pending pending=account.pending;
 							if(pending==null || !ConstantTime.isEqual(pending.enrollmentId,command.first))result.reject(TotpRejectionReason.ENROLLMENT_NOT_FOUND);
@@ -219,6 +220,22 @@ final class TotpEngine {
 		result.enrollment = new TotpEnrollment(enrollmentId, factorId, expires, uri, manual, this.epoch);
 	}
 
+
+	/** Insert only: an active factor or a pending enrollment is never replaced, and attempt charges stay. */
+	private void importFactor(@NonNull Command command, TotpRecordState.@NonNull Account account,
+			@NonNull Instant now, @NonNull Result result) {
+		TotpFactorImport imported = Objects.requireNonNull(command.factorImport);
+		TotpRecordState.Active active = account.active;
+		if (active != null) {
+			if (!imported.isSecret(active.secret)) { result.reject(TotpRejectionReason.ALREADY_ENROLLED); return; }
+			result.status = Status.ALREADY_CURRENT; result.factor = factor(account, active); return;
+		}
+		if (account.pending != null) { result.reject(TotpRejectionReason.ENROLLMENT_CONFLICT); return; }
+		// The old system may just have accepted a code up to one step early, so no such code works again here.
+		active = new TotpRecordState.Active(this.records.freshId(), imported.copySecret(), now, now.getEpochSecond() / 30 + 1);
+		account.active = active; account.batchId = this.records.freshId(); account.fence = this.records.freshId();
+		result.factor = factor(account, active);
+	}
 
 	private @NonNull Result authenticate(@NonNull Run run,@NonNull Command command) throws Failure,IOException {
 		AuthAttempt authentication=new AuthAttempt(this.records.freshId(),command.action!=Action.RECOVERY);
@@ -441,7 +458,7 @@ final class TotpEngine {
 	}
 
 
-	@Immutable enum Action { INITIALIZE, BEGIN, CONFIRM, VERIFY, RECOVERY, ROTATE, REMOVE, CANCEL, STATUS, RESEAL }
+	@Immutable enum Action { INITIALIZE, BEGIN, CONFIRM, VERIFY, RECOVERY, ROTATE, REMOVE, CANCEL, STATUS, RESEAL, IMPORT }
 	@Immutable enum Status { SUCCEEDED, ALREADY_CURRENT, ABSENT, REJECTED, THROTTLED, UNAVAILABLE, INDETERMINATE, RECONCILIATION_REQUIRED }
 	@Immutable private enum CommitRole { CHARGE_RESERVATION, REQUESTED_TRANSITION, AUXILIARY, BARRIER }
 	@Immutable static final class Command {
@@ -452,11 +469,16 @@ final class TotpEngine {
 		final @NonNull String third;
 		final @Nullable TotpEnrollmentOptions options;
 		final @Nullable TotpStoreKey key;
+		final @Nullable TotpFactorImport factorImport;
 		Command(@NonNull Action action, @Nullable String accountId, @NonNull String first,
 				@NonNull String second, @NonNull String third, @Nullable TotpEnrollmentOptions options,
 				@Nullable TotpStoreKey key) {
 			this.action = action; this.accountId = accountId; this.first = first; this.second = second;
-			this.third = third; this.options = options; this.key = key;
+			this.third = third; this.options = options; this.key = key; this.factorImport = null;
+		}
+		Command(@NonNull TotpFactorImport factorImport) {
+			this.action = Action.IMPORT; this.accountId = factorImport.getAccountId(); this.first = ""; this.second = "";
+			this.third = ""; this.options = null; this.key = null; this.factorImport = factorImport;
 		}
 	}
 	@NotThreadSafe static final class Result {

@@ -78,14 +78,14 @@ final class WebAuthnSr2OriginTests {
         assertThrows(IllegalArgumentException.class,()->policy(nine));assertThrows(IllegalArgumentException.class,()->WebAuthnRelyingParty.withRelyingPartyId(RP).allowedOrigins(nine));
         assertThrows(IllegalArgumentException.class,()->WebAuthnRelyingParty.withRelyingPartyId(RP).allowedOrigins(Set.of(CHILD+":443")));
     }
-    @Test void existingInternalExplicitDefaultPortRemainsReadableButPublicConfigurationRejectsIt(){
-        var old=policy(Set.of(PARENT+":443"));assertDoesNotThrow(()->old.verify(document(PARENT+":443","webauthn.get",CHALLENGE),WebAuthnClientData.Ceremony.AUTHENTICATION,CHALLENGE));
+    @Test void explicitDefaultPortIsRefusedInConfigurationAndInStoredCeremonies(){
+        assertThrows(IllegalArgumentException.class,()->policy(Set.of(PARENT+":443")));
         assertThrows(IllegalArgumentException.class,()->WebAuthnRelyingParty.withRelyingPartyId(RP).allowedOrigins(Set.of(PARENT+":443")));
     }
     @Test void subdomainCannotChangeRpHashChallengeTypeOrCrossOriginBindings() throws Exception {
         var policy=assertDoesNotThrow(()->policy(Set.of(CHILD)));byte[] expected=MessageDigest.getInstance("SHA-256").digest(RP.getBytes(StandardCharsets.US_ASCII));assertArrayEquals(expected,policy.relyingPartyIdHash());
-        byte[] auth=new byte[37];System.arraycopy(expected,0,auth,0,32);auth[32]=5;assertDoesNotThrow(()->WebAuthnAuthenticatorData.parseAssertion(auth,policy.relyingPartyIdHash()));
-        byte[] wrong=auth.clone();System.arraycopy(MessageDigest.getInstance("SHA-256").digest(("sub."+RP).getBytes(StandardCharsets.US_ASCII)),0,wrong,0,32);assertThrows(WebAuthnCborException.class,()->WebAuthnAuthenticatorData.parseAssertion(wrong,policy.relyingPartyIdHash()));
+        byte[] auth=new byte[37];System.arraycopy(expected,0,auth,0,32);auth[32]=5;assertDoesNotThrow(()->WebAuthnAuthenticatorData.parseAssertion(auth,policy.relyingPartyIdHash(), true, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES));
+        byte[] wrong=auth.clone();System.arraycopy(MessageDigest.getInstance("SHA-256").digest(("sub."+RP).getBytes(StandardCharsets.US_ASCII)),0,wrong,0,32);assertThrows(WebAuthnCborException.class,()->WebAuthnAuthenticatorData.parseAssertion(wrong,policy.relyingPartyIdHash(), true, WebAuthnNoneAttestation.MAXIMUM_AUTHENTICATOR_DATA_BYTES));
         byte[] other=CHALLENGE.clone();other[0]=1;
         assertThrows(WebAuthnClientDataException.class,()->policy.verify(document(CHILD,"webauthn.get",other),WebAuthnClientData.Ceremony.AUTHENTICATION,CHALLENGE));
         assertThrows(WebAuthnClientDataException.class,()->policy.verify(document(CHILD,"webauthn.create",CHALLENGE),WebAuthnClientData.Ceremony.AUTHENTICATION,CHALLENGE));
@@ -98,7 +98,7 @@ final class WebAuthnSr2OriginTests {
     @TestFactory @NonNull Stream<@NonNull DynamicTest> allCeremonyKindsPersistTheirExactOriginSnapshot(){
         return Arrays.stream(WebAuthnCeremonyState.Kind.values()).map(kind->DynamicTest.dynamicTest(kind.name(),()->{
             Instant now=Instant.parse("2026-11-03T12:00:00Z");Clock clock=Clock.fixed(now,ZoneOffset.UTC);Set<String> origins=Set.of(PARENT,CHILD+":8443");byte[] binding=new byte[32];binding[0]=1;byte[] id=new byte[32];id[0]=2;
-            var state=switch(kind){case REGISTRATION->WebAuthnCeremonyState.registration(id,CHALLENGE,binding,origins,new byte[]{1},now,now.plusSeconds(300));case DISCOVERABLE_AUTHENTICATION->WebAuthnCeremonyState.discoverableAuthentication(id,CHALLENGE,binding,origins,now,now.plusSeconds(300));case ACCOUNT_REAUTHENTICATION->WebAuthnCeremonyState.accountReauthentication(id,CHALLENGE,binding,origins,new byte[]{1},"transfer",now,now.plusSeconds(300));};
+            var state=switch(kind){case REGISTRATION,UPGRADE_REGISTRATION,SECURITY_KEY_REGISTRATION->WebAuthnCeremonyState.registration(kind, id,CHALLENGE,binding,origins,new byte[]{1},now,now.plusSeconds(300));case DISCOVERABLE_AUTHENTICATION->WebAuthnCeremonyState.discoverableAuthentication(id,CHALLENGE,binding,origins,now,now.plusSeconds(300));case ACCOUNT_REAUTHENTICATION->WebAuthnCeremonyState.accountReauthentication(id,CHALLENGE,binding,origins,new byte[]{1},"transfer",now,now.plusSeconds(300));case SECOND_FACTOR,SECOND_FACTOR_AFTER_PASSKEY->WebAuthnCeremonyState.secondFactor(kind,id,CHALLENGE,binding,origins,new byte[]{1},now,now.plusSeconds(300));};
             var sealer=StateSealer.withActiveKey(SealingKey.fromBase64("test","AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")).clock(clock).build();var codec=new WebAuthnCeremonyRecordCodec("sr2-tests",RP,new WebAuthnRecordCodec(sealer));
             var encoded=assertDoesNotThrow(()->codec.encode(state,now));var decoded=assertDoesNotThrow(()->codec.decode(encoded.key(),encoded.sealedBytes(),clock));
             assertEquals(origins,decoded.allowedOrigins());assertTrue(state.samePendingAs(decoded));assertEquals(now.plusSeconds(300),decoded.expiresAt());

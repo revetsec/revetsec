@@ -54,6 +54,8 @@ public enum ConfigurationDiagnostic {
     /** Authorization interaction lifetime invalid. */ OAUTH_AUTHORIZATION_INTERACTION_LIFETIME_INVALID("authorizationInteractionLifetime", "INVALID", "Configuration value is outside its supported range.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#authorizationInteractionLifetime"),
     /** Authorization code lifetime invalid. */ OAUTH_AUTHORIZATION_CODE_LIFETIME_INVALID("authorizationCodeLifetime", "INVALID", "Configuration value is outside its supported range.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#authorizationCodeLifetime"),
     /** Access token lifetime invalid. */ OAUTH_ACCESS_TOKEN_LIFETIME_INVALID("accessTokenLifetime", "INVALID", "Configuration value is outside its supported range.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#accessTokenLifetime"),
+    /** Client access token lifetime invalid.
+     * @since 1.2.0 */ OAUTH_CLIENT_ACCESS_TOKEN_LIFETIME_INVALID("clientAccessTokenLifetime", "INVALID", "Configuration value is outside its supported range.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clientAccessTokenLifetime"),
     /** Refresh token idle lifetime invalid. */ OAUTH_REFRESH_TOKEN_IDLE_LIFETIME_INVALID("refreshTokenIdleLifetime", "INVALID", "Configuration value is outside its supported range.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#refreshTokenIdleLifetime"),
     /** Refresh token absolute lifetime invalid. */ OAUTH_REFRESH_TOKEN_ABSOLUTE_LIFETIME_INVALID("refreshTokenAbsoluteLifetime", "INVALID", "Configuration value is outside its supported range.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#refreshTokenAbsoluteLifetime"),
     /** Clock skew invalid. */ OAUTH_CLOCK_SKEW_INVALID("clockSkew", "INVALID", "Configuration value is outside its supported range.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clockSkew"),
@@ -74,6 +76,10 @@ public enum ConfigurationDiagnostic {
     /** Maximum client id length invalid. */ OAUTH_MAXIMUM_CLIENT_ID_LENGTH_INVALID("maximumClientIdLength", "INVALID", "Configuration value is outside its supported range.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#maximumClientIdLength"),
     /** Maximum subject length invalid. */ OAUTH_MAXIMUM_SUBJECT_LENGTH_INVALID("maximumSubjectLength", "INVALID", "Configuration value is outside its supported range.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#maximumSubjectLength"),
     /** Resources invalid. */ OAUTH_RESOURCES_INVALID("resources", "INVALID", "Configured resources are invalid.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#resources"),
+    /** Client credentials resources invalid.
+     * @since 1.2.0 */ OAUTH_CLIENT_CREDENTIALS_RESOURCES_INVALID("clientCredentialsResources", "INVALID", "Configured resources are invalid.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clientCredentialsResources"),
+    /** Client credentials resources also serve users.
+     * @since 1.2.0 */ OAUTH_CLIENT_CREDENTIALS_RESOURCES_INCOMPATIBLE("clientCredentialsResources", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clientCredentialsResources"),
     /** Refresh requires revocation endpoint. */ OAUTH_REFRESH_REQUIRES_REVOCATION_ENDPOINT("revocationEndpoint", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#revocationEndpoint"),
     /** Issuer scheme incompatible. */ OAUTH_ISSUER_SCHEME_INCOMPATIBLE("issuer", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#allowInsecureLoopback"),
     /** Request timeout exceeds deadline. */ OAUTH_REQUEST_TIMEOUT_EXCEEDS_DEADLINE("requestTimeout", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#requestTimeout"),
@@ -82,7 +88,17 @@ public enum ConfigurationDiagnostic {
     /** Idle lifetime exceeds absolute. */ OAUTH_IDLE_LIFETIME_EXCEEDS_ABSOLUTE("refreshTokenIdleLifetime", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#refreshTokenIdleLifetime"),
     /** Clock skew exceeds half access. */ OAUTH_CLOCK_SKEW_EXCEEDS_HALF_ACCESS("clockSkew", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clockSkew"),
     /** Store record exceeds sealer. */ OAUTH_STORE_RECORD_EXCEEDS_SEALER("maximumStoreRecordBytes", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#maximumStoreRecordBytes"),
-    /** Client metadata runtime incompatible. */ OAUTH_CLIENT_METADATA_RUNTIME_INCOMPATIBLE("clientMetadataPolicy", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clientMetadataPolicy");
+    /** Client metadata runtime incompatible. */ OAUTH_CLIENT_METADATA_RUNTIME_INCOMPATIBLE("clientMetadataPolicy", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clientMetadataPolicy"),
+    /**
+     * Identity assertion runtime incompatible.
+     * @since 1.2.0
+     */
+    OAUTH_IDENTITY_ASSERTION_RUNTIME_INCOMPATIBLE("identityAssertionPolicy", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#identityAssertionPolicy"),
+    /**
+     * Identity assertions require a confidential client, which a client with a metadata document can only be with client assertions.
+     * @since 1.2.0
+     */
+    OAUTH_IDENTITY_ASSERTION_REQUIRES_CLIENT_ASSERTIONS("clientAssertionAlgorithms", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clientAssertionAlgorithms");
 
     private final @NonNull String fieldCode;
     private final @NonNull String reasonCode;

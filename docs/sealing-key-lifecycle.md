@@ -10,8 +10,8 @@ Maintain an application-owned, bounded administrative inventory of exact storage
 | --- | --- |
 | TOTP | Permanent `NAMESPACE_STATE` and every `ACCOUNT_STATE`, including factors, recovery generations/consumption, used steps, pending enrollment and rate charges inside account records. |
 | WebAuthn | Permanent `NAMESPACE_CLOCK`, `ACCOUNT_FENCE`, `ACCOUNT_CREDENTIAL_INDEX` and `CREDENTIAL`, including disabled fences, empty indexes and revoked-credential ownership tombstones. Also account for finite `CEREMONY` records through their full retention; privileged raw reseal refuses ceremonies. |
-| OAuth issuer | Permanent `ISSUER_STATE` and `SUBJECT_STATE`; retained `INTERACTION`, `CODE`, `GRANT`, `ACCESS_TOKEN` and `REFRESH_TOKEN` rows, including consumed/revoked/reuse evidence after credential expiry. |
-| Application/protocol storage | Application values, pending cookies, persisted references/hints, metadata caches and any other configured sealed forms. Apply each format's original purpose, context, size and retention rules. |
+| OAuth issuer | Permanent `ISSUER_STATE` and `SUBJECT_STATE`; retained `INTERACTION`, `CODE`, `GRANT`, `ACCESS_TOKEN`, `REFRESH_TOKEN`, `CONSUMED_ASSERTION` and `CLIENT_ACCESS_TOKEN` rows, including consumed/revoked/reuse evidence after credential expiry. |
+| Application/protocol storage | Application values, pending cookies, sealed passkey sign-ins that wait for another factor (ten minutes), persisted references/hints, metadata caches and any other configured sealed forms. Apply each format's original purpose, context, size and retention rules. |
 
 Do not use credential expiry, an empty active-credential list, SQL row counts or the absence of recent traffic as proof that an opening key is unused. Permanent records never age out solely because a rotation is old. Retention timestamps are not permission to delete permanent kinds.
 

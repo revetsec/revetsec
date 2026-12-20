@@ -38,6 +38,10 @@ final class OAuthServerObservation {
 	void succeeded(@Nullable Integer status) {
 		finish(status); Duration elapsed=elapsed(); ObserverDispatch.dispatch(this.observer,o->o.didHandleEndpoint(this.endpoint,status,elapsed));
 	}
+	/** The cause of the rejection that follows. */
+	void assertionRejected(OAuthServerAdmissionFailure.@NonNull AssertionRejection rejection) {
+		ObserverDispatch.dispatch(this.observer,o->o.didRejectAssertion(rejection.kind(),rejection.reason()));
+	}
 	void rejected(OAuthServerException.@NonNull Reason reason, @Nullable Integer status) {
 		requireNonNull(reason).requireKind(OAuthServerException.Kind.VALIDATION); finish(status); Duration elapsed=elapsed();
 		ObserverDispatch.dispatch(this.observer,o->o.didRejectEndpoint(this.endpoint,reason,status,elapsed));
@@ -48,7 +52,7 @@ final class OAuthServerObservation {
 	}
 	private void finish(@Nullable Integer status) {
 		boolean http=switch(this.endpoint) {
-			case ACCESS_TOKEN_VALIDATION,GRANT_REVOCATION,SUBJECT_REVOCATION,ISSUER_REVOCATION,STORE_RESEAL,ISSUER_INITIALIZATION,SUBJECT_REGISTRATION -> false;
+			case ACCESS_TOKEN_VALIDATION,CLIENT_ACCESS_TOKEN_VALIDATION,GRANT_REVOCATION,SUBJECT_REVOCATION,ISSUER_REVOCATION,STORE_RESEAL,ISSUER_INITIALIZATION,SUBJECT_REGISTRATION -> false;
 			default -> true;
 		};
 		if (http ? status==null || status<100 || status>599 : status!=null) throw OAuthStoreFormat.invalid();

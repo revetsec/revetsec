@@ -104,7 +104,7 @@ final class LimitsTests {
 		List<Limit> zeroAllowed = Limits.all().stream().filter(Limit::isZeroAllowed).toList();
 
 		Assertions.assertEquals(List.of(Limits.JOSE_CLOCK_SKEW, Limits.SCIM_FILTER_NUMBER_EXPONENT_MAGNITUDE,
-				Limits.JWKS_MAXIMUM_STALENESS,
+				Limits.JWKS_MAXIMUM_STALENESS, Limits.DISCOVERY_MAXIMUM_STALENESS,
 				Limits.CLIENT_CREDENTIALS_RENEW_BEFORE, Limits.CIMD_MAXIMUM_FRESHNESS, Limits.AS_CLOCK_SKEW, Limits.AS_PUBLIC_METADATA_HTTP_CACHE_MAX_AGE), zeroAllowed);
 	}
 
@@ -123,7 +123,7 @@ final class LimitsTests {
 		}
 
 		Assertions.assertEquals(constants, Limits.all());
-		Assertions.assertEquals(105, Limits.all().size());
+		Assertions.assertEquals(122, Limits.all().size());
 
 		Set<String> names = new HashSet<>();
 		for (Limit limit : Limits.all())

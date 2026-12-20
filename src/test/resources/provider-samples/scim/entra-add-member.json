@@ -1,0 +1,17 @@
+{
+  "preset": "entra",
+  "resourceType": "Group",
+  "request": "patch",
+  "stored": {
+    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+    "id": "g1",
+    "displayName": "Sample Group",
+    "members": [{"value": "u1"}]
+  },
+  "body": {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [{"op": "Add", "path": "members", "value": [{"$ref": null, "value": "u2"}]}]
+  },
+  "resource": {"members": [{"value": "u1"}, {"value": "u2"}]},
+  "membershipReduction": "Reduced"
+}

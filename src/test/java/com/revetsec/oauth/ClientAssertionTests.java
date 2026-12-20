@@ -183,7 +183,15 @@ final class ClientAssertionTests {
 					.introspectionEndpointAuthSigningAlgValuesSupported(Set.of()).introspectionEndpointAuthSigningAlgValuesSupported(null).build();
 			assertTrue(reset.getTokenEndpointAuthSigningAlgValuesSupported().isEmpty()); assertTrue(reset.getRevocationEndpointAuthMethodsSupported().isEmpty());
 			assertTrue(reset.getRevocationEndpointAuthSigningAlgValuesSupported().isEmpty()); assertTrue(reset.getIntrospectionEndpointAuthSigningAlgValuesSupported().isEmpty()); assertTrue(reset.getIntrospectionEndpointAuthMethodsSupported().isEmpty());
-			for (String invalid : List.of("null", "true", "[\"PS256\",\"PS256\"]", "[\"\"]")) assertInstanceOf(AuthorizationServerMetadataParseResult.Rejected.class, AuthorizationServerMetadata.fromJsonResult(ISSUER,json.replace("[\"future\"]",invalid)));
+			// Repeated algorithm names are ignored; repeated names in another list are still malformed.
+			AuthorizationServerMetadata repeated = assertInstanceOf(AuthorizationServerMetadataParseResult.Succeeded.class, AuthorizationServerMetadata.fromJsonResult(ISSUER,
+					json.replace("[\"future\"]", "[\"future\",\"future\"]").replace("[\"RS384\"]", "[\"RS384\",\"RS384\"]").replace("[\"PS256\"]", "[\"PS256\",\"PS256\"]"))).getMetadata();
+			assertEquals(parsed.getTokenEndpointAuthSigningAlgValuesSupported(), repeated.getTokenEndpointAuthSigningAlgValuesSupported());
+			assertEquals(parsed.getRevocationEndpointAuthSigningAlgValuesSupported(), repeated.getRevocationEndpointAuthSigningAlgValuesSupported());
+			assertEquals(parsed.getIntrospectionEndpointAuthSigningAlgValuesSupported(), repeated.getIntrospectionEndpointAuthSigningAlgValuesSupported());
+			assertInstanceOf(AuthorizationServerMetadataParseResult.Rejected.class, AuthorizationServerMetadata.fromJsonResult(ISSUER,
+					json.replace("\"revocation_endpoint_auth_methods_supported\":[]", "\"revocation_endpoint_auth_methods_supported\":[\"none\",\"none\"]")));
+			for (String invalid : List.of("null", "true", "[\"\"]")) assertInstanceOf(AuthorizationServerMetadataParseResult.Rejected.class, AuthorizationServerMetadata.fromJsonResult(ISSUER,json.replace("[\"future\"]",invalid)));
 		}
 	}
 
@@ -405,7 +413,7 @@ final class ClientAssertionTests {
 	@Test void configurationReasonsAreCauseFreeAndOnlyIssuerMismatchIsSharedWithValidation() {
 		Set<OAuthException.Reason> selected = Set.of(OAuthException.Reason.CLOCK_UNAVAILABLE, OAuthException.Reason.CLIENT_ASSERTION_KEY_UNAVAILABLE,OAuthException.Reason.CLIENT_ASSERTION_SIGNING_FAILED,
 				OAuthException.Reason.CLIENT_ASSERTION_KEY_PAIR_MISMATCH,OAuthException.Reason.CLIENT_ASSERTION_ENDPOINT_MISMATCH,OAuthException.Reason.ISSUER_POLICY_UNAVAILABLE,
-				OAuthException.Reason.ISSUER_MISMATCH);
+				OAuthException.Reason.DPOP_REPLAY_CACHE_UNAVAILABLE,OAuthException.Reason.DPOP_REPLAY_CACHE_FULL,OAuthException.Reason.ISSUER_MISMATCH);
 		for (OAuthException.Reason reason : OAuthException.Reason.values()) {
 			if (selected.contains(reason)) {
 				OAuthConfigurationException failure = OAuthConfigurationException.fromReason(reason); assertEquals(reason,failure.getReason()); assertEquals(reason.category(),failure.getCategory()); assertFalse(failure.isTemporaryCondition()); assertNull(failure.getCause());

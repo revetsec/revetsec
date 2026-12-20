@@ -215,6 +215,41 @@ final class PlaygroundOidcTests {
         }
     }
 
+    /** The user pressed Back at the provider and started again, with either kind of pending state. */
+    @Test void aNewLoginReplacesAnAbandonedOneAndItsReturnChangesNothing() throws Exception {
+        for (boolean sealed : List.of(false, true)) try (Provider provider = new Provider()) {
+            PlaygroundConfig config = provider.config();
+            var sessions = new BrowserSessions(Clock.systemUTC(), 2);
+            var session = sessions.begin();
+            var oidc = new PlaygroundOidc(sessions, new SafeViews(LocalSecrets.randomBytes()), Clock.systemUTC());
+            OidcClient client = config.oidcClient(HttpClient.newHttpClient());
+            Response abandoned = oidc.begin(config, client, session, sealed, false, false);
+            ResponseCookie oldCookie = abandoned.getCookies().get(0);
+            Response current = oidc.begin(config, client, session, sealed, false, false);
+            assertEquals(302, current.getStatusCode());
+            assertTrue(current.getCookies().stream().anyMatch(cookie -> cookie.getName().equals(oldCookie.getName())
+                    && cookie.getMaxAge().filter(Duration::isZero).isPresent()));
+            ResponseCookie newCookie = current.getCookies().stream()
+                    .filter(cookie -> !cookie.getName().equals(oldCookie.getName())).findFirst().orElseThrow();
+            var active = session.flow;
+            String both = BrowserSessions.COOKIE + "=" + session.id + "; " + newCookie.getName() + "="
+                    + newCookie.getValue().orElseThrow() + "; " + oldCookie.getName() + "=" + oldCookie.getValue().orElseThrow();
+            for (Response redirect : List.of(abandoned, current)) {
+                var fields = Provider.parameters(URI.create(redirect.getHeaders().get("Location").get(0)).getRawQuery());
+                provider.nonce = fields.get("nonce");
+                Response result = oidc.callback(Request.withRawUrl(HttpMethod.GET, "/oidc/callback?code=synthetic-code&state="
+                        + Provider.escape(fields.get("state")) + "&iss=" + Provider.escape(provider.issuer))
+                        .headers(Map.of("Cookie", List.of(both))).build());
+                assertEquals(redirect == abandoned ? 400 : 302, result.getStatusCode());
+                assertEquals(redirect == abandoned ? 0 : 1, provider.posts.get());
+                if (redirect == abandoned) {
+                    assertSame(active, session.flow);
+                    assertTrue(result.getCookies().isEmpty());
+                }
+            }
+        }
+    }
+
     @Test void sessionExpiryDuringAuthorizationPreparationWithholdsTheRedirect() throws Exception {
         try (Provider provider = new Provider()) {
             var config = provider.config();
@@ -431,6 +466,7 @@ final class PlaygroundOidcTests {
             assertTrue(sessions.find(Request.withPath(HttpMethod.GET, "/").headers(Map.of("Cookie", List.of(BrowserSessions.COOKIE + "=" + original.id))).build()).isEmpty());
             BrowserSessions.Session rotated = sessions.find(Request.withPath(HttpMethod.GET, "/").headers(Map.of("Cookie", List.of(BrowserSessions.COOKIE + "=" + rotatedId))).build()).orElseThrow();
             assertNotNull(rotated.identity); assertNotNull(rotated.journal);
+            assertEquals(409, oidc.begin(config, client, rotated, sealed, formPost, true).getStatusCode());
             assertEquals(pendingExpires, rotated.journal.expires);
             assertEquals(BrowserSessions.SESSION_CHARGE_BYTES, sessions.chargedBytes());
             assertThrows(IllegalStateException.class, sessions::begin); // fixed charge already covers this identity+journal
@@ -500,7 +536,6 @@ final class PlaygroundOidcTests {
                     "synthetic-client", "none", "jwt", true, false, 8080, 8081);
             assertEquals(302, oidc.begin(disabled, client, session, false, false, true).getStatusCode());
             assertFalse(session.flow.capture);
-            assertEquals(409, oidc.begin(disabled, client, session, false, false, false).getStatusCode());
             assertEquals(clock.instant().plusSeconds(180), session.flow.expires);
             clock.now = session.flow.expires;
             sessions.cleanup();

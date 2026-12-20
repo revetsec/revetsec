@@ -57,6 +57,10 @@ public final class OidcRefresh {
 	public @NonNull TokenResponse getTokens() { return this.tokens; }
 	/**
 	 * Returns the newly verified ID token, if the provider returned one. An absent value establishes no new identity.
+	 * <p>
+	 * Its {@code auth_time} can be later than at login, because some providers report a new sign-in that the user made for
+	 * another application. It never shows that the user signed in again for this application. For a step-up, start a new
+	 * authentication with {@link OidcAuthenticationOptions.Builder#maxAge}.
 	 * @return verified ID token
 	 * @since 1.0.0
 	 */

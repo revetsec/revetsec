@@ -183,8 +183,7 @@ final class WebAuthnRelyingPartyTests {
                 rp.completeAuthenticationResult(signIn.getRequest().getCeremonyId(),
                         assertionJson(pair.getPrivate(), assertionChallenge, 1), BINDING_TEXT));
         assertArrayEquals(HANDLE, authenticated.getAuthentication().getUserHandle());
-        assertEquals(WebAuthnAuthentication.Kind.SIGN_IN, authenticated.getAuthentication().getKind());
-        assertTrue(authenticated.getAuthentication().getActionPurpose().isEmpty());
+        assertTrue(authenticated.getAuthentication().isUserVerificationEstablished());
         assertFalse(authenticated.getAuthentication().isBackupEligible());
         assertFalse(authenticated.getAuthentication().isBackedUp());
 
@@ -247,7 +246,7 @@ final class WebAuthnRelyingPartyTests {
                                         signInResults), BINDING_TEXT), signInResults);
                 assertArrayEquals(HANDLE, authenticated.getAuthentication().getUserHandle());
                 assertArrayEquals(CREDENTIAL_ID, authenticated.getAuthentication().getCredentialId());
-                assertEquals(WebAuthnAuthentication.Kind.SIGN_IN, authenticated.getAuthentication().getKind());
+                assertTrue(authenticated.getAuthentication().isUserVerificationEstablished());
 
                 var stepUp = assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class,
                         rp.beginReauthenticationResult(HANDLE, "transfer", BINDING_TEXT));
@@ -348,18 +347,18 @@ final class WebAuthnRelyingPartyTests {
 
     @Test void registrationMetadataRejectsMalformedAaguidAndImpossibleBackupState() {
         byte[] id = {1};
-        assertThrows(IllegalArgumentException.class, () -> new WebAuthnRegistration("ns", "example.com",
+        assertThrows(IllegalArgumentException.class, () -> new WebAuthnRegistration(WebAuthnRegistrationMode.PASSKEY, "ns", "example.com",
                 HANDLE, id, new byte[15], false, false, true));
-        assertThrows(IllegalArgumentException.class, () -> new WebAuthnRegistration("ns", "example.com",
+        assertThrows(IllegalArgumentException.class, () -> new WebAuthnRegistration(WebAuthnRegistrationMode.PASSKEY, "ns", "example.com",
                 HANDLE, id, new byte[16], false, true, true));
 
         byte[] lowHalfOnly = new byte[16];
         lowHalfOnly[15] = 1;
-        assertEquals(new UUID(0L, 1L), new WebAuthnRegistration("ns", "example.com", HANDLE, id,
+        assertEquals(new UUID(0L, 1L), new WebAuthnRegistration(WebAuthnRegistrationMode.PASSKEY, "ns", "example.com", HANDLE, id,
                 lowHalfOnly, true, true, true).getAaguid().orElseThrow());
         byte[] highHalfOnly = new byte[16];
         highHalfOnly[0] = 0x10;
-        WebAuthnRegistration high = new WebAuthnRegistration("ns", "example.com", HANDLE, id,
+        WebAuthnRegistration high = new WebAuthnRegistration(WebAuthnRegistrationMode.PASSKEY, "ns", "example.com", HANDLE, id,
                 highHalfOnly, true, false, false);
         assertEquals(new UUID(0x1000_0000_0000_0000L, 0L), high.getAaguid().orElseThrow());
         assertTrue(high.isBackupEligible().booleanValue());
@@ -421,8 +420,9 @@ final class WebAuthnRelyingPartyTests {
                         registrationJson(pair, expiring.getRequest().getPublicKeyOptions()
                                 .find("challenge").filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElseThrow()), BINDING_TEXT));
         enroll(rp, pair, options);
-        assertInstanceOf(WebAuthnRegistrationRequestResult.Unavailable.class,
-                rp.beginRegistrationResult(options, BINDING_TEXT));
+        assertEquals(WebAuthnRejectionReason.CREDENTIAL_LIMIT_REACHED,
+                assertInstanceOf(WebAuthnRegistrationRequestResult.Rejected.class,
+                        rp.beginRegistrationResult(options, BINDING_TEXT)).getReason());
         var signIn = assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class,
                 rp.beginAuthenticationResult(BINDING_TEXT));
         assertEquals(30_000L, signIn.getRequest().getPublicKeyOptions()
@@ -643,21 +643,16 @@ final class WebAuthnRelyingPartyTests {
                 rp.beginReauthenticationResult(HANDLE, "transfer", BINDING_TEXT));
         byte[] expectedAtEntry = {9, 9, 9};
         byte[] originalExpected = expectedAtEntry.clone();
-        store.afterCommit = () -> System.arraycopy(HANDLE, 0, expectedAtEntry, 0, HANDLE.length);
-        int beforeVersion = store.version;
+        store.afterRead = () -> System.arraycopy(HANDLE, 0, expectedAtEntry, 0, HANDLE.length);
         int beforeCommits = store.commits;
         WebAuthnReauthenticationResult result = rp.completeReauthenticationResult(expectedAtEntry, "transfer",
                 prepared.getRequest().getCeremonyId(), assertionJson(pair.getPrivate(), challenge(prepared), 1), BINDING_TEXT);
         assertArrayEquals(HANDLE, expectedAtEntry, "actual-callback-mutated-caller-array");
         assertFalse(Arrays.equals(originalExpected, HANDLE));
-        assertEquals(1, store.commits - beforeCommits, "one-engine-commit");
-        assertEquals(2, store.version - beforeVersion, "known-consumption-and-credential-update-preserved");
-        assertInstanceOf(WebAuthnReauthenticationResult.Rejected.class, result,
-                "entry-expected-account-cannot-follow-store-callback-alias");
-        assertInstanceOf(WebAuthnReauthenticationResult.Rejected.class,
-                rp.completeReauthenticationResult(HANDLE, "transfer", prepared.getRequest().getCeremonyId(),
-                        assertionJson(pair.getPrivate(), challenge(prepared), 1), BINDING_TEXT));
-        assertEquals(beforeCommits + 1, store.commits, "no-retry-or-rescue-after-known-consumption");
+        assertEquals(WebAuthnRejectionReason.ACCOUNT_MISMATCH,
+                assertInstanceOf(WebAuthnReauthenticationResult.Rejected.class, result,
+                "entry-expected-account-cannot-follow-store-callback-alias").getReason());
+        assertEquals(beforeCommits, store.commits, "refused-before-any-write");
     }
 
     @Test void checkedReauthenticationKeepsMatchingEntryHandleWhenCallbackMutatesCallerAway() throws Exception {
@@ -724,7 +719,7 @@ final class WebAuthnRelyingPartyTests {
         assertCheckedOutcome(CheckedOutcome.SUCCEEDED);
     }
 
-    @Test void checkedReauthenticationContextRejectionRetainsKnownConsumption() throws Exception {
+    @Test void checkedReauthenticationForAnotherActionLeavesTheCeremonyPending() throws Exception {
         assertCheckedOutcome(CheckedOutcome.REJECTED_CONTEXT);
     }
 
@@ -792,18 +787,18 @@ final class WebAuthnRelyingPartyTests {
             if (outcome == CheckedOutcome.CANCELLED) assertTrue(Thread.interrupted());
         }
         boolean committed = switch (outcome) {
-            case SUCCEEDED, REJECTED_CONTEXT, UNKNOWN_APPLIED, RECONCILIATION_EXPIRY,
+            case SUCCEEDED, UNKNOWN_APPLIED, RECONCILIATION_EXPIRY,
                     RECONCILIATION_RECOVERY -> true;
-            case UNAVAILABLE, UNKNOWN_NO_EFFECT, CANCELLED -> false;
+            case REJECTED_CONTEXT, UNAVAILABLE, UNKNOWN_NO_EFFECT, CANCELLED -> false;
         };
-        assertEquals(outcome == CheckedOutcome.CANCELLED ? 0 : 1, store.commits - beforeCommits);
+        assertEquals(outcome == CheckedOutcome.CANCELLED || outcome == CheckedOutcome.REJECTED_CONTEXT ? 0 : 1, store.commits - beforeCommits);
         assertEquals(committed ? 2 : 0, store.version - beforeVersion);
         if (outcome == CheckedOutcome.CANCELLED) assertEquals(beforeReads, store.reads);
         switch (outcome) {
             case SUCCEEDED -> assertEquals(prepared.getRequest().getCeremonyId(),
                     assertInstanceOf(WebAuthnReauthenticationResult.Succeeded.class, result)
                             .getReauthentication().getCeremonyId());
-            case REJECTED_CONTEXT -> assertEquals(WebAuthnRejectionReason.REJECTED,
+            case REJECTED_CONTEXT -> assertEquals(WebAuthnRejectionReason.CEREMONY_MISMATCH,
                     assertInstanceOf(WebAuthnReauthenticationResult.Rejected.class, result).getReason());
             case UNAVAILABLE, CANCELLED -> assertInstanceOf(WebAuthnReauthenticationResult.Unavailable.class, result);
             case UNKNOWN_NO_EFFECT, UNKNOWN_APPLIED -> assertInstanceOf(WebAuthnReauthenticationResult.Indeterminate.class, result);
@@ -815,6 +810,10 @@ final class WebAuthnRelyingPartyTests {
             for (var method : result.getClass().getMethods())
                 assertFalse(method.getReturnType() == WebAuthnReauthentication.class);
         }
+        if (outcome == CheckedOutcome.REJECTED_CONTEXT)
+            assertInstanceOf(WebAuthnReauthenticationResult.Succeeded.class,
+                    rp.completeReauthenticationResult(HANDLE, "transfer", prepared.getRequest().getCeremonyId(),
+                            response, BINDING_TEXT));
         // A deliberate fresh replay control proves physical consumption; it is not retry advice.
         if (committed && outcome != CheckedOutcome.RECONCILIATION_RECOVERY) {
             int committedCalls = store.commits;
@@ -1004,9 +1003,12 @@ final class WebAuthnRelyingPartyTests {
         private boolean unknownAfterCommit;
         private @Nullable WebAuthnStoreCommitResult nextCommit;
         private @Nullable Runnable afterCommit;
+        private @Nullable Runnable afterRead;
         @Override public synchronized @NonNull WebAuthnStoreReadResult read(
                 @NonNull Set<@NonNull WebAuthnStoreKey> keys,@NonNull Duration remainingBudget){
-            this.reads++;return this.source.read(keys,remainingBudget);
+            this.reads++;WebAuthnStoreReadResult result=this.source.read(keys,remainingBudget);
+            Runnable action=this.afterRead;this.afterRead=null;if(action!=null)action.run();
+            return result;
         }
         @Override public synchronized @NonNull WebAuthnStoreCommitReceipt compareAndCommit(
                 @NonNull WebAuthnStoreWrite write,@NonNull Duration remainingBudget){

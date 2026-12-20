@@ -68,8 +68,8 @@ import java.util.TreeSet;
  *   is held to that package's rules in both directions: {@code saml} cannot reach {@code internal.jose}, and
  *   {@code internal.json} cannot reach {@code jose}. Extracting a protocol later stays mechanical.</li>
  *   <li>{@code internal.xml} is used only by {@code saml}, {@code internal.oauth} only by {@code oauth} and
- *   {@code oidc}, and {@code internal.http} only by {@code jose}, {@code oauth}, {@code oidc} and
- *   {@code internal.oauth} ({@link #RESTRICTED_INTERNAL_PACKAGES}), so the HTTP helper stays out of {@code saml},
+ *   {@code oidc}, and {@code internal.http} only by {@code jose}, {@code oauth}, {@code oidc},
+ *   {@code internal.oauth} and {@code internal.jwks} ({@link #RESTRICTED_INTERNAL_PACKAGES}), so the HTTP helper stays out of {@code saml},
  *   {@code scim}, {@code json}, the root package and every other internal package, {@code internal.jose}
  *   included.</li>
  *   <li>Every package is in the graph and has a {@code package-info.java} annotated {@code @NullMarked}.</li>
@@ -123,6 +123,7 @@ final class PackageDependencyTests {
 			Map.entry(INTERNAL + ".http", ROOT),
 			Map.entry(INTERNAL + ".json", JSON),
 			Map.entry(INTERNAL + ".jose", JOSE),
+			Map.entry(INTERNAL + ".jwks", JOSE),
 			Map.entry(INTERNAL + ".oauth", OAUTH),
 			Map.entry(INTERNAL + ".issuer", SERVER),
 			Map.entry(INTERNAL + ".xml", SAML),
@@ -138,6 +139,7 @@ final class PackageDependencyTests {
 	 * revocation endpoints (oauth), and discovery and UserInfo (oidc), and issuer ingress/deadline checks ({@code oauth.server}), and for {@code internal.oauth}, where that
 	 * fetching code may live (M1 plan, "Contract-list changes" item 3). Its layer is the root package, which every
 	 * package may use, so without this row {@code saml}, {@code scim} and {@code json} could reach it too.
+	 * {@code internal.jwks} only hands such an exchange from the issuer to {@code RemoteJwksSource}.
 	 * {@code internal.jose} is not listed: it holds only pure, I/O-free JOSE code, and the JWKS fetch and its cache
 	 * live in {@code jose}, next to {@code RemoteJwksSource} (G8-11). The row bans only this package; other I/O is
 	 * left to review.
@@ -146,7 +148,8 @@ final class PackageDependencyTests {
 			INTERNAL + ".xml", Set.of(SAML),
 			INTERNAL + ".oauth", Set.of(OAUTH, OIDC, SERVER),
 			INTERNAL + ".issuer", Set.of(SERVER),
-			INTERNAL + ".http", Set.of(JOSE, OAUTH, OIDC, SERVER, INTERNAL + ".oauth"),
+			INTERNAL + ".http", Set.of(JOSE, OAUTH, OIDC, SERVER, INTERNAL + ".oauth", INTERNAL + ".jwks"),
+			INTERNAL + ".jwks", Set.of(JOSE, SERVER),
 			INTERNAL + ".webauthn", Set.of(WEBAUTHN),
 			INTERNAL + ".password", Set.of(PASSWORD),
 			INTERNAL + ".password.vendor.spring", Set.of(INTERNAL + ".password"));

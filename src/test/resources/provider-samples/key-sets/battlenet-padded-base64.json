@@ -1,0 +1,20 @@
+{
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "keys": [
+        {
+          "kty": "RSA",
+          "e": "AQAB",
+          "use": "sig",
+          "kid": "11111111-2222-4333-8444-555555555555",
+          "alg": "RS256",
+          "n": "AONTWRVxcJvuRLFJlltHebP3/znofZ2yZlOqzzZaPMJNtoRKkP9tbwgkfHDgP23DQh0DsGPAqK81Yq5qyaeccpYBqQOUence5dHhDxUjg8NxLeG0PlfNKPlLyp1ov/Ze7PGfPO/1Nl/1fJNq2xYUEJxUgWI+zB2KslN3piDMiyeA3eVQuCcmUtyBJaIF3RgMqnsNJgTIhSVTPje/wgsVOS3c946FSXi26Q7gEuf6PaYWFcEQK1HBfzgEGx9VAIlnKP0oHcaN9aeLSMO6RVKollHf+jzpZ0XDBM07loyS/FjXQ0+F4ctCJFAUHKxhjjUwfissZkk2BKxlYWXS/hoPBvE="
+        }
+      ]
+    }
+  },
+  "tokens": [{"kid": "11111111-2222-4333-8444-555555555555", "alg": "RS256", "key": "IDP_SIGNING_RSA_2048"}],
+  "skipped": ["MALFORMED_KEY"]
+}

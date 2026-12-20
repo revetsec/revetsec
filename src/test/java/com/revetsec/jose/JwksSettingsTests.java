@@ -80,13 +80,13 @@ final class JwksSettingsTests {
 		Assertions.assertEquals(Duration.ofHours(6), settings.maximumTimeToLive());
 		Assertions.assertEquals(JwksCacheTests.COOLDOWN, settings.unknownKeyRefreshCooldown());
 		Assertions.assertEquals(Duration.ofHours(12), settings.maximumStaleness());
-		Assertions.assertEquals(256 * 1024, settings.maximumResponseBytes());
-		Assertions.assertEquals(100, settings.maximumKeys());
+		Assertions.assertEquals(1024 * 1024, settings.maximumResponseBytes());
+		Assertions.assertEquals(500, settings.maximumKeys());
 		Assertions.assertSame(JoseObserver.disabledInstance(), settings.observer());
 		Assertions.assertNull(settings.unpatchedRuntimeVersion());
 		Assertions.assertEquals("requestTimeout=PT10S, minimumTimeToLive=PT1M, defaultTimeToLive=PT10M, "
 				+ "maximumTimeToLive=PT6H, unknownKeyRefreshCooldown=PT30S, maximumStaleness=PT12H, "
-				+ "maximumResponseBytes=262144, maximumKeys=100, clock=" + CLOCK, settings.toString());
+				+ "maximumResponseBytes=1048576, maximumKeys=500, clock=" + CLOCK, settings.toString());
 		Assertions.assertEquals("17.0.2", new Draft().runtime("17.0.2").build().unpatchedRuntimeVersion());
 	}
 

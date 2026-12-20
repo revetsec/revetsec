@@ -6,7 +6,7 @@ These Python coordinators are optional CI audits, not consumer build launchers:
 
 | Tool | Additional checks |
 | --- | --- |
-| [verify_packaged_examples.py](verify_packaged_examples.py) | Exact core/adapter source pins, published framework JAR/POM coordinates, complete adapter tests, unchanged pinned upstream tests, packaged runtime dependencies and attributed nullability |
+| [verify_packaged_examples.py](verify_packaged_examples.py) | Exact core, test kit and adapter source pins, published framework JAR/POM coordinates, complete adapter tests, unchanged pinned upstream tests, packaged runtime dependencies and attributed nullability |
 | [verify_self_issued.py](verify_self_issued.py) | Frozen authored core/adapter inventories, private Maven repository, redacted capture and annotation-free standalone runtime |
 | [verify_rsa_oidc.py](verify_rsa_oidc.py) | Frozen authored core inventory, private TLS fixture, independent JCA provider capture and attributed nullability |
 
@@ -15,7 +15,7 @@ Maven/JDK/source paths. The packaged verifier takes `--core-source`,
 `--adapter-source` plus the Maven Central `--framework-jar` and
 `--framework-pom`, which must carry the coordinates in
 [examples/pins.json](../../examples/pins.json). The verifier records the selected core checkout’s HEAD,
-requires its version to match the examples POM, and checks library inputs against that commit.
+requires its version to match the examples POM, and checks library and test kit inputs against that commit.
 CI also supplies the exact run commit using `--core-revision`. The authored-source verifiers
 accept `--core-source` (and `--adapter-source`/`--framework-jar` for self-issued).
 Optional `--repository-tail` is read-only; `--offline` needs cached dependencies.

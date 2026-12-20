@@ -416,10 +416,10 @@ final class OAuthStoreMigrationCodecTests {
 				.put("scopes", JsonArray.fromElements(List.of(JsonString.fromValue("read")))).put("challenge", ID).put("state", JsonNull.defaultInstance()).build();
 		b.put("subjectIncarnation", ID).put("subjectEpoch", 999L);
 		if (kind == OAuthStoreKey.Kind.CODE) {
-			b.put("grantId", ID).put("challenge", ID).put("redirect", "https://client.example/cb");
+			b.put("grantId", ID).put("challenge", ID);
 			if (status.equals("USED")) b.put("horizon", base.plusSeconds(1000).getEpochSecond());
 		} else if (kind == OAuthStoreKey.Kind.GRANT) {
-			b.put("codeId", ID).put("subject", "álîçè").put("clientId", "client").put("clientHash", ID)
+			b.put("origin", "authorization_code").put("originId", ID).put("redirect", "https://client.example/cb").put("subject", "álîçè").put("clientId", "client").put("clientHash", ID)
 					.put("resource", "https://resource.example/mcp").put("scopes", JsonArray.fromElements(List.of(JsonString.fromValue("read"))))
 					.put("refresh", true);
 			if (status.equals("ACTIVE") || status.equals("REVOKED")) b.put("horizon", base.plusSeconds(1000).getEpochSecond())

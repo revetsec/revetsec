@@ -133,7 +133,7 @@ final class WebAuthnCredentialRemovalTests {
         byte[] otherCredential = new WebAuthnCredentialRecordCodec(NAMESPACE, RP, records())
                 .encode(WebAuthnCredentialState.checked(ID, otherHandle, new byte[16],
                         edKey(KeyPairGenerator.getInstance("Ed25519").generateKeyPair()),
-                        -8, 0, false, false, true), NOW).sealedBytes();
+                        -8, 0, false, false, true, false), NOW).sealedBytes();
         entries = new HashMap<>(fixture.snapshot.getEntries());
         entries.put(keys.credential(), WebAuthnStoreEntry.Present.fromVersionAndSealedBytes(
                 new byte[] {10}, otherCredential));
@@ -154,9 +154,9 @@ final class WebAuthnCredentialRemovalTests {
         var keys = planner.keys(handle, ID);
         byte[] publicKey = edKey(KeyPairGenerator.getInstance("Ed25519").generateKeyPair());
         var credential = new WebAuthnCredentialRecordCodec(NAMESPACE, RP, records)
-                .encode(WebAuthnCredentialState.checked(ID, handle, new byte[16], publicKey, -8, 0, false, false, true), NOW);
+                .encode(WebAuthnCredentialState.checked(ID, handle, new byte[16], publicKey, -8, 0, false, false, true, false), NOW);
         var indexes = new WebAuthnCredentialIndex(NAMESPACE, RP, records);
-        var index = indexes.encode(listed ? indexes.empty(handle).withAdded(ID) : indexes.empty(handle), NOW);
+        var index = indexes.encode(listed ? indexes.empty(handle).withAdded(ID, 0) : indexes.empty(handle), NOW);
         var fence = new WebAuthnAccountFence(NAMESPACE, RP, records).encode(handle, active, NOW);
         var snapshot = WebAuthnStoreSnapshot.fromEntries(keys.all(), Map.of(
                 keys.credential(), WebAuthnStoreEntry.Present.fromVersionAndSealedBytes(

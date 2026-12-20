@@ -122,6 +122,7 @@ public final class AuthorizationServerMetadata {
 
 	/**
 	 * Parses bounded metadata and reports a fixed document or issuer rejection as a value.
+	 * Repeated names in a signing-algorithm list are ignored; in any other list they reject the document.
 	 * @param expectedIssuer configured trust issuer
 	 * @param json metadata JSON text
 	 * @return the metadata parsing outcome
@@ -185,10 +186,10 @@ public final class AuthorizationServerMetadata {
 			if (members.containsKey("token_endpoint_auth_methods_supported"))
 				builder = builder.tokenEndpointAuthMethodsSupported(stringSet(members.get("token_endpoint_auth_methods_supported")));
 			if (members.containsKey("introspection_endpoint_auth_methods_supported")) builder = builder.introspectionEndpointAuthMethodsSupported(stringSet(members.get("introspection_endpoint_auth_methods_supported")));
-			if (members.containsKey("token_endpoint_auth_signing_alg_values_supported")) builder = builder.tokenEndpointAuthSigningAlgValuesSupported(stringSet(members.get("token_endpoint_auth_signing_alg_values_supported")));
+			if (members.containsKey("token_endpoint_auth_signing_alg_values_supported")) builder = builder.tokenEndpointAuthSigningAlgValuesSupported(stringSet(members.get("token_endpoint_auth_signing_alg_values_supported"), true));
 			if (members.containsKey("revocation_endpoint_auth_methods_supported")) builder = builder.revocationEndpointAuthMethodsSupported(stringSet(members.get("revocation_endpoint_auth_methods_supported")));
-			if (members.containsKey("revocation_endpoint_auth_signing_alg_values_supported")) builder = builder.revocationEndpointAuthSigningAlgValuesSupported(stringSet(members.get("revocation_endpoint_auth_signing_alg_values_supported")));
-			if (members.containsKey("introspection_endpoint_auth_signing_alg_values_supported")) builder = builder.introspectionEndpointAuthSigningAlgValuesSupported(stringSet(members.get("introspection_endpoint_auth_signing_alg_values_supported")));
+			if (members.containsKey("revocation_endpoint_auth_signing_alg_values_supported")) builder = builder.revocationEndpointAuthSigningAlgValuesSupported(stringSet(members.get("revocation_endpoint_auth_signing_alg_values_supported"), true));
+			if (members.containsKey("introspection_endpoint_auth_signing_alg_values_supported")) builder = builder.introspectionEndpointAuthSigningAlgValuesSupported(stringSet(members.get("introspection_endpoint_auth_signing_alg_values_supported"), true));
 			if (members.containsKey("authorization_response_iss_parameter_supported")) {
 				JsonValue value = members.get("authorization_response_iss_parameter_supported");
 				if (!(value instanceof JsonBoolean booleanValue))
@@ -208,13 +209,15 @@ public final class AuthorizationServerMetadata {
 		return text.getValue();
 	}
 
-	private static @NonNull Set<@NonNull String> stringSet(@NonNull JsonValue value) {
+	private static @NonNull Set<@NonNull String> stringSet(@NonNull JsonValue value) { return stringSet(value, false); }
+
+	private static @NonNull Set<@NonNull String> stringSet(@NonNull JsonValue value, boolean ignoreRepeats) {
 		if (!(value instanceof JsonArray array))
 			throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 		Set<String> strings = new LinkedHashSet<>();
 		for (JsonValue element : array.getElements()) {
 			if (!(element instanceof JsonString text) || text.getValue().isEmpty()
-					|| !strings.add(text.getValue()))
+					|| (!strings.add(text.getValue()) && !ignoreRepeats))
 				throw OAuthResponseException.fromReason(OAuthException.Reason.DOCUMENT_MALFORMED);
 		}
 		return Set.copyOf(strings);

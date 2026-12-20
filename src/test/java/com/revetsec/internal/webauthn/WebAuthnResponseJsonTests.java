@@ -46,7 +46,7 @@ final class WebAuthnResponseJsonTests {
     void acceptsRegistrationAndCrossChecksRedundantAuthenticatorAndCredentialFields() throws Exception {
         byte[] auth = registrationData(CREDENTIAL_ID);
         String body = registrationJson(CREDENTIAL_ID, auth, attestation(auth));
-        var parsed = decoder().parseRegistration(json(body), CHALLENGE);
+        var parsed = decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, json(body), CHALLENGE).data();
         assertArrayEquals(CREDENTIAL_ID, parsed.credentialId());
         assertEquals(-7, parsed.algorithm());
         assertEquals(0, parsed.counter());
@@ -65,7 +65,7 @@ final class WebAuthnResponseJsonTests {
     void acceptsAssertionAsUnverifiedInputAndDefensivelyCopiesSignedBytes() throws Exception {
         byte[] auth = assertionData();
         byte[] signature = {11, 12, 13};
-        var parsed = decoder().parseAssertion(json(assertionJson(CREDENTIAL_ID, auth, signature, USER_HANDLE)),
+        var parsed = decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, json(assertionJson(CREDENTIAL_ID, auth, signature, USER_HANDLE)),
                 CHALLENGE);
         assertArrayEquals(CREDENTIAL_ID, parsed.credentialId());
         assertArrayEquals(USER_HANDLE, parsed.userHandle());
@@ -90,7 +90,7 @@ final class WebAuthnResponseJsonTests {
                 body.replace("\"rk\":true", ""),
                 body.replace(",\"clientExtensionResults\":{\"credProps\":{\"rk\":true}}", "")))
             assertArrayEquals(CREDENTIAL_ID,
-                    decoder().parseRegistration(json(unreported), CHALLENGE).credentialId());
+                    decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, json(unreported), CHALLENGE).data().credentialId());
     }
 
     @Test
@@ -108,9 +108,9 @@ final class WebAuthnResponseJsonTests {
         byte[] invalidUtf8 = json(body);
         invalidUtf8[invalidUtf8.length - 2] = (byte) 0xc0;
         assertThrows(WebAuthnResponseException.class,
-                () -> decoder().parseAssertion(invalidUtf8, CHALLENGE));
+                () -> decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, invalidUtf8, CHALLENGE));
         assertThrows(WebAuthnResponseException.class,
-                () -> decoder().parseAssertion(new byte[65_537], CHALLENGE));
+                () -> decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, new byte[65_537], CHALLENGE));
     }
 
     @Test
@@ -132,7 +132,7 @@ final class WebAuthnResponseJsonTests {
                 () -> new WebAuthnResponseJson(clientPolicy(), 256 * 1_024 + 1));
         String body = assertionJson(CREDENTIAL_ID, assertionData(), new byte[] {1}, USER_HANDLE);
         WebAuthnResponseException failure = assertThrows(WebAuthnResponseException.class,
-                () -> decoder().parseAssertion(json(replaceClientData(body, "webauthn.get", "secret.invalid")),
+                () -> decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, json(replaceClientData(body, "webauthn.get", "secret.invalid")),
                         CHALLENGE));
         assertEquals("WebAuthn response rejected.", failure.getMessage());
         assertNull(failure.getCause());
@@ -149,11 +149,11 @@ final class WebAuthnResponseJsonTests {
     }
 
     private static void rejectRegistration(@NonNull String body) {
-        assertThrows(WebAuthnResponseException.class, () -> decoder().parseRegistration(json(body), CHALLENGE));
+        assertThrows(WebAuthnResponseException.class, () -> decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, json(body), CHALLENGE));
     }
 
     private static void rejectAssertion(@NonNull String body) {
-        assertThrows(WebAuthnResponseException.class, () -> decoder().parseAssertion(json(body), CHALLENGE));
+        assertThrows(WebAuthnResponseException.class, () -> decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, json(body), CHALLENGE));
     }
 
     private static @NonNull String registrationJson(byte @NonNull [] id, byte @NonNull [] auth,

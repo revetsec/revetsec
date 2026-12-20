@@ -1,0 +1,21 @@
+{
+  "preset": "entra",
+  "resourceType": "User",
+  "request": "patch",
+  "stored": {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:User",
+      "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+    ],
+    "id": "u1",
+    "userName": "sample@example.com",
+    "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {"department": "Sales", "manager": {"value": "u2"}}
+  },
+  "body": {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [
+      {"op": "Replace", "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:manager", "value": ""}
+    ]
+  },
+  "resource": {"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {"department": "Sales"}}
+}

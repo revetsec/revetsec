@@ -27,6 +27,7 @@ targets use these:
   module;
 - the input-size caps `JsonLimits.PROTOCOL_DOCUMENT_INPUT_BYTES_CAP` and `SCIM_INPUT_BYTES_CAP`;
 - `JsonInvariants.depthOf` in `com.revetsec.json`;
+- `DpopTargetUri`, the comparison of a DPoP proof's `htu` (`oauth`);
 - `PreparedJws`'s signing input, payload, signature and JSON profile after
   `JwtProcessor.prepare` (`internal.jose`), and `JoseException.Reason`'s category and fixed
   message (`jose`).
@@ -90,23 +91,32 @@ means `com.revetsec` itself.
 | | `metadataRequiresExactIssuer` | metadata JSON bytes | An accepted document retains the configured issuer exactly; malformed or mismatched documents yield typed exceptions. Endpoint URI safety is checked when the client loads the document. |
 | | `formBodyRoundTripsUnicodeAndReservedCharacters` | form value bytes | The OAuth writer and query decoder preserve arbitrary Latin-1 code points through UTF-8 form encoding without emitting raw line breaks. |
 | `OidcFuzzTests` (`oidc`) | `signedClaimsRespectInitialAndRefreshProfiles` | JSON claim bytes | JDK HMAC signs every input to reach post-signature checks. A separate profile oracle checks exact issuer and single audience, subject, NumericDates/skew, nonce, ACR, authentication age, hashes and refresh continuity; only fixed OIDC exceptions escape. |
-| | `metadataRequiresExactIssuerAndCapabilities` | metadata JSON bytes | Accepted remote metadata keeps exact issuer and required `code`/RS256/subject capabilities. No explicit defaults are applied; URI safety remains the client's separate outbound-policy check. |
+| | `metadataRequiresExactIssuerAndCapabilities` | metadata JSON bytes | Accepted remote metadata keeps the exact issuer, `code`, at least one ID-token algorithm and known subject types. No explicit defaults are applied; URI safety remains the client's separate outbound-policy check. |
 | | `userInfoRequiresTheVerifiedSubject` | UserInfo JSON bytes | Acceptance agrees exactly with a separate check of the verified subject; malformed or different subjects produce fixed OIDC reasons. |
 | | `sessionReferencesRoundTripWithoutCredentials` | reference JSON bytes | Accepted trusted-storage references stay within 64 KiB, round-trip canonically, retain only continuity fields and stay redacted. The current version's positive controls check the exact persisted `required_acr_values` set separately from continuity claims; older-version inputs are rejection inputs. This parser does not authenticate storage or create identity. |
 | `EntraIssuerFuzzTests` (`oidc`) | `entraMatchesMetadataKeyTenantAndSessionModel` | control bytes and data | A finite model across trust roots, metadata shape, token and verifying-key issuer binding, tenant and session continuity, with refreshes signed separately by original JCA keys. |
 | `ClientAssertionFuzzTests` (`oauth`) | `assertionMatchesEndpointClockBudgetAndSnapshot` | control bytes and data | Client assertions keep the right audience for each role, the original deadline, the clock and the key snapshot across key rotation. |
+| `WorkloadIdentityFuzzTests` (`oauth`) | `suppliedAssertionIsUsedOnlyForItsAudienceBeforeItExpires` | mode byte, then a compact token or its claims | A platform-issued client assertion is used unchanged only when its one audience is the configured one and it has not expired (INV-O11). Every other value is refused with a fixed reason, after exactly one provider call. |
+| | `issuedTokenKeepsItsReportedType` | request byte, then response JSON bytes | A token exchange releases an access token only when `issued_token_type` names one and the request asked for one; any other token keeps its own type and outcome (INV-O12). |
+| | `claimsChallengeIsOneBoundedObjectOrAbsent` | status byte, then error JSON bytes | A claims challenge is released only beside `interaction_required`, unchanged, as one printable JSON object of at most 8,192 characters. |
 | `ResourceServerFuzzTests` (`oauth`) | `bearerPresentationMatchesTheHeaderGrammar` | Authorization field bytes | A separate RFC 6750 regexp oracle checks scheme, one to 58 spaces, b64token, trailing padding and configured 8 KiB credential/64-byte prefix caps. Empty, single and identical-duplicate lists exercise throwing and result APIs; no parsed credential is called verified. |
 | | `challengesEscapeAndBoundTrustedParameters` | trusted parameter bytes | Separate printable-ASCII, description and quoted-string rendering rules check exact escaping and the 1 KiB post-expansion field cap. Input controls/non-ASCII and quote/backslash description values reject. |
 | | `formPostMimeMatchesIndependentFieldGrammar` | raw MIME field bytes | A separate quote-aware field grammar checks one form field, empty parameters, case-insensitive names, duplicate parameters, quoted-pairs and absent/UTF-8 charset. A fixed synthetic callback isolates MIME from callback parsing; duplicate fields always reject. |
 | | `metadataKeepsRolesAndRawResourceIdentifiers` | metadata JSON or resource URI bytes | Separate role projection rules check exact issuer, required role endpoint syntax and optional authentication-method typing/uniqueness. Configured protected-resource values retain raw path/query/case/dot segments, derive the well-known location without normalization, deduplicate configured lists and stay within the JSON cap. `HostClassifier` supplies the separately tested loopback classification; endpoint fetching, SSRF and DNS are outside this target. |
 | | `signedAccessTokensRespectStrictAndUntypedProfiles` | JSON claim bytes | JDK Ed25519 signs arbitrary input under typed, absent, JWT and unrelated explicit profiles. A separate claim oracle checks issuer, audience, required typed claims, NumericDates and zero-skew edges, confirmation refusal, scope grammar, the extra compatibility claim and untyped identity-claim substitution. Both accepted and rejected verdicts are checked. |
 | | `introspectionResponsesAreTypedAudienceCheckedAndUncached` | JSON response bytes | The public client uses an offline synthetic `HttpClient`, with no socket or executor. A separate oracle distinguishes malformed provider documents from local inactive/profile rejection and verified proof. Each syntactically valid first response is followed by a fresh inactive response to the same credential; two authenticated POSTs and an inactive second verdict prove the client did not reuse the first proof. |
+| `DpopProofFuzzTests` (`oauth`) | `headerValuesAreAcceptedOnlyAsTheBoundTokenAndItsProof` | Authorization and DPoP field bytes | A separate regexp oracle for the credential decides whether a DPoP credential was presented. Only the bound token with the one proof made for it is accepted; a rejection of a well-formed credential always blames the proof. |
+| | `signedProofsPassOnlyWithAFittingHeaderAndClaims` | proof header and claims JSON | JDK ECDSA signs every input, so checks behind the signature are reached. A separate claim oracle checks `jti`, `htm`, `htu`, `ath` and the `iat` window, and decides acceptance for the ordinary header; other headers are accepted only within a fixed set of rules. An accepted proof is presented again and refused as a replay. |
+| | `targetUrisMatchOnlyEquivalentSpellings` | raw request path and `htu` | A separate regexp oracle normalizes both sides (scheme and host case, default port, percent-encoding of unreserved characters) and checks every verdict, with query, fragment, dot segments and malformed escapes. |
 
 The OIDC seeds under `com/revetsec/oidc/OidcFuzzTestsInputs` use test-only values and a fixed
 2026-09-30 clock. The signed-claims target uses an explicit HMAC compatibility profile for speed;
 the JOSE targets and core OIDC unit tests cover asymmetric signatures and signed UserInfo. It
 signs arbitrary payload bytes and evaluates both initial and refresh profiles; it does not fuzz the
 browser flow or call a network endpoint.
+
+The DPoP seeds are two lines of text. Placeholders such as `@TOKEN@`, `@PROOF@` and `@JWK@` stand for the
+bound token, its proof and the key that each target JVM makes for itself, so no seed holds a credential.
 
 The resource-server seeds use only synthetic test values and a fixed 2026-10-01 clock. The Ed25519
 key is ephemeral and generated within each target JVM; curated inputs hold claim bytes, never a
@@ -131,20 +141,21 @@ Inputs start with unsigned control bytes (missing bytes are zero) followed by a 
 
 | Class | Method | What it checks |
 |---|---|---|
-| `IssuerIngressFuzzTests` | `rawRequestsMatchIndependentGrammar` | Four endpoint grammars, raw header occurrences, aggregate caps, strict percent/UTF-8 decoding and query/body selection, against a separate split, byte-stream and JDK-decoder oracle. Its generated MIME variants are enumerated; this is not an arbitrary MIME differential. The tail is bounded to 8,192 bytes. |
+| `IssuerIngressFuzzTests` | `rawRequestsMatchIndependentGrammar` | Four endpoint grammars, raw header occurrences, aggregate caps, strict percent/UTF-8 decoding, query/body selection and at most one client authentication method (header, form-body secret or client assertion), against a separate split, byte-stream and JDK-decoder oracle. For the token endpoint, a second table of the three grants and their required and forbidden fields decides which grant a request asks for, on an issuer with and without `client_credentials`. Its generated MIME variants are enumerated; this is not an arbitrary MIME differential. The tail is bounded to 8,192 bytes. |
 | `IssuerCodeFuzzTests` | `codeTransitionsRespectBindingsAndSingleUse` | Consent and public or Basic confidential code redemption, two exact resources, scope narrowing, client/version/return/S256 binding, expiry, denial, conflict retry and consumed-code replay. Original JCA signatures and exact issued claims are checked. A wrong-binding replay leaves the winner active; a valid replay invalidates it and never returns a second credential. The tail is bounded to 256 bytes before a SHA-256 verifier derivation written in the target. |
-| `CimdFuzzTests` | `metadataCachePeerAndFramingRemainBound` | Enumerated client ID metadata document (CIMD) JSON admission with authenticated cache address/version/expiry/namespace checks, plus an offline helper for copied public numeric answers, strict HTTP/1.1 response framing and conservative freshness. It performs no DNS lookup or socket operation. |
-| `IssuerStoreFuzzTests` | `recordsAuthenticateNamespaceVersionRetentionAndPayload` | All seven record kinds, canonical stored-form reconstruction, issuer and subject namespace derivation, authenticated address/version/retention/ciphertext bindings, expiry, sealer separation and object-only payloads. |
+| `CimdFuzzTests` | `metadataCachePeerAndFramingRemainBound` | Enumerated client ID metadata document (CIMD) JSON admission, including which clients must use a key and that a key address keeps the origin of the client ID, with authenticated cache address/version/expiry/namespace checks, plus an offline helper for copied public numeric answers, strict HTTP/1.1 response framing and conservative freshness. It performs no DNS lookup or socket operation. |
+| `IssuerStoreFuzzTests` | `recordsAuthenticateNamespaceVersionRetentionAndPayload` | All nine record kinds, canonical stored-form reconstruction, issuer and subject namespace derivation, authenticated address/version/retention/ciphertext bindings, expiry, sealer separation and object-only payloads. The record of a user's access token and that of a client's own are substituted for each other. |
+| `IdentityAssertionFuzzTests` | `signedClaimsCountOnlyForTheirOwnUse` | Claims that an identity provider signed (ID-JAG), with a choice of token type, trusted tenant and audience tenant, and signer. An independent reading of each claim decides exactly which assertions are good for this issuer, client and moment. The application is asked about the issuer only when the assertion is right by itself, and the facts of an accepted one, the address of its one-use mark included, are its claims. The payload is bounded to 4,096 bytes. No key is fetched. |
 | `IssuerRefreshFuzzTests` | `refreshFamilyAndStatusTransitionsRemainAtomic` | Rotation, exact client/resource/scope binding, request-only scope narrowing, policy continuation, expiry, conflict retry, endpoint and trusted revocation, used-token replay and fresh issuer/subject/grant status admission. Successful rotations preserve one family; a valid used-token replay terminates it. Wrong-owner and wrong-resource attempts do not consume the token or invalidate the legitimate family. Signed access tokens are checked only through public credential responses, and every proof through the uncached public access-token API. |
-| `IssuerSigningFuzzTests` | `accessTokensMatchFixedProfileAndIndependentSignature` | Authorization-code and refresh issuance: the exact eight-claim access-token profile and JSON types, active key ID, fixed RS256/`at+jwt` header, sorted scope, lifetime arithmetic, strict UTF-8, unique rotation `jti`, online proof admission and the five-field token response. JCA verifies the exact compact signing input with the original active public key and rejects the retained key. The public JWKS is checked against the original RSA modulus/exponent and exact public-only fields for both active and retained keys. |
+| `IssuerSigningFuzzTests` | `accessTokensMatchFixedProfileAndIndependentSignature` | Authorization-code and refresh issuance: the exact eight-claim access-token profile and JSON types, active key ID, fixed RS256/`at+jwt` header, sorted scope, lifetime arithmetic, strict UTF-8, unique rotation `jti`, online proof admission and the five-field token response. JCA verifies the exact compact signing input with the original active public key and rejects the retained key. The public JWKS is checked against the original RSA modulus/exponent and exact public-only fields for both active and retained keys. A third flow adds a `client_credentials` token beside the user's token, where the user is named like the machine or like the browser client: the same profile with the client as its subject, its own resource and lifetime, a response without a refresh token, acceptance only by `validateClientAccessTokenResult` and introspection for its resource, also on an issuer with exchanged resources, and its end through the registration or `revokeAllGrants` but not through `revokeSubject`. |
 
 ### SAML
 
 | Class | Method | What it checks |
 |---|---|---|
-| `SamlFuzzTests` | `postBindingKeepsRawOctetsAndFixedRejections` | Raw HTTP-POST form bytes never release XML before exact form and Base64 parsing. |
-| | `redirectBindingKeepsRawOctetsAndBoundedInflation` | Raw HTTP-Redirect query bytes exercise percent decoding, bounded inflation and signed-query framing. |
-| | `metadataParsingCannotApproveAnUntrustedDescriptor` | Arbitrary XML either stays untrusted or yields bounded, locally parsed IdP metadata. The accepted-result oracle checks certificate count and size, entity ID and scope bounds, and HTTPS endpoint host, user-info and fragment constraints. |
+| `SamlFuzzTests` | `postBindingKeepsRawOctetsAndFixedRejections` | Raw HTTP-POST form bytes never release XML before exact form and Base64 parsing. A claimed issuer is bounded text from XML that the hardened parser accepts. |
+| | `redirectBindingKeepsRawOctetsAndBoundedInflation` | Raw HTTP-Redirect query bytes exercise percent decoding, bounded inflation and signed-query framing. The claimed issuer has the same checks. |
+| | `metadataParsingCannotApproveAnUntrustedDescriptor` | Arbitrary XML either stays untrusted or yields bounded, locally parsed IdP metadata. Each input is parsed as one entity and as a group searched for a fixed entity ID. The accepted-result oracle checks certificate count and size, entity ID and scope bounds, HTTPS endpoint host, user-info and fragment constraints, and that only a signing key can stop the metadata from building a connection. |
 | | `xmlParserAndWalkerRejectAmbiguousDocuments` | Arbitrary SAML XML cannot smuggle duplicate IDs through the single parser and response walker. |
 | | `signedAndEncryptedResponsesNeverReleaseMutatedIdentity` | Structure-aware changes to signed and encrypted responses: unsigned wrapping content, signed-field edits and encrypted carriers cannot change the released identity. |
 | | `encryptedCiphertextChangesCannotReleaseIdentity` | Byte changes to GCM encrypted-data and wrapped-key ciphertext cannot release a claimed identity. |
@@ -163,7 +174,9 @@ All six `SamlFuzzTests` targets have curated seeds under
 `com/revetsec/saml/SamlFuzzTestsInputs`, including accepted binding and metadata documents, XML
 ambiguity cases and encrypted-carrier boundaries. The metadata corpus includes
 `certificate-size-limit.xml`, a valid IdP descriptor with the certificate-only 24,576-byte DER
-fixture (exactly 32,768 Base64 characters).
+fixture (exactly 32,768 Base64 characters), `nested-groups.xml`, where the entity sits in a group
+inside another group, `dropped-logout.xml`, where unusable logout endpoints are dropped, and
+`six-hundred-scopes.xml`, which lists 600 identifier scopes.
 
 The logout targets use a fresh replay cache for each trial. For the two POST targets, structured
 seed bytes select the case, the mutation (0 original, 1 duplicate message, 2 signature edit) and
@@ -177,12 +190,15 @@ calls a network service.
 |---|---|---|
 | `WebAuthnFuzzTests` (`internal.webauthn`) | `noneAttestationAcceptsOnlyTheExactBoundedCarrier` | Raw CBOR and bounded `none` attestation carriers built in both member orders: authenticator data is copied, and missing, non-minimal, indefinite, nonempty-statement, truncated and trailing forms are rejected. A carrier is never a proof. |
 | | `clientDataBindsTheExactBrowserContext` | Derives fresh challenge bytes from each input and checks exact browser client-data binding for registration and authentication; altered type, origin, challenge, cross-origin and duplicate-key fields are rejected. |
+| | `importedKeyMembersAreOnlyReordered` | Reading the stored COSE key of an import only puts its members in canonical order: the bytes stay the same, a second pass changes nothing, and repeated members, truncated or trailing input and every other form are rejected. A browser must still send the canonical order. |
 | `WebAuthnCeremonyFuzzTests` (`webauthn`) | `registrationRejectsChangedBrowserEvidenceWithoutConsumingTheValidCeremony` | A rejected registration cannot consume the challenge or create a credential proof; the original ceremony stays usable and a confirmed success is single-use. |
-| | `assertionBindsTheSignedInputsAndAuthoritativeCredentialState` | A changed assertion releases no proof. Replay, a stale nonzero signature counter, the account-pinned reauthentication purpose, a pending assertion after server-side credential removal, and permanent reservation of the removed credential ID are all checked. |
+| | `assertionBindsTheSignedInputsAndAuthoritativeCredentialState` | A changed assertion releases no proof. Replay, a stale nonzero signature counter, the refusal to complete a reauthentication as a sign-in, the account-pinned purpose, a pending assertion after server-side credential removal, and permanent reservation of the removed credential ID are all checked. |
 | | `allSupportedAlgorithmsBindTheCommittedKeyAndExactSignedBytes` | Selects ES256, Ed25519 or RS256 and builds the COSE public key from a JDK-generated test key. An incorrect reported algorithm is rejected before enrollment is accepted, a correctly encoded signature over different client-data bytes is rejected before the exact signed assertion is accepted, and replay is then rejected. |
+| | `eachCeremonyKindAcceptsOnlyItsOwnResponsesAndCredentials` | Registers in one of the three modes with any user-presence and user-verification flags, then offers a correctly signed response to one ceremony through one completion method. The second factor after a passkey sign-in also gets that same passkey. An independent rule table decides whether it may succeed. |
 | | `checkedReauthenticationPreservesEntryContextAndEffectClasses` | Runs real enrollment and completion through the checked facade, distinguishes all five result leaves, exact callback and effect counts, all six proof fields and deterministic entry-account mutation. |
 | `TotpFuzzTests` (`totp`) | `changedRecoveryCodeNeverConsumesTheValidCode` | A changed copy of a newly issued recovery code is rejected, the unchanged control still succeeds, and replay fails. |
 | | `malformedTotpCodeNeverConsumesTheValidStep` | A changed six-digit TOTP code is rejected, the unchanged control still succeeds, and replay fails. |
+| | `importedSecretTextAgreesWithAnIndependentReader` | The Base32 text of an imported secret is read exactly as an independent reader reads it. The secret imports once, its text form names the same factor, and one changed bit is refused. |
 
 The ceremony targets use the public relying-party API and its bounded in-memory store, and build
 ordinary browser JSON. The registration and assertion targets sign with an Ed25519 key generated
@@ -509,22 +525,22 @@ Surefire names:
 - **JOSE tokens** (the compact and JwtValidator targets): every spelling of `none` with empty and
   non-empty signatures; `rs256`, `ES256K`, `RSA-OAEP` and a numeric `alg`; the JSON
   serialization; five, four and two segments; an empty header; padding, the standard alphabet, a
-  4n + 1 segment, non-canonical trailing bits and a space; `crit`, `b64`, `zip`, `jku` (the
-  configured URI), `jwk`, `x5u`, an ignored `x5c` and `cty`; `typ` of another profile, with a
+  4n + 1 segment, non-canonical trailing bits and a space; `crit`, `b64`, `zip`, `jwk`, `cty`,
+  and the ignored `jku` (the configured URI), `x5u` and `x5c`; `typ` of another profile, with a
   parameter, or a number; `kid` empty, of 257 characters, or a number; a duplicate `alg`, a
   byte-order mark and invalid UTF-8; RS256, PS256 and ES256 signatures of impossible lengths with
   an unknown `kid`, which must fail before key selection; and the RFC 7515 appendix A and RFC 8037
   appendix A.4 examples. The compact target also has tokens of exactly 64 and 65 characters for
   its 64-character limit.
 - **JOSE headers** (the header target): each P4 to P8 rejection, and five headers that each hold
-  every rejection from one step on (from `b64`, `zip`, the key references, `typ` and `cty`), so
+  every rejection from one step on (from `b64`, `zip`, `jwk`, `typ` and `cty`), so
   that the replay pins the order of P5 to P8; `typ` spellings (lower case, `application/`,
   parameters, two slashes, empty, non-ASCII, the Kelvin sign), `kid` at 256 and 257 UTF-16 code
   units, in surrogate pairs too, and with control and bidirectional characters, a byte-order mark
   and a lone surrogate.
 - **JWK Sets:** each document failure (`keys` missing, null, not an array, an element that is not
-  an object, a duplicate `keys` member, more elements than the tight limit, and 101 keys against
-  the default limit of 100, next to 100 keys), each skip reason in a small document, `kid` values
+  an object, a duplicate `keys` member, more elements than the tight limit, and 501 keys against
+  the default limit of 500, next to 500 keys), each skip reason in a small document, `kid` values
   that `Jwk.toString` must escape, and the RFC 7515 appendix A, RFC 7517 appendix A.1 and
   RFC 8037 appendix A.2 public keys.
 - **ECDSA:** empty, all-zero, all-ones and single-bit signatures of each curve's length, and two
@@ -538,6 +554,9 @@ Surefire names:
 - **Signing programs** (the second JwtValidator target): each algorithm and damage kind, claim
   types and time boundaries, `cnf`, the Entra template with a lowercase and an uppercase `tid`,
   and a bare header, which the target signs with the key its `kid` names.
+- **Identity assertions:** three control characters and then a claims document, so each seed reads
+  as text. `000` selects the valid type, an issuer with one customer and the right signer. File
+  names say what differs from `minimal`. The target's clock never moves.
 
 **`FuzzedDataProvider` seeds.** The JSON model factory target and the sealer's seal target read
 `FuzzedDataProvider` construction programs, not documents, so their seeds are programs chosen to
@@ -574,6 +593,7 @@ meaning. Files at the top of `fuzz/` sit next to this README; the others are und
 |---|---|---|
 | `oidc/oidc-seeds.sha256` | `OidcFuzzTests` | `FuzzSeedProvenanceTests` |
 | `oauth/resource-server-seeds.sha256` | `ResourceServerFuzzTests` | `FuzzSeedProvenanceTests` (complete path set and bytes) |
+| `oauth/workload-identity-seeds.sha256` | `WorkloadIdentityFuzzTests` | `FuzzSeedProvenanceTests` (complete path set and bytes) |
 | `m6-seeds.sha256`, with controls and meanings in `fuzz/m6-semantic-seeds.json` | `JwsSignerFuzzTests`, `ClientAssertionFuzzTests`, `EntraIssuerFuzzTests` | `FuzzSeedProvenanceTests` (the `.sha256` file) |
 | `fuzz/as1-semantic-seeds.json` | `IssuerIngressFuzzTests`, `IssuerCodeFuzzTests` | `FuzzSeedProvenanceTests` |
 | `fuzz/as1-g2-semantic-seeds.json` | `CimdFuzzTests`, `IssuerStoreFuzzTests` | `FuzzSeedProvenanceTests` |

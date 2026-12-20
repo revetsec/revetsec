@@ -1,0 +1,54 @@
+{
+  "client": "OidcClient",
+  "issuer": "https://idp.example",
+  "idTokenSigningAlgorithms": ["RS256"],
+  "clientAuthentication": "client_secret_basic",
+  "responses": [
+    {
+      "url": "https://idp.example/.well-known/openid-configuration",
+      "status": 200,
+      "contentType": "application/json",
+      "body": {
+        "issuer": "https://idp.example",
+        "authorization_endpoint": "https://idp.example/authorize",
+        "token_endpoint": "https://idp.example/token",
+        "jwks_uri": "https://idp.example/jwks",
+        "response_types_supported": ["code", "code id_token"],
+        "subject_types_supported": ["public", "pairwise"],
+        "id_token_signing_alg_values_supported": [
+          "none",
+          "HS256",
+          "RS256",
+          "RS512",
+          "ES256",
+          "ES512",
+          "ES512",
+          "PS256",
+          "PS512"
+        ],
+        "userinfo_signing_alg_values_supported": [
+          "HS256",
+          "RS256",
+          "RS512",
+          "ES256",
+          "ES512",
+          "ES512",
+          "PS256",
+          "PS512"
+        ],
+        "token_endpoint_auth_signing_alg_values_supported": [
+          "HS256",
+          "RS256",
+          "RS512",
+          "ES256",
+          "ES512",
+          "ES512",
+          "PS256",
+          "PS512"
+        ],
+        "token_endpoint_auth_methods_supported": ["client_secret_basic", "private_key_jwt"],
+        "code_challenge_methods_supported": ["S256"]
+      }
+    }
+  ]
+}

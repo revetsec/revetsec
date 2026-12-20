@@ -237,15 +237,19 @@ final class WebAuthnRecordCodecV2Tests {
 		WebAuthnStoreKey index = WebAuthnStoreKey.forAccountCredentialIndex(NS, RP, HANDLE);
 		byte[] unordered = index(HANDLE, List.of(new byte[] {2}, new byte[] {1}));
 		byte[] duplicate = index(HANDLE, List.of(new byte[] {1}, new byte[] {1}));
-		for (byte[] invalid : List.of(unordered, duplicate, changed(index(HANDLE, List.of()), 2, 65)))
+		for (byte[] invalid : List.of(unordered, duplicate, changed(index(HANDLE, List.of()), 2, 65),
+				changed(index(HANDLE, List.of()), 0, 1), changed(index(HANDLE, List.of()), 0, 3),
+				changed(index(HANDLE, List.of(new byte[] {1})), 5 + HANDLE.length, 64)))
 			assertThrows(WebAuthnRecordException.class, () -> WebAuthnRecordPayloadV2.entity(index, NOW, invalid));
 		byte[] publicKey = edKey(KeyPairGenerator.getInstance("Ed25519").generateKeyPair());
 		for (byte[] invalid : List.of(active(ID, HANDLE, publicKey, -7, 1, 0),
-				active(ID, HANDLE, publicKey, -8, 1, 2), active(ID, HANDLE, publicKey, -8, 1, 8),
+				active(ID, HANDLE, publicKey, -8, 1, 2), active(ID, HANDLE, publicKey, -8, 1, 17),
+				active(ID, HANDLE, publicKey, -8, 1, 18), active(ID, HANDLE, publicKey, -8, 1, 32),
+				changed(active(ID, HANDLE, publicKey, -8, 1, 4), 0, 3), changed(active(ID, HANDLE, publicKey, -8, 1, 4), 0, 5),
 				active(ID, HANDLE, new byte[] {0}, -8, 1, 0)))
 			assertThrows(WebAuthnRecordException.class, () -> WebAuthnRecordPayloadV2.entity(CREDENTIAL, NOW, invalid));
-		for (int flags = 0; flags < 8; flags++) {
-			if (flags == 2 || flags == 6) continue;
+		for (int flags = 0; flags < 16; flags++) {
+			if ((flags & 3) == 2) continue;
 			byte[] valid = active(ID, HANDLE, publicKey, -8, 1, flags);
 			assertEquals(12 + valid.length, WebAuthnRecordPayloadV2.entity(CREDENTIAL, NOW, valid).length);
 		}
@@ -261,6 +265,77 @@ final class WebAuthnRecordCodecV2Tests {
 		for (byte[] invalid : List.of(changed(valid, 0, 2), changed(valid, 1, 2), changed(valid, 2, 0),
 				changedInt(valid, 107, 1_000_000_000), Arrays.copyOf(valid, valid.length + 1), changed(valid, valid.length - 1, ' ')))
 			assertThrows(WebAuthnRecordException.class, () -> WebAuthnRecordPayloadV2.entity(ceremony.key(), NOW, invalid));
+	}
+
+	@Test void bothReadersAcceptTheSameCeremonyKindsAndAccountBindings() throws Exception {
+		var key = WebAuthnStoreKey.forCeremony(NS, RP, bytes(1));
+		var records = new WebAuthnRecordCodec(sealer("k", 3_800));
+		var ceremonies = new WebAuthnCeremonyRecordCodec(NS, RP, records);
+		var expected = List.of(WebAuthnCeremonyState.Kind.REGISTRATION, WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION,
+				WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION, WebAuthnCeremonyState.Kind.UPGRADE_REGISTRATION,
+				WebAuthnCeremonyState.Kind.SECURITY_KEY_REGISTRATION, WebAuthnCeremonyState.Kind.SECOND_FACTOR,
+				WebAuthnCeremonyState.Kind.SECOND_FACTOR_AFTER_PASSKEY);
+		assertEquals(Set.of(WebAuthnCeremonyState.Kind.values()), Set.copyOf(expected));
+		for (int code = 0; code < 256; code++)
+			for (byte[] handle : List.of(new byte[0], HANDLE))
+				for (String purpose : List.of("", "transfer")) {
+					byte[] payload = ceremony(code, handle, purpose);
+					boolean valid = code >= 1 && code <= 7 && (code == 2) == (handle.length == 0) && (code == 3) == !purpose.isEmpty();
+					String input = code + "/" + handle.length + "/" + purpose;
+					byte[] sealed = WebAuthnTestPayloads.seal(key, payload, NOW.plusSeconds(60), NOW);
+					if (!valid) {
+						assertThrows(WebAuthnRecordException.class, () -> WebAuthnRecordPayloadV2.entity(key, NOW, payload), input);
+						assertThrows(WebAuthnRecordException.class, () -> ceremonies.decode(key, sealed, CLOCK), input);
+						continue;
+					}
+					WebAuthnRecordPayloadV2.entity(key, NOW, payload);
+					WebAuthnCeremonyState state = ceremonies.decode(key, sealed, CLOCK);
+					assertEquals(expected.get(code - 1), state.kind());
+					assertArrayEquals(payload, records.openAdmitted(key, ceremonies.encode(state, NOW).sealedBytes(), CLOCK));
+				}
+	}
+
+	@Test void bothReadersAcceptTheSameCredentialFlags() throws Exception {
+		byte[] publicKey = edKey(KeyPairGenerator.getInstance("Ed25519").generateKeyPair());
+		var credentials = new WebAuthnCredentialRecordCodec(NS, RP, new WebAuthnRecordCodec(sealer("k", 3_800)));
+		for (int flags = 0; flags < 256; flags++) {
+			byte[] payload = active(ID, HANDLE, publicKey, -8, 1, flags);
+			byte[] sealed = WebAuthnTestPayloads.seal(CREDENTIAL, payload, PERMANENT, NOW);
+			// Bit 16 says that backup eligibility is unknown, so it excludes both backup facts.
+			if (flags > 31 || (flags & 3) == 2 || ((flags & 16) != 0 && (flags & 3) != 0)) {
+				assertThrows(WebAuthnRecordException.class, () -> WebAuthnRecordPayloadV2.entity(CREDENTIAL, NOW, payload));
+				assertThrows(WebAuthnRecordException.class, () -> credentials.decode(CREDENTIAL, sealed, CLOCK), "flags " + flags);
+				continue;
+			}
+			WebAuthnRecordPayloadV2.entity(CREDENTIAL, NOW, payload);
+			for (var state : List.of(credentials.decode(CREDENTIAL, sealed, CLOCK), credentials.decode(CREDENTIAL,
+					credentials.encode(credentials.decode(CREDENTIAL, sealed, CLOCK), NOW).sealedBytes(), CLOCK))) {
+				assertEquals((flags & 16) == 0, state.backupEligibilityKnown());
+				assertEquals((flags & 1) != 0, state.backupEligible());
+				assertEquals((flags & 2) != 0, state.backedUp());
+				assertEquals((flags & 4) != 0, state.userVerificationEstablished());
+				assertEquals((flags & 8) != 0, state.secondFactorOnly(), "A second-factor key stays one through the record");
+			}
+		}
+	}
+
+	@Test void bothReadersAcceptTheSameTransports() throws Exception {
+		var key = WebAuthnStoreKey.forAccountCredentialIndex(NS, RP, HANDLE);
+		var indexes = new WebAuthnCredentialIndex(NS, RP, new WebAuthnRecordCodec(sealer("k", 3_800)));
+		for (int transports = 0; transports < 256; transports++) {
+			byte[] payload = changed(index(HANDLE, List.of(ID)), 5 + HANDLE.length, transports);
+			byte[] sealed = WebAuthnTestPayloads.seal(key, payload, PERMANENT, NOW);
+			if (transports > 63) {
+				assertThrows(WebAuthnRecordException.class, () -> WebAuthnRecordPayloadV2.entity(key, NOW, payload));
+				assertThrows(WebAuthnRecordException.class, () -> indexes.decode(key, sealed, CLOCK), "transports " + transports);
+				continue;
+			}
+			WebAuthnRecordPayloadV2.entity(key, NOW, payload);
+			var entry = indexes.decode(key, sealed, CLOCK).entries().get(0);
+			assertEquals(transports, entry.transports());
+			assertEquals(Integer.bitCount(transports), WebAuthnTransports.names(transports).size());
+			assertEquals(transports, WebAuthnTransports.fromNames(WebAuthnTransports.names(transports)));
+		}
 	}
 
 	@Test void recordEnvelopeTamperingAndCrossChunkSplicingFailClosed() throws Exception {
@@ -299,9 +374,9 @@ final class WebAuthnRecordCodecV2Tests {
 		for (int i = 0; i < 64; i++) { byte[] id = pattern(1_023); id[0] = (byte) i; ids.add(id); }
 		WebAuthnStoreKey key = WebAuthnStoreKey.forAccountCredentialIndex(NS, RP, handle);
 		byte[] payload = WebAuthnRecordPayloadV2.entity(key, NOW, index(handle, ids));
-		assertEquals(65_679, payload.length);
+		assertEquals(65_743, payload.length);
 		try (var decoded = codec.openRecord(key, codec.seal(key, payload, PERMANENT), CLOCK)) {
-			assertEquals(65_667, decoded.innerPayload().length);
+			assertEquals(65_731, decoded.innerPayload().length);
 		}
 	}
 
@@ -339,7 +414,7 @@ final class WebAuthnRecordCodecV2Tests {
 	private static int unsignedShort(byte @NonNull [] bytes, int offset) { return ((bytes[offset] & 0xff) << 8) | (bytes[offset + 1] & 0xff); }
 	private static byte @NonNull [] revoked(byte @NonNull [] id, byte @NonNull [] handle) { return ByteBuffer.allocate(4 + id.length + handle.length).put((byte) 2).putShort((short) id.length).put((byte) handle.length).put(id).put(handle).array(); }
 	private static byte @NonNull [] active(byte @NonNull [] id, byte @NonNull [] handle, byte @NonNull [] key, int algorithm, long counter, int flags) {
-		return ByteBuffer.allocate(29 + id.length + handle.length + key.length).put((byte) 3).putShort((short) algorithm)
+		return ByteBuffer.allocate(29 + id.length + handle.length + key.length).put((byte) 4).putShort((short) algorithm)
 				.putInt((int) counter).put((byte) flags).put(new byte[16]).putShort((short) id.length).put((byte) handle.length)
 				.putShort((short) key.length).put(id).put(handle).put(key).array();
 	}
@@ -348,10 +423,18 @@ final class WebAuthnRecordCodecV2Tests {
 		return ByteBuffer.allocate(13 + id.length + handle.length + key.length).put((byte) 1).putShort((short) algorithm)
 				.putInt((int) counter).put((byte) flags).putShort((short) id.length).put((byte) handle.length).putShort((short) key.length).put(id).put(handle).put(key).array();
 	}
+	private static byte @NonNull [] ceremony(int kind, byte @NonNull [] handle, @NonNull String purpose) {
+		byte[] origin = ("https://" + RP).getBytes(StandardCharsets.US_ASCII);
+		return ByteBuffer.allocate(128 + handle.length + purpose.length() + origin.length).put((byte) 1).put((byte) 0)
+				.put((byte) kind).put(bytes(1)).put(bytes(2)).put(bytes(3)).putLong(NOW.getEpochSecond()).putInt(NOW.getNano())
+				.putLong(NOW.getEpochSecond() + 60).putInt(NOW.getNano()).put((byte) handle.length).put((byte) purpose.length())
+				.put((byte) 1).put(handle).put(purpose.getBytes(StandardCharsets.US_ASCII)).putShort((short) origin.length)
+				.put(origin).array();
+	}
 	private static byte @NonNull [] index(byte @NonNull [] handle, @NonNull List<byte @NonNull []> ids) {
-		int size = 3 + handle.length; for (byte[] id : ids) size += 2 + id.length;
-		ByteBuffer writer = ByteBuffer.allocate(size).put((byte) 1).put((byte) handle.length).put((byte) ids.size()).put(handle);
-		for (byte[] id : ids) writer.putShort((short) id.length).put(id); return writer.array();
+		int size = 3 + handle.length; for (byte[] id : ids) size += 3 + id.length;
+		ByteBuffer writer = ByteBuffer.allocate(size).put((byte) 2).put((byte) handle.length).put((byte) ids.size()).put(handle);
+		for (byte[] id : ids) writer.putShort((short) id.length).put((byte) 0).put(id); return writer.array();
 	}
 	private static byte @NonNull [] edKey(@NonNull KeyPair pair) {
 		byte[] spki = pair.getPublic().getEncoded();

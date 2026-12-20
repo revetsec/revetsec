@@ -72,6 +72,7 @@ public interface OidcObserver extends OAuthObserver {
 	default void didFetchUserInfo(@NonNull Boolean signed) { }
 	/**
 	 * Called when refresh profile/continuity checks reject. No endpoint credential or rejected claim is passed.
+	 * A check that could not be finished ({@link OidcRefreshResult.Unverified}) is not a rejection and is not reported here.
 	 * @param exception fixed-message rejection
 	 * @since 1.0.0
 	 */

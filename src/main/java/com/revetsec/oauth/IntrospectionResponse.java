@@ -82,6 +82,7 @@ final class IntrospectionResponse {
 			List<String> audience = audiences(claims.getMembers().get("aud"));
 			String issuer = text(claims, "iss"), subject = text(claims, "sub"), client = text(claims, "client_id");
 			text(claims, "token_type");
+			// RFC 7662 section 2.2 defines scope as one string, so the array form of a JWT is malformed here.
 			if (claims.getMembers().containsKey("scope") && !(claims.getMembers().get("scope") instanceof JsonString))
 				throw malformed();
 			return new IntrospectionResponse(claims, true, audience, issuer, subject, client, date(claims, "exp"), date(claims, "iat"), date(claims, "nbf"));
@@ -139,6 +140,19 @@ final class IntrospectionResponse {
 	}
 
 	@NonNull VerifiedAccessToken validate(@NonNull String issuer, @NonNull Set<@NonNull String> expected, @NonNull Set<@NonNull String> required, @NonNull Instant now, @NonNull Duration skew) {
+		requireProfile(issuer, expected, required, now, skew);
+		if (this.claims.getMembers().containsKey("cnf"))
+			throw rejected(AccessTokenValidationException.Reason.CONFIRMATION_NOT_VERIFIED);
+		return new VerifiedAccessToken(issuer, this.subject, this.clientId, scopes("Bearer"), this.audiences, this.expires, this.claims);
+	}
+
+	/** DPoP only: the same checks, with cnf left to the caller and a token_type of DPoP (RFC 9449 section 6.2). */
+	@NonNull DpopBoundAccessToken validateDpopBound(@NonNull String issuer, @NonNull Set<@NonNull String> expected, @NonNull Set<@NonNull String> required, @NonNull Instant now, @NonNull Duration skew) {
+		requireProfile(issuer, expected, required, now, skew);
+		return new DpopBoundAccessToken(issuer, this.subject, this.clientId, scopes("DPoP"), this.audiences, this.expires, this.claims);
+	}
+
+	private void requireProfile(@NonNull String issuer, @NonNull Set<@NonNull String> expected, @NonNull Set<@NonNull String> required, @NonNull Instant now, @NonNull Duration skew) {
 		if (!this.active)
 			throw rejected(AccessTokenValidationException.Reason.INACTIVE);
 		if (this.audiences.isEmpty())
@@ -154,13 +168,13 @@ final class IntrospectionResponse {
 		if (this.notBefore != null && this.notBefore.isAfter(now) && Duration.between(now, this.notBefore).compareTo(skew) > 0)
 			throw rejected(AccessTokenValidationException.Reason.NOT_YET_VALID);
 		AccessTokenClaims.required(this.claims, required);
-		if (this.claims.getMembers().containsKey("cnf"))
-			throw rejected(AccessTokenValidationException.Reason.CONFIRMATION_NOT_VERIFIED);
+	}
+
+	private @NonNull Set<@NonNull String> scopes(@NonNull String tokenType) {
 		String type = text(this.claims, "token_type");
-		if (type != null && !type.equalsIgnoreCase("Bearer"))
+		if (type != null && !type.equalsIgnoreCase(tokenType))
 			throw rejected(AccessTokenValidationException.Reason.TOKEN_TYPE_INVALID);
-		Set<String> scopes = AccessTokenClaims.scopes(this.claims.getMembers().get("scope"), false);
-		return new VerifiedAccessToken(issuer, this.subject, this.clientId, scopes, this.audiences, this.expires, this.claims);
+		return AccessTokenClaims.scopes(this.claims.getMembers().get("scope"), false);
 	}
 
 	private static @NonNull AccessTokenValidationException rejected(AccessTokenValidationException.@NonNull Reason reason) {

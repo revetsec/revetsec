@@ -1,0 +1,10 @@
+{
+  "grant": "authorization_code",
+  "requestedScopes": ["repo", "gist"],
+  "response": {
+    "status": 200,
+    "contentType": "application/json; charset=utf-8",
+    "body": {"access_token": "sample-access-token", "scope": "repo,gist", "token_type": "bearer"}
+  },
+  "grantedScopes": ["repo,gist"]
+}

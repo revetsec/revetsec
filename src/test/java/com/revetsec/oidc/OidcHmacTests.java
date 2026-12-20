@@ -152,11 +152,12 @@ final class OidcHmacTests {
 	@NonNull Stream<@NonNull DynamicTest> rsaDerPemAndJwkBytesAreNeverHmacKeys() {
 		return Stream.of("der","pem","jwk").map(encoding->DynamicTest.dynamicTest(encoding,()->{
 			try(TestHttpsServer server=TestHttpsServer.start()) {
+				publishKey(server,"key");
 				OidcClient client=builder(server,JwsAlgorithm.HS256).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.RS256,JwsAlgorithm.HS256)).build();AuthorizationRedirect redirect=client.beginAuthentication();Map<String,String> claims=claims(server);claims.put("nonce",JsonText.string(nonce(redirect)));
 				var fixture=TestJwk.Fixture.IDP_SIGNING_RSA_2048;
 				byte[] key=switch(encoding){case "der"->fixture.getPublicKey().getEncoded();case "pem"->("-----BEGIN PUBLIC KEY-----\n"+Base64.getEncoder().encodeToString(fixture.getPublicKey().getEncoded())+"\n-----END PUBLIC KEY-----").getBytes(StandardCharsets.UTF_8);default->TestJwk.withFixture(fixture).toKeySetJson().getBytes(StandardCharsets.UTF_8);};
 				String compact=TestJws.withAlgorithm(Algorithm.HS256).payload(JsonText.object(new ArrayList<>(claims.entrySet()))).sign(key);respond(server,compact);
-				OidcAuthenticationResult.RejectedIdToken failure=assertInstanceOf(OidcAuthenticationResult.RejectedIdToken.class, complete(client,redirect));assertEquals(OidcValidationException.Reason.ID_TOKEN_SIGNATURE_INVALID,failure.getReason());assertSafe(failure,compact);assertEquals(0,server.getHitCount("/jwks"));
+				OidcAuthenticationResult.RejectedIdToken failure=assertInstanceOf(OidcAuthenticationResult.RejectedIdToken.class, complete(client,redirect));assertEquals(OidcValidationException.Reason.ID_TOKEN_SIGNATURE_INVALID,failure.getReason());assertSafe(failure,compact);
 			}
 		}));
 	}
@@ -166,6 +167,7 @@ final class OidcHmacTests {
 		try(TestHttpsServer server=TestHttpsServer.start()) {
 			AtomicInteger used=new AtomicInteger();OidcClient client=builder(server,JwsAlgorithm.HS256).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.RS256,JwsAlgorithm.HS256)).jwksSource(keys()).observer(new OidcObserver(){@Override public void didUseCompatibilityMode(@NonNull OidcCompatibilityMode mode){used.incrementAndGet();}}).build();
 			AuthorizationRedirect redirect=client.beginAuthentication();Map<String,String> claims=claims(server);claims.put("nonce",JsonText.string(nonce(redirect)));respond(server,TestJws.withAlgorithm(Algorithm.RS256).kid("key").payload(JsonText.object(new ArrayList<>(claims.entrySet()))).sign(TestJwk.Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()));assertEquals(SUBJECT,assertInstanceOf(OidcAuthenticationResult.Succeeded.class, complete(client,redirect)).getAuthentication().getSubject());assertEquals(0,used.get());
+			publishKey(server,"key");
 			OidcClient defaults=builder(server,JwsAlgorithm.HS256).idTokenSigningAlgorithms(null).clientAuthentication(ClientAuthentication.noneInstance()).build();AuthorizationRedirect pending=defaults.beginAuthentication();claims.put("nonce",JsonText.string(nonce(pending)));respond(server,sign(JwsAlgorithm.HS256,claims,SECRET));assertEquals(OidcValidationException.Reason.ALGORITHM_NOT_ALLOWED,assertInstanceOf(OidcAuthenticationResult.RejectedIdToken.class, complete(defaults,pending)).getReason());
 			for(JwsAlgorithm hmac:List.of(JwsAlgorithm.HS256,JwsAlgorithm.HS384,JwsAlgorithm.HS512))assertThrows(IllegalArgumentException.class,()->JwtValidator.withIssuer(server.getBaseUri().toString()).expectedAudiences(Set.of("client")).jwksSource(keys()).allowedAlgorithms(Set.of(hmac)).build());
 		}
@@ -179,7 +181,7 @@ final class OidcHmacTests {
 			OidcClient client=OidcClient.withIssuer(server.getBaseUri().toString()).clientId("client").redirectUri(CALLBACK).clock(CLOCK).httpClient(TestTls.httpClient()).clientAuthentication(ClientAuthentication.fromClientSecretBasic(SECRET)).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.HS256)).compatibility(Set.of(OidcCompatibilityMode.HMAC_ID_TOKENS)).build();client.warmUp();assertEquals(1,server.getHitCount("/.well-known/openid-configuration"));assertEquals(0,server.getHitCount("/jwks"));
 			AuthorizationRedirect redirect=client.beginAuthentication();Map<String,String> claims=claims(server);claims.put("nonce",JsonText.string(nonce(redirect)));respond(server,sign(JwsAlgorithm.HS256,claims,SECRET));assertEquals(SUBJECT,assertInstanceOf(OidcAuthenticationResult.Succeeded.class, complete(client,redirect)).getAuthentication().getSubject());
 			OidcClient unsupported=OidcClient.withIssuer(server.getBaseUri().toString()).clientId("client").redirectUri(CALLBACK).httpClient(TestTls.httpClient()).clientAuthentication(ClientAuthentication.fromClientSecretBasic(SECRET)).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.HS512)).compatibility(Set.of(OidcCompatibilityMode.HMAC_ID_TOKENS)).build();
-			assertEquals(OAuthException.Reason.METADATA_INVALID,assertThrows(OAuthException.class,unsupported::beginAuthentication).getReason());assertEquals(1,server.getHitCount("/token"));
+			assertEquals(OAuthException.Reason.ID_TOKEN_ALGORITHM_UNSUPPORTED,assertThrows(OAuthException.class,unsupported::beginAuthentication).getReason());assertEquals(1,server.getHitCount("/token"));
 			assertThrows(IllegalArgumentException.class,()->builder(server,JwsAlgorithm.HS256).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.HS256)).userInfoSignedResponseAlgorithm(JwsAlgorithm.HS256).build());
 		}
 	}
@@ -196,6 +198,8 @@ final class OidcHmacTests {
 						}
 					}
 				};
+				// The key set loaded before the token request lacks the token's key, so verification wants to refresh it.
+				publishKey(server, "other");
 				OidcClient client = builder(server, JwsAlgorithm.HS256).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.HS256, JwsAlgorithm.RS256))
 						.requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(1)).observer(slow).build();
 				AuthorizationRedirect redirect = client.beginAuthentication(); Map<String, String> c = claims(server); c.put("nonce", JsonText.string(nonce(redirect)));
@@ -207,14 +211,15 @@ final class OidcHmacTests {
 					OidcClient originalClient = builder(server, JwsAlgorithm.HS256).build();
 					AuthorizationRedirect originalRedirect = originalClient.beginAuthentication(); c.put("nonce", JsonText.string(nonce(originalRedirect)));
 					respond(server, sign(JwsAlgorithm.HS256, c, SECRET)); OidcAuthentication auth = assertInstanceOf(OidcAuthenticationResult.Succeeded.class, complete(originalClient, originalRedirect)).getAuthentication();
-					respond(server, compact); assertThrows(JwksUnavailableException.class,
-							() -> client.refreshResult(auth.getTokens().getRefreshToken().orElseThrow(), auth.getSessionReference()));
+					respond(server, compact); assertEquals(OidcRefreshResult.UnverifiedReason.SIGNING_KEY_UNAVAILABLE, assertInstanceOf(OidcRefreshResult.Unverified.class,
+							client.refreshResult(auth.getTokens().getRefreshToken().orElseThrow(), auth.getSessionReference())).getReason());
 				}
-				assertEquals(mode.equals("code") ? 1 : 2, server.getHitCount("/token")); assertEquals(0, server.getHitCount("/jwks"));
+				assertEquals(mode.equals("code") ? 1 : 2, server.getHitCount("/token")); assertEquals(1, server.getHitCount("/jwks"));
 			}
 		}));
 	}
 
+	private static void publishKey(@NonNull TestHttpsServer server,@NonNull String keyId){server.script("/jwks",TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJwks(TestJwk.withFixture(TestJwk.Fixture.IDP_SIGNING_RSA_2048).kid(keyId).alg("RS256").toKeySetJson())));}
 	private static int length(@NonNull JwsAlgorithm algorithm){return switch(algorithm){case HS256->32;case HS384->48;case HS512->64;default->throw new AssertionError();};}
 	private static OidcClient.@NonNull Builder builder(@NonNull TestHttpsServer server,@NonNull JwsAlgorithm algorithm){return OidcClient.withProviderMetadata(OidcProviderMetadata.withIssuer(server.getBaseUri().toString()).authorizationEndpoint(server.uri("/authorize")).tokenEndpoint(server.uri("/token")).jwksUri(server.uri("/jwks")).idTokenSigningAlgValuesSupported(Set.of("RS256","HS256","HS384","HS512")).build()).clientId("client").redirectUri(CALLBACK).clock(CLOCK).clockSkew(Duration.ZERO).httpClient(TestTls.httpClient()).clientAuthentication(ClientAuthentication.fromClientSecretPost(SECRET)).idTokenSigningAlgorithms(Set.of(algorithm)).compatibility(Set.of(OidcCompatibilityMode.HMAC_ID_TOKENS));}
 	private static @NonNull StaticJwksSource keys(){return StaticJwksSource.fromJwks(assertInstanceOf(JwksParseResult.Succeeded.class, Jwks.fromJsonResult(TestJwk.withFixture(TestJwk.Fixture.IDP_SIGNING_RSA_2048).kid("key").alg("RS256").toKeySetJson())).getJwks());}

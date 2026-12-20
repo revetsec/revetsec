@@ -19,6 +19,8 @@ package example.logout;
 import com.revetsec.BrowserBinding;
 import com.revetsec.BrowserRequestOriginPolicy;
 import com.revetsec.BrowserRequestOriginResult;
+import com.revetsec.StateSealer;
+import com.revetsec.StateUnsealResult;
 import com.revetsec.oidc.*;
 import com.revetsec.oauth.PendingAuthorizationSaveResult;
 import com.revetsec.oauth.PendingAuthorizationStore;
@@ -28,7 +30,6 @@ import javax.annotation.concurrent.ThreadSafe;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.Semaphore;
@@ -40,6 +41,10 @@ import static java.util.Objects.requireNonNull;
  * Authorize and close the local session atomically before any provider preparation. Never restore it on failure.
  * The application supplies current session/CSRF policy, trusted transport/peer context, protected hint storage and
  * a qualified confidential/integrity-protected atomic pending store. No arbitrary forwarding-header trust is used.
+ * <p>
+ * This handler keeps no state between the logout request and the provider's return. The browser binding travels sealed
+ * in the pending cookie, and the pending store consumes each record once. Instances that share the pending store and
+ * hold the same sealing keys can therefore serve either request, on any node and after a restart.
  */
 @ThreadSafe
 public final class LocalFirstLogout {
@@ -48,9 +53,18 @@ public final class LocalFirstLogout {
  /** Limit for all Cookie text. Other applications on this host add to it, so it exceeds the limit for other headers. */
  private static final int COOKIE_LIMIT=16_384;
  public enum Delivery { FORM_POST, GET_REDIRECT }
- public record Configuration(@NonNull URI origin,@NonNull Delivery delivery) {
+ /**
+  * Fixed startup settings. Browsers may apply form-action to every redirect that follows the provider form, so the form
+  * page always permits this origin and the provider's end-session origin. List in {@code redirectOrigins} any other HTTPS
+  * origin the provider sends the browser through on its way back. Never derive one from a request.
+  */
+ public record Configuration(@NonNull URI origin,@NonNull Delivery delivery,@NonNull Set<@NonNull URI> redirectOrigins) {
   public Configuration(@NonNull URI origin){this(origin,Delivery.FORM_POST);}
-  public Configuration {requireNonNull(origin);requireNonNull(delivery);if(!"https".equals(origin.getScheme())||origin.getHost()==null||origin.getRawUserInfo()!=null||origin.getRawQuery()!=null||origin.getRawFragment()!=null||!origin.getRawPath().isEmpty()||origin.getPort()==0||origin.getPort()>65535||origin.toASCIIString().length()>2048)throw new IllegalArgumentException("A fixed HTTPS origin is required");}
+  public Configuration(@NonNull URI origin,@NonNull Delivery delivery){this(origin,delivery,Set.of());}
+  public Configuration {requireNonNull(origin);requireNonNull(delivery);redirectOrigins=Set.copyOf(redirectOrigins);
+   if(redirectOrigins.size()>16||!redirectOrigins.stream().allMatch(Configuration::canonicalHttpsOrigin))throw new IllegalArgumentException("At most 16 exact HTTPS redirect origins are allowed");
+   if(!"https".equals(origin.getScheme())||origin.getHost()==null||origin.getRawUserInfo()!=null||origin.getRawQuery()!=null||origin.getRawFragment()!=null||!origin.getRawPath().isEmpty()||origin.getPort()==0||origin.getPort()>65535||origin.toASCIIString().length()>2048)throw new IllegalArgumentException("A fixed HTTPS origin is required");}
+  private static boolean canonicalHttpsOrigin(@NonNull URI origin){return "https".equals(origin.getScheme())&&origin.toASCIIString().length()<=256&&BrowserRequestOriginPolicy.originForEndpoint(origin).toASCIIString().equals(origin.toASCIIString());}
   public @NonNull URI callback(){return this.origin.resolve("/logout/callback");}
   @Override public @NonNull String toString(){return "Configuration{<redacted>}";}
  }
@@ -91,26 +105,25 @@ public final class LocalFirstLogout {
   @Override public byte @NonNull [] body(){return this.body.clone();}
   @Override public @NonNull String toString(){return "Reply{status="+this.status+", values=<redacted>}";}
  }
- private final @NonNull Configuration config;private final @NonNull BrowserRequestOriginPolicy browserOriginPolicy;private final @NonNull OidcClient client;private final @NonNull PendingAuthorizationStore pending;private final @NonNull Sessions sessions;private final @NonNull SecureRandom random;private final @NonNull LongSupplier nanoTime;private final @NonNull Semaphore work=new Semaphore(8);
- private final @NonNull Map<@NonNull String,@NonNull RetainedBinding> retainedBindings=new LinkedHashMap<>();
+ private final @NonNull Configuration config;private final @NonNull BrowserRequestOriginPolicy browserOriginPolicy;private final @NonNull OidcClient client;private final @NonNull PendingAuthorizationStore pending;private final @NonNull StateSealer sealer;private final @NonNull Sessions sessions;private final @NonNull LongSupplier nanoTime;private final @NonNull Semaphore work=new Semaphore(8);
  /**
   * The client must configure this origin's /logout/callback, a selected provider and a totalDeadline no greater
   * than three seconds. This handler retains its own original four-second budget. Configure bounded pending
   * capacity/expiry and a trusted protected session backend; in-memory fixtures are not a durable profile.
+  * Give every node the same pending store and a sealer that holds the same keys.
   */
- public LocalFirstLogout(@NonNull Configuration config,@NonNull OidcClient client,@NonNull PendingAuthorizationStore pending,@NonNull Sessions sessions){this(config,client,pending,sessions,new SecureRandom(),System::nanoTime);}
- LocalFirstLogout(@NonNull Configuration config,@NonNull OidcClient client,@NonNull PendingAuthorizationStore pending,@NonNull Sessions sessions,@NonNull SecureRandom random,@NonNull LongSupplier nanoTime){this.config=requireNonNull(config);this.browserOriginPolicy=BrowserRequestOriginPolicy.withAllowedOrigins(Set.of(config.origin())).build();this.client=requireNonNull(client);this.pending=requireNonNull(pending);this.sessions=requireNonNull(sessions);this.random=requireNonNull(random);this.nanoTime=requireNonNull(nanoTime);}
+ public LocalFirstLogout(@NonNull Configuration config,@NonNull OidcClient client,@NonNull PendingAuthorizationStore pending,@NonNull StateSealer sealer,@NonNull Sessions sessions){this(config,client,pending,sealer,sessions,System::nanoTime);}
+ LocalFirstLogout(@NonNull Configuration config,@NonNull OidcClient client,@NonNull PendingAuthorizationStore pending,@NonNull StateSealer sealer,@NonNull Sessions sessions,@NonNull LongSupplier nanoTime){this.config=requireNonNull(config);this.browserOriginPolicy=BrowserRequestOriginPolicy.withAllowedOrigins(Set.of(config.origin())).build();this.client=requireNonNull(client);this.pending=requireNonNull(pending);this.sealer=requireNonNull(sealer);this.sessions=requireNonNull(sessions);this.nanoTime=requireNonNull(nanoTime);}
  /** Invoke once with complete raw carrier values. No store, session or provider operation is automatically retried. */
  public @NonNull Reply handle(@NonNull Request request){
   boolean callback=request.path().equals("/logout/callback"),possibleClose=false,closed=false,acquired=false;Budget budget=new Budget(this.nanoTime);
   try {
    budget.check();if(!request.trustedHttps()||request.discarded()||!one(request,"host").equalsIgnoreCase(this.config.origin().getRawAuthority())||!values(request,"authorization").isEmpty())throw new Refused(400);
    if(!callback&&!request.path().equals("/logout"))throw new Refused(404);
-   if(request.body.length!=0)throw new Refused(400);
-   if(callback){if(!request.method().equals("GET"))throw new Refused(405);String handle=cookieValue(request,PENDING_COOKIE);if(handle==null||!token(handle))throw new Refused(400);if(!this.work.tryAcquire())throw new Refused(503);acquired=true;BrowserBinding binding=claimBinding(handle);if(binding==null)throw new Refused(400);OidcLogoutResult result=this.client.completeLogoutResult(request.rawQuery()==null?"":request.rawQuery(),PendingOidcLogoutSource.fromStore(this.pending,binding),this.config.callback());budget.check();return fixed(result instanceof OidcLogoutResult.Returned?200:400,result instanceof OidcLogoutResult.Returned?"Provider return correlated; provider-session termination is not confirmed.":"Logout return not accepted.",List.of(clear(PENDING_COOKIE)));}
+   if(callback){if(request.body.length!=0)throw new Refused(400);if(!request.method().equals("GET"))throw new Refused(405);BrowserBinding binding=openBinding(cookieValue(request,PENDING_COOKIE));if(!this.work.tryAcquire())throw new Refused(503);acquired=true;budget.check();OidcLogoutResult result=this.client.completeLogoutResult(request.rawQuery()==null?"":request.rawQuery(),PendingOidcLogoutSource.fromStore(this.pending,binding),this.config.callback());budget.check();return fixed(result instanceof OidcLogoutResult.Returned?200:400,result instanceof OidcLogoutResult.Returned?"Provider return correlated; provider-session termination is not confirmed.":"Logout return not accepted.",List.of(clear(PENDING_COOKIE)));}
    if(!request.method().equals("POST"))throw new Refused(405);if(request.rawQuery()!=null)throw new Refused(400);if(!(this.browserOriginPolicy.checkResult(request.method(),values(request,"sec-fetch-site"),values(request,"origin")) instanceof BrowserRequestOriginResult.Allowed))throw new Refused(403);
-   List<String> contentTypes=values(request,"content-type");if(contentTypes.size()>1||contentTypes.size()==1&&!contentTypes.get(0).equalsIgnoreCase("application/x-www-form-urlencoded"))throw new Refused(415);
-   String session=cookieValue(request,SESSION_COOKIE),csrf=one(request,"x-csrf-token");if(session==null||!token(session)||!token(csrf))throw new Refused(403);
+   List<String> contentTypes=values(request,"content-type");if(contentTypes.size()>1||contentTypes.isEmpty()&&request.body.length!=0||contentTypes.size()==1&&!contentTypes.get(0).equalsIgnoreCase("application/x-www-form-urlencoded"))throw new Refused(415);
+   String session=cookieValue(request,SESSION_COOKIE),csrf=csrf(request);if(session==null||!token(session)||!token(csrf))throw new Refused(403);
    if(!this.work.tryAcquire())throw new Refused(503);acquired=true;budget.check();possibleClose=true;CloseResult outcome=this.sessions.closeAuthorized(session,csrf,budget.remaining());
    if(outcome instanceof Denied){possibleClose=false;budget.check();throw new Refused(403);}if(!(outcome instanceof Detached detached))throw new Refused(503);closed=true;budget.check();
    OidcLogoutRequest prepared=this.client.beginLogout(detached.original(),detached.hint());budget.check();return retainAndPrepare(prepared,budget);
@@ -121,26 +134,33 @@ public final class LocalFirstLogout {
  }
  /** A carrier that rejects malformed/oversized raw input still clears pending state on the fixed callback. */
  public @NonNull Reply rejectCarrierRequest(@NonNull String rawPath,int status){if(status!=400&&status!=413&&status!=503)throw new IllegalArgumentException("Fixed carrier rejection required");return fixed(status,"Request denied.",rawPath.equals("/logout/callback")?List.of(clear(PENDING_COOKIE)):List.of());}
- private @NonNull Reply prepared(@NonNull OidcLogoutRequest prepared,@NonNull String binding){
-  long age=Duration.between(prepared.getPending().getCreatedAt(),prepared.getPending().getExpiresAt()).toSeconds();List<String> cookies=List.of(clear(SESSION_COOKIE),cookie(PENDING_COOKIE,binding,Math.min(3600,age)));
+ private @NonNull Reply prepared(@NonNull OidcLogoutRequest prepared,@NonNull String pendingCookie){
+  List<String> cookies=List.of(clear(SESSION_COOKIE),pendingCookie);
   if(this.config.delivery()==Delivery.GET_REDIRECT){String uri=prepared.getRedirectUri().toASCIIString();if(uri.length()>4096)throw new Refused(503);Map<String,String> headers=headers();headers.put("Location",uri);return new Reply(303,headers,cookies,new byte[0]);}
-  StringBuilder html=new StringBuilder("<!doctype html><html><head><meta charset=\"UTF-8\"><title>Continue sign-out</title></head><body><p>Your local session is closed.</p><form method=\"post\" action=\"");escape(html,prepared.getFormAction().toASCIIString());html.append("\">");for(var field:prepared.getFormParameters().entrySet()){html.append("<input type=\"hidden\" name=\"");escape(html,field.getKey());html.append("\" value=\"");escape(html,field.getValue());html.append("\">");}html.append("<button type=\"submit\">Continue provider sign-out</button></form></body></html>");if(html.length()>RESPONSE_LIMIT)throw new Refused(503);Map<String,String> headers=headers();URI action=prepared.getFormAction();headers.put("Content-Security-Policy","default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action "+action.getScheme()+"://"+action.getRawAuthority());return new Reply(200,headers,cookies,html.toString().getBytes(StandardCharsets.US_ASCII));
+  StringBuilder html=new StringBuilder("<!doctype html><html><head><meta charset=\"UTF-8\"><title>Continue sign-out</title></head><body><p>Your local session is closed.</p><form method=\"post\" action=\"");escape(html,prepared.getFormAction().toASCIIString());html.append("\">");for(var field:prepared.getFormParameters().entrySet()){html.append("<input type=\"hidden\" name=\"");escape(html,field.getKey());html.append("\" value=\"");escape(html,field.getValue());html.append("\">");}html.append("<button type=\"submit\">Continue provider sign-out</button></form></body></html>");if(html.length()>RESPONSE_LIMIT)throw new Refused(503);Map<String,String> headers=headers();URI action=prepared.getFormAction();
+  // Chromium checks form-action again on every redirect after the submission, so the return to this origin needs 'self'.
+  StringBuilder destinations=new StringBuilder("'self' ").append(action.getScheme()).append("://").append(action.getRawAuthority());this.config.redirectOrigins().stream().map(URI::toASCIIString).sorted().forEach(origin->destinations.append(' ').append(origin));
+  headers.put("Content-Security-Policy","default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action "+destinations);return new Reply(200,headers,cookies,html.toString().getBytes(StandardCharsets.US_ASCII));
  }
  private @NonNull Reply retainAndPrepare(@NonNull OidcLogoutRequest prepared,@NonNull Budget budget){
-  BrowserBinding binding=BrowserBinding.fresh();String handle=freshToken();Duration lifetime=Duration.between(prepared.getPending().getCreatedAt(),prepared.getPending().getExpiresAt());
-  if(!retainBinding(handle,binding,lifetime))throw new Refused(503);boolean published=false;
-  try{budget.check();Reply response=prepared(prepared,handle);budget.check();if(prepared.getPending().saveToResult(this.pending,binding,budget.remaining())!=PendingAuthorizationSaveResult.SAVED)throw new Refused(503);budget.check();published=true;return response;}
-  finally{if(!published)discardBinding(handle);}
+  BrowserBinding binding=BrowserBinding.fresh();Duration lifetime=Duration.between(prepared.getPending().getCreatedAt(),prepared.getPending().getExpiresAt());
+  Reply response=prepared(prepared,cookie(PENDING_COOKIE,this.sealer.seal(binding.toSecretString(),PENDING_COOKIE,lifetime),lifetime.toSeconds()));
+  if(prepared.getPending().saveToResult(this.pending,binding,budget.remaining())!=PendingAuthorizationSaveResult.SAVED)throw new Refused(503);budget.check();return response;
  }
- private boolean retainBinding(@NonNull String handle,@NonNull BrowserBinding binding,@NonNull Duration lifetime){
-  if(lifetime.isZero()||lifetime.isNegative()||lifetime.compareTo(Duration.ofHours(1))>0)return false;long now=this.nanoTime.getAsLong(),deadline=now+lifetime.toNanos();
-  synchronized(this.retainedBindings){cleanupBindings(now);if(this.retainedBindings.size()>=128)return false;this.retainedBindings.put(handle,new RetainedBinding(binding,deadline));return true;}
+ /** The cookie is untrusted text. Only a value this application sealed for this cookie yields the binding it issued. */
+ private @NonNull BrowserBinding openBinding(@Nullable String sealed){
+  if(sealed==null||!(this.sealer.unsealResult(sealed,PENDING_COOKIE) instanceof StateUnsealResult.Succeeded opened))throw new Refused(400);
+  return BrowserBinding.fromTrustedPersistence(opened.getValue());
  }
- private @Nullable BrowserBinding claimBinding(@NonNull String handle){long now=this.nanoTime.getAsLong();synchronized(this.retainedBindings){cleanupBindings(now);RetainedBinding retained=this.retainedBindings.remove(handle);return retained==null||retained.deadline-now<=0?null:retained.binding;}}
- private void discardBinding(@NonNull String handle){synchronized(this.retainedBindings){this.retainedBindings.remove(handle);}}
- private void cleanupBindings(long now){this.retainedBindings.values().removeIf(retained->retained.deadline-now<=0);}
- private record RetainedBinding(@NonNull BrowserBinding binding,long deadline){@Override public @NonNull String toString(){return "RetainedBinding{<redacted>}";}}
- private @NonNull String freshToken(){byte[] bytes=new byte[32];try{this.random.nextBytes(bytes);return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);}finally{Arrays.fill(bytes,(byte)0);}}
+ /**
+  * An HTML form sends the token as its only field, {@code csrf}; a script can send the {@code X-CSRF-Token} header and no
+  * body. Canonical tokens never need percent-encoding, so any other body is refused. If both are present they must match.
+  */
+ private static @NonNull String csrf(@NonNull Request request){
+  List<String> headers=values(request,"x-csrf-token");if(headers.size()>1)throw new Refused(400);if(request.body.length==0)return one(request,"x-csrf-token");
+  String body=new String(request.body,StandardCharsets.ISO_8859_1);if(!body.startsWith("csrf=")||!token(body.substring(5)))throw new Refused(400);String field=body.substring(5);
+  if(!headers.isEmpty()&&!MessageDigest.isEqual(field.getBytes(StandardCharsets.US_ASCII),headers.get(0).getBytes(StandardCharsets.US_ASCII)))throw new Refused(400);return field;
+ }
  private static boolean token(@NonNull String text){if(!text.matches("[A-Za-z0-9_-]{43}"))return false;byte[] decoded=null;try{decoded=Base64.getUrlDecoder().decode(text);return decoded.length==32&&Base64.getUrlEncoder().withoutPadding().encodeToString(decoded).equals(text);}catch(IllegalArgumentException malformed){return false;}finally{if(decoded!=null)Arrays.fill(decoded,(byte)0);}}
  private static void escape(@NonNull StringBuilder out,@NonNull String text){for(int i=0;i<text.length();){int c=text.codePointAt(i);i+=Character.charCount(c);String escaped=switch(c){case '&'->"&amp;";case '<'->"&lt;";case '>'->"&gt;";case '"'->"&quot;";case '\''->"&#39;";default->c<0x20||c>0x7e?"&#x"+Integer.toHexString(c)+";":Character.toString(c);};if(out.length()>RESPONSE_LIMIT-escaped.length())throw new Refused(503);out.append(escaped);}}
  private static @NonNull Map<@NonNull String,@NonNull String> headers(){return new LinkedHashMap<>(Map.of("Cache-Control","no-store","Pragma","no-cache","Content-Type","text/html; charset=UTF-8","Referrer-Policy","no-referrer","X-Content-Type-Options","nosniff","Content-Security-Policy","default-src 'none'; base-uri 'none'; frame-ancestors 'none'"));}

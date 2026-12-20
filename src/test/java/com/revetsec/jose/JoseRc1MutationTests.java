@@ -16,11 +16,11 @@
 
 package com.revetsec.jose;
 
-import com.revetsec.ErrorCategory;
 import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.http.HttpExchange;
 import com.revetsec.internal.jose.JwksParser;
 import com.revetsec.internal.jose.KeySelection;
+import com.revetsec.internal.jose.KeySelector;
 import com.revetsec.testing.TestClock;
 import com.revetsec.testing.TestJwk;
 import org.jspecify.annotations.NonNull;
@@ -48,7 +48,7 @@ final class JoseRc1MutationTests {
    JwksCache cache = cache();
    JwksCache.Snapshot snapshot = snapshot(true, true);
    set(cache, "snapshot", snapshot);
-   Object decision = call(cache, "decide", branch == 2 ? JwksCacheTests.rs256("a") : null,
+   Object decision = call(cache, "decide", branch == 2 ? requestForKeyA() : new JwksCache.Request(keys -> null, true, false),
      Deadline.fromNow(Duration.ofSeconds(2)), branch == 0 ? null : snapshot);
    Assertions.assertNotNull(decision);
    Assertions.assertEquals("ANSWER", Objects.requireNonNull(field(decision, "action")).toString());
@@ -59,7 +59,7 @@ final class JoseRc1MutationTests {
 
  @Test void firstUseFlightKeepsItsFullExchangeAndPublicationBudget() throws Exception {
   JwksCache cache = cache();
-  Object decision = call(cache, "decide", JwksCacheTests.rs256("a"), Deadline.fromNow(Duration.ofSeconds(10)), null);
+  Object decision = call(cache, "decide", requestForKeyA(), Deadline.fromNow(Duration.ofSeconds(10)), null);
   Assertions.assertNotNull(decision);
   Assertions.assertEquals("LEAD", Objects.requireNonNull(field(decision, "action")).toString());
   Object flight = Objects.requireNonNull(field(decision, "flight"));
@@ -72,7 +72,7 @@ final class JoseRc1MutationTests {
   JwksCache cache = cache(condition);
   Object flight = flight();
   set(cache, "flight", flight);
-  Object decision = call(cache, "decide", JwksCacheTests.rs256("a"), Deadline.fromNow(Duration.ofSeconds(2)), null);
+  Object decision = call(cache, "decide", requestForKeyA(), Deadline.fromNow(Duration.ofSeconds(2)), null);
   Assertions.assertNotNull(decision);
   Assertions.assertEquals("JOIN", Objects.requireNonNull(field(decision, "action")).toString());
   Assertions.assertEquals(1, field(cache, "waiterCount"));
@@ -85,12 +85,12 @@ final class JoseRc1MutationTests {
   JwksCache.Snapshot old = snapshot(false, true);
   set(cache, "snapshot", old);
   set(cache, "flight", flight());
-  Object decision = call(cache, "decide", JwksCacheTests.rs256("a"), Deadline.fromNow(Duration.ofSeconds(2)), old);
+  Object decision = call(cache, "decide", requestForKeyA(), Deadline.fromNow(Duration.ofSeconds(2)), old);
   Assertions.assertNotNull(decision);
   Assertions.assertEquals("ANSWER", Objects.requireNonNull(field(decision, "action")).toString());
   Assertions.assertEquals(KeySelection.Kind.FOUND, ((KeySelection) Objects.requireNonNull(field(decision, "selection"))).getKind());
   Assertions.assertEquals(0, lock(cache).getHoldCount());
-  KeySelection stale = (KeySelection) call(cache, "currentStaleSelection", JwksCacheTests.rs256("a"));
+  KeySelection stale = (KeySelection) call(cache, "currentStaleSelection", requestForKeyA());
   Assertions.assertNotNull(stale);
   Assertions.assertEquals(KeySelection.Kind.FOUND, stale.getKind());
   Assertions.assertEquals(0, lock(cache).getHoldCount());
@@ -100,7 +100,7 @@ final class JoseRc1MutationTests {
   JwksCache cache = cache();
   set(cache, "latestAttemptStart", JwksCacheTests.START);
   set(cache, "earlierAttemptStart", JwksCacheTests.START);
-  Object decision = call(cache, "decide", JwksCacheTests.rs256("a"), Deadline.fromNow(Duration.ofSeconds(2)), null);
+  Object decision = call(cache, "decide", requestForKeyA(), Deadline.fromNow(Duration.ofSeconds(2)), null);
   Assertions.assertNotNull(decision);
   Assertions.assertEquals("SUPPRESS", Objects.requireNonNull(field(decision, "action")).toString());
   Assertions.assertNotNull(field(decision, "failure"));
@@ -119,7 +119,7 @@ final class JoseRc1MutationTests {
 
  @Test void successfulLeaderAlwaysPublishesBeforeReturning() throws Exception {
   JwksCache cache = cache();
-  cache.warmUp(Deadline.fromNow(Duration.ofSeconds(2)));
+  cache.warmUp(keys -> true, Deadline.fromNow(Duration.ofSeconds(2)));
   Assertions.assertNull(field(cache, "flight"));
   Assertions.assertNotNull(field(cache, "snapshot"));
   Assertions.assertEquals(0, lock(cache).getHoldCount());
@@ -177,7 +177,7 @@ final class JoseRc1MutationTests {
   }), failedResult());
   Object flight = flight(completion);
   set(cache, "flight", flight);
-  Object answer = call(cache, "resolve", JwksCacheTests.rs256("a"), Deadline.fromNow(Duration.ofSeconds(2)), old);
+  Object answer = call(cache, "resolve", requestForKeyA(), Deadline.fromNow(Duration.ofSeconds(2)), old);
   Assertions.assertInstanceOf(KeySelection.class, answer);
   Assertions.assertEquals(KeySelection.Kind.FOUND, ((KeySelection) answer).getKind());
   Assertions.assertEquals(0, field(cache, "waiterCount"));
@@ -187,9 +187,9 @@ final class JoseRc1MutationTests {
  @Test void failureCounterSaturatesWithoutWrapping() throws Exception {
   JwksCache cache = cache();
   set(cache, "consecutiveFailures", Integer.MAX_VALUE);
-  Constructor<?> constructor = nested("Failure").getDeclaredConstructor(ErrorCategory.class, boolean.class);
+  Constructor<?> constructor = nested("Failure").getDeclaredConstructor(JwksUnavailableException.Reason.class, boolean.class);
   constructor.setAccessible(true);
-  Object failure = constructor.newInstance(ErrorCategory.TRANSPORT, true);
+  Object failure = constructor.newInstance(JwksUnavailableException.Reason.NETWORK_FAILURE, true);
   call(cache, "recordFailure", JwksCacheTests.START, failure, null);
   Assertions.assertEquals(Integer.MAX_VALUE, field(cache, "consecutiveFailures"));
   Assertions.assertEquals(Duration.ofMinutes(5), field(cache, "backoff"));
@@ -223,6 +223,9 @@ final class JoseRc1MutationTests {
   return new JwksCache.Snapshot(JwksParser.parse(json, 256 * 1024, 100).keys(), JwksCacheTests.START.minusSeconds(60),
     fresh ? JwksCacheTests.START.plusSeconds(60) : JwksCacheTests.START.minusSeconds(1), JwksCacheTests.START.plusSeconds(3600));
  }
+ private static JwksCache.@NonNull Request requestForKeyA() {
+  return new JwksCache.Request(keys -> KeySelector.select(keys, JwksCacheTests.rs256("a")), false, false);
+ }
  private static @NonNull Class<?> nested(@NonNull String name) throws ClassNotFoundException { return Class.forName(JwksCache.class.getName() + "$" + name); }
  private static @NonNull Object flight() throws Exception {
   Constructor<?> constructor = nested("Flight").getDeclaredConstructor(java.time.Instant.class, java.time.Instant.class, java.time.Instant.class, long.class, long.class);
@@ -250,9 +253,9 @@ final class JoseRc1MutationTests {
  private static @NonNull ReentrantLock lock(@NonNull JwksCache cache) throws Exception { return (ReentrantLock) Objects.requireNonNull(field(cache, "lock")); }
  @SuppressWarnings("unchecked") private static @NonNull CompletableFuture<@NonNull Object> future(@NonNull Object flight) throws Exception { return (CompletableFuture<@NonNull Object>) Objects.requireNonNull(field(flight, "result")); }
  private static @NonNull Object failedResult() throws Exception {
-  Constructor<?> constructor = nested("Failure").getDeclaredConstructor(ErrorCategory.class, boolean.class);
+  Constructor<?> constructor = nested("Failure").getDeclaredConstructor(JwksUnavailableException.Reason.class, boolean.class);
   constructor.setAccessible(true);
-  Object failure = constructor.newInstance(ErrorCategory.TRANSPORT, true);
+  Object failure = constructor.newInstance(JwksUnavailableException.Reason.NETWORK_FAILURE, true);
   Method method = nested("FlightResult").getDeclaredMethod("failed", nested("Failure"));
   method.setAccessible(true);return Objects.requireNonNull(method.invoke(null, failure));
  }

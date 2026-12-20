@@ -30,7 +30,11 @@ import javax.annotation.concurrent.Immutable;
 public enum AccessTokenCompatibilityMode {
 
 	/**
-	 * Admits absent or JWT type with explicit extra required claims and no identity-token claims.
+	 * Also accepts access tokens whose header {@code typ} is absent or {@code JWT}. ID tokens look the same, so the
+	 * validator must require a claim, or a claim value, that the provider's ID tokens do not carry. It always refuses an
+	 * untyped token with {@code nonce}, {@code at_hash} or {@code c_hash}.
+	 * @see JwtAccessTokenValidator.Builder#requiredClaimValues(java.util.Map)
+	 * @see JwtAccessTokenValidator.Builder#requiredClaims(java.util.Set)
 	 */
 	UNTYPED_ACCESS_TOKENS
 }

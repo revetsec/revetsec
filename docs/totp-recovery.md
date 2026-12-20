@@ -41,10 +41,11 @@ For a newly provisioned epoch, explicitly call `initializeNamespaceResult()` whi
 | --- | --- |
 | Authenticator profile | HMAC-SHA1, six ASCII digits, 30-second Unix-epoch steps |
 | Enrollment secret | 20 random bytes, unpadded Base32 provisioning |
+| Imported secret | 16 to 64 bytes; 10 to 15 only with `allowShortSecret(true)` on that import |
 | Clock tolerance | Previous, current and next step; no automatic drift expansion |
 | Pending enrollment | Five minutes; one pending enrollment per account |
 | Active factors | One per account |
-| Recovery batch | Ten random 128-bit codes from separate draws |
+| Recovery batch | Ten random 128-bit codes from separate draws; none for an imported factor until the batch is rotated |
 | Recovery presentation | 26 Crockford Base32 symbols with readable grouping |
 | Shared account admission | Five failed or unsettled attempts within a rolling five minutes, shared by confirmation, TOTP and recovery; in-flight reservations count |
 | TOTP guessing budget | Ten failed or unsettled six-digit attempts within a rolling 24 hours, shared by confirmation and verification; in-flight reservations count |
@@ -96,6 +97,46 @@ Each requires application authorization. Factor/batch IDs and builder options ar
 
 Status exposes active-factor metadata, pending enrollment/future-factor IDs and expiry, recovery batch ID and remaining-code count. It exposes neither TOTP secrets nor recovery plaintext. An account can have a retained record with no active factor after removal.
 
+## Import secrets from another system
+
+`importFactorResult` registers a secret that another system enrolled, so that the user keeps the entry in the
+authenticator app. The [migration guide](https://www.revetsec.com/docs/move-passkeys-and-authenticators) describes the
+whole change.
+
+```java
+TotpFactorImportResult result = totp.importFactorResult(
+    TotpFactorImport.withAccountId(accountId)
+        .base32Secret(row.secret()) // or .secret(bytes) for the raw key
+        .build());
+```
+
+Run it as an operator's job on the application's own table, never on values from a request, and only after
+`initializeNamespaceResult()`. The secret must belong to a HMAC-SHA1, six-digit, 30-second authenticator. No method takes
+another profile, and the library cannot notice a wrong one: every code would be refused.
+
+Secrets have 16 to 64 bytes, because RFC 4226 requires at least 128 bits. Some systems issued 80 bits (16 Base32
+characters). `allowShortSecret(true)` accepts 10 to 15 bytes for that one import. Ask those users to enroll again when
+convenient; a new enrollment always has 20 bytes.
+
+An import only adds:
+
+- An active factor with another secret is rejected with `ALREADY_ENROLLED`, and a pending enrollment with
+  `ENROLLMENT_CONFLICT`. Neither is changed.
+- An active factor with the same secret returns `AlreadyPresent` and stays as it is, so a job can run again after a crash
+  or an `Indeterminate` result.
+- Failed attempts stay counted.
+- A removed factor leaves no trace of its secret. Importing that secret again brings the factor back, so do not repeat
+  the job once users can remove factors here.
+
+An import is not a proof that the user holds the authenticator; only an accepted code is. Codes of the step in which the
+import ran, the one before and the one after are refused, because the old system may have accepted one of them. The user
+may therefore wait about a minute for the first code that works. This protects only against codes that the old system
+accepted before the import, so stop its code checks first.
+
+No recovery codes are created, since no user is there to see them, and codes of the old system do not work here. Status
+shows a batch ID with zero codes. Pass that ID to `rotateRecoveryCodesResult` at the user's next visit and show the new
+codes.
+
 ## Verification and application completion
 
 ```java
@@ -145,7 +186,7 @@ After uncertain or confirmed-but-withheld verification/recovery use, leave the p
 
 `ACCOUNT_STATE` aggregates the account generation/fence, active secret, used-step high-water mark, pending enrollment, recovery verifiers, both admission ledgers and monotone account floor. `NAMESPACE_STATE` retains namespace identity, admitted authority binding, immutable minimum and protocol fences. Both are permanent. Nested enrollment/attempt data expires through authenticated core transitions. A factor removal retains the account record, fence, floor and admission history.
 
-Normal reads and writes use TTR3, the first released durable TOTP record format. Unknown formats are rejected as invalid stored state; there is no TTR1/TTR2 compatibility or migration path in the released library.
+Normal reads and writes use TTR3, the first released durable TOTP record format. Unknown formats are rejected as invalid stored state; there is no TTR1/TTR2 compatibility or migration path in the released library. Releases before 1.2.0 read only 20-byte secrets and report an account with an imported secret of another length as unavailable, so update every node before the first import.
 
 `TotpStoreRecord.fromStoredForm(key, version, sealedBytes)` rehydrates an untrusted opaque carrier, with defensive copying and bounded representation validation. It grants no trust. Core authenticates exact address, namespace, epoch, kind, version and contents before use. A malformed record, unsupported format or missing sealing key is infrastructure unavailability, never absence or an invalid user code.
 

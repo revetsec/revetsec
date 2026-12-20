@@ -58,7 +58,6 @@ public final class OidcAuthentication {
 	@NonNull String clientId() { return this.clientId; }
 	@SuppressWarnings("ReferenceEquality") // A private client capability requires identical ownership, never value equality.
 	boolean belongsTo(@NonNull Object owner) { return this.owner == owner; }
-	@NonNull OidcAuthentication withTokens(@NonNull TokenResponse tokens) { return new OidcAuthentication(this.idToken, tokens, this.clientId, this.owner, this.sessionReference.getRequiredAcrValues()); }
 	/**
 	 * Returns the exact validated issuer.
 	 *

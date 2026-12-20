@@ -169,13 +169,17 @@ final class OAuthCimdGrantProfileTests {
   Fixture f=new Fixture(vscode(),true,true);String code=f.code(REDIRECT);f.body=bytes(grants("password","refresh_token","authorization_code","client_credentials"));
   JsonObject token=json(success(f.redeem(code,REDIRECT,VERIFIER)).toHttpBodyWithCredentials());f.body=bytes(grants("refresh_token","authorization_code"));int before=f.fetches.get();success(f.refresh(text(token,"refresh_token")));assertEquals(before+1,f.fetches.get());
  }
- @TestFactory @NonNull Stream<@NonNull DynamicTest> changingRefreshDeclarationStillRequiresTheOriginalFingerprint(){
-  return Stream.of("add-before-code","remove-before-code","remove-before-refresh").map(mode->DynamicTest.dynamicTest(mode,()->{
-   boolean originalRefresh=!mode.equals("add-before-code");JsonObject original=originalRefresh?vscode():grants("authorization_code",EXTRAS.get(0));Fixture f=new Fixture(original,true,true);String code=f.code(REDIRECT),credential=code;
-   if(mode.equals("remove-before-refresh"))credential=text(json(success(f.redeem(code,REDIRECT,VERIFIER)).toHttpBodyWithCredentials()),"refresh_token");
-   var rows=Map.copyOf(f.store.rows);f.body=bytes(originalRefresh?grants("authorization_code",EXTRAS.get(0)):vscode());
-   OAuthTokenResult result=mode.equals("remove-before-refresh")?f.refresh(credential):f.redeem(code,REDIRECT,VERIFIER);assertEquals(OAuthServerException.Reason.INVALID_GRANT,assertInstanceOf(OAuthTokenResult.Rejected.class,result).getReason());assertEquals(rows,f.store.rows);
-   f.body=bytes(original);if(mode.equals("remove-before-refresh"))success(f.refresh(credential));else success(f.redeem(code,REDIRECT,VERIFIER));
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> changedRefreshDeclarationDecidesTheExchangeWithoutWideningTheApproval(){
+  return Stream.of("add-before-code","remove-before-code").map(mode->DynamicTest.dynamicTest(mode,()->{
+   boolean added=mode.equals("add-before-code");JsonObject without=grants("authorization_code",EXTRAS.get(0));Fixture f=new Fixture(added?without:vscode(),true,true);String code=f.code(REDIRECT);
+   // The approval covers no refresh token in the first case, and the document permits none in the second.
+   f.body=bytes(added?vscode():without);assertFalse(json(success(f.redeem(code,REDIRECT,VERIFIER)).toHttpBodyWithCredentials()).getMembers().containsKey("refresh_token"));
   }));
+ }
+ @Test void removedRefreshDeclarationRefusesRefreshWithoutEndingTheGrant() throws Exception {
+  Fixture f=new Fixture(vscode(),true,true);String credential=text(json(success(f.redeem(f.code(REDIRECT),REDIRECT,VERIFIER)).toHttpBodyWithCredentials()),"refresh_token");
+  var rows=Map.copyOf(f.store.rows);f.body=bytes(grants("authorization_code",EXTRAS.get(0)));
+  assertEquals(OAuthServerException.Reason.INVALID_GRANT,assertInstanceOf(OAuthTokenResult.Rejected.class,f.refresh(credential)).getReason());assertEquals(rows,f.store.rows);
+  f.body=bytes(vscode());success(f.refresh(credential));
  }
 }

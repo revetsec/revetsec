@@ -37,7 +37,53 @@ import static java.util.Objects.requireNonNull;
  */
 @Immutable
 final class WebAuthnCeremonyState {
-    enum Kind { REGISTRATION, DISCOVERABLE_AUTHENTICATION, ACCOUNT_REAUTHENTICATION }
+    /**
+     * The server chooses the kind when it begins a ceremony and seals it into the record. Nothing in a browser response
+     * selects it, and it alone decides which checks apply. The switches name every kind, so a new kind does not compile
+     * until it states its rule.
+     */
+    enum Kind {
+        /** An ordinary passkey. */
+        REGISTRATION,
+        /** Sign-in with a passkey, for an account that the response names. */
+        DISCOVERABLE_AUTHENTICATION,
+        /** A passkey confirms one sensitive action of a known account. */
+        ACCOUNT_REAUTHENTICATION,
+        /** A passkey that the browser may create without asking. */
+        UPGRADE_REGISTRATION,
+        /** A security key that is only ever a second factor. */
+        SECURITY_KEY_REGISTRATION,
+        /** Any credential of an account whose first factor the application verified. */
+        SECOND_FACTOR,
+        /** The same after a passkey sign-in, when the first factor was a credential too and cannot be used twice. */
+        SECOND_FACTOR_AFTER_PASSKEY;
+
+        static final @NonNull Set<@NonNull Kind> REGISTRATIONS =
+                Set.of(REGISTRATION, UPGRADE_REGISTRATION, SECURITY_KEY_REGISTRATION);
+
+        boolean isRegistration() { return REGISTRATIONS.contains(this); }
+        boolean isSecondFactor() { return this == SECOND_FACTOR || this == SECOND_FACTOR_AFTER_PASSKEY; }
+
+        WebAuthnAuthenticatorData.@NonNull RegistrationFlags registrationFlags() {
+            return switch (this) {
+                case REGISTRATION -> WebAuthnAuthenticatorData.RegistrationFlags.USER_PRESENT_AND_VERIFIED;
+                case SECURITY_KEY_REGISTRATION -> WebAuthnAuthenticatorData.RegistrationFlags.USER_PRESENT;
+                case UPGRADE_REGISTRATION -> WebAuthnAuthenticatorData.RegistrationFlags.NONE;
+                case DISCOVERABLE_AUTHENTICATION, ACCOUNT_REAUTHENTICATION, SECOND_FACTOR,
+                        SECOND_FACTOR_AFTER_PASSKEY -> throw new IllegalStateException("Not a registration");
+            };
+        }
+
+        /** An assertion needs user verification unless the application verified another factor first. */
+        boolean assertionRequiresUserVerification() {
+            return switch (this) {
+                case DISCOVERABLE_AUTHENTICATION, ACCOUNT_REAUTHENTICATION -> true;
+                case SECOND_FACTOR, SECOND_FACTOR_AFTER_PASSKEY -> false;
+                case REGISTRATION, UPGRADE_REGISTRATION, SECURITY_KEY_REGISTRATION ->
+                        throw new IllegalStateException("Not an assertion");
+            };
+        }
+    }
 
     private final @NonNull Kind kind;
     private final byte @NonNull [] ceremonyId;
@@ -90,11 +136,12 @@ final class WebAuthnCeremonyState {
         this.consumed = consumed;
     }
 
-    static @NonNull WebAuthnCeremonyState registration(byte @NonNull [] ceremonyId,
+    static @NonNull WebAuthnCeremonyState registration(@NonNull Kind kind, byte @NonNull [] ceremonyId,
             byte @NonNull [] challenge, byte @NonNull [] browserBinding,
             @NonNull Set<@NonNull String> allowedOrigins, byte @NonNull [] approvedHandle,
             @NonNull Instant issuedAt, @NonNull Instant expiresAt) {
-        return new WebAuthnCeremonyState(Kind.REGISTRATION, ceremonyId, challenge, browserBinding,
+        if (!kind.isRegistration()) throw new IllegalArgumentException("Not a registration");
+        return new WebAuthnCeremonyState(kind, ceremonyId, challenge, browserBinding,
                 allowedOrigins, approvedHandle, null, issuedAt, expiresAt, false);
     }
 
@@ -112,6 +159,15 @@ final class WebAuthnCeremonyState {
             @NonNull String actionPurpose, @NonNull Instant issuedAt, @NonNull Instant expiresAt) {
         return new WebAuthnCeremonyState(Kind.ACCOUNT_REAUTHENTICATION, ceremonyId, challenge,
                 browserBinding, allowedOrigins, expectedHandle, actionPurpose, issuedAt, expiresAt, false);
+    }
+
+    static @NonNull WebAuthnCeremonyState secondFactor(@NonNull Kind kind, byte @NonNull [] ceremonyId,
+            byte @NonNull [] challenge, byte @NonNull [] browserBinding,
+            @NonNull Set<@NonNull String> allowedOrigins, byte @NonNull [] expectedHandle,
+            @NonNull Instant issuedAt, @NonNull Instant expiresAt) {
+        if (!kind.isSecondFactor()) throw new IllegalArgumentException("Not a second factor");
+        return new WebAuthnCeremonyState(kind, ceremonyId, challenge,
+                browserBinding, allowedOrigins, expectedHandle, null, issuedAt, expiresAt, false);
     }
 
     static @NonNull WebAuthnCeremonyState restored(@NonNull Kind kind, byte @NonNull [] ceremonyId,

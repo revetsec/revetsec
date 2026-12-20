@@ -31,11 +31,13 @@ public final class WebAuthnBrowserRequest {
     private final @NonNull JsonObject publicKey;
     private final @NonNull String json;
 
-    WebAuthnBrowserRequest(@NonNull String ceremonyId, @NonNull JsonObject publicKey) {
+    WebAuthnBrowserRequest(@NonNull String ceremonyId, @NonNull JsonObject publicKey, boolean conditional) {
         this.ceremonyId = requireNonNull(ceremonyId);
         this.publicKey = requireNonNull(publicKey);
-        this.json = JsonObject.builder().put("ceremonyId", ceremonyId)
-                .put("publicKey", publicKey).build().toJson();
+        JsonObject.Builder request = JsonObject.builder().put("ceremonyId", ceremonyId)
+                .put("publicKey", publicKey);
+        if (conditional) request.put("mediation", "conditional");
+        this.json = request.build().toJson();
     }
 
     /** Returns the opaque ceremony handle for the completion call.
@@ -46,7 +48,9 @@ public final class WebAuthnBrowserRequest {
      * @return immutable public-key options
      * @since 1.0.0 */
     public @NonNull JsonObject getPublicKeyOptions() { return this.publicKey; }
-    /** Returns JSON containing {@code ceremonyId} and {@code publicKey}.
+    /** Returns JSON containing {@code ceremonyId} and {@code publicKey}. For
+     * {@link WebAuthnRegistrationMode#PASSKEY_UPGRADE} it also contains {@code mediation}, which the page must pass to
+     * {@code navigator.credentials.create} next to {@code publicKey}; without it the browser asks the user.
      * @return the browser request JSON
      * @since 1.0.0 */
     public @NonNull String getJson() { return this.json; }

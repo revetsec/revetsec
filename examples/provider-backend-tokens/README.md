@@ -42,12 +42,15 @@ Use trusted startup configuration for the HTTPS origin and client IDs. The
 production factory fixes Google's key URL to
 `https://www.googleapis.com/oauth2/v3/certs` and Apple's to
 `https://appleid.apple.com/auth/keys`. It permits **RS256 only**, requires
-`iss`/`aud`/`exp` plus `sub`/`iat`/`nonce`, and explicitly uses zero JWT clock skew.
-Operate a correctly synchronized application clock. Remote sources have a
+`iss`/`aud`/`exp` plus `sub`/`iat`/`nonce`, and uses the library's default
+60-second clock skew. The final session check allows the same difference, so a
+host clock slightly behind or ahead of the provider's does not refuse a valid
+sign-in. Keep the application clock synchronized. Remote sources have a
 one-second request timeout, eight-key/64-KiB limits and no expired-key staleness.
-They retain the core runtime-patch and outbound-URI protections. Token `jku`,
-`x5u` and embedded-key headers cannot select a source. Provider metadata is
-configuration evidence, not a runtime token-directed discovery mechanism.
+They retain the core runtime-patch and outbound-URI protections. A token cannot
+select a source: `jku` and `x5u` headers are ignored, and an embedded key is
+refused. Provider metadata is configuration evidence, not a runtime
+token-directed discovery mechanism.
 
 Build `BackendApplication.Request` from the actual carrier's bounded raw fields.
 Retain duplicate header and cookie values; retain the presence of even an empty

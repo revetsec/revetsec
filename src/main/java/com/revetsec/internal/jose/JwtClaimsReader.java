@@ -32,9 +32,12 @@ import java.util.List;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Parses a verified JWS payload as a JWT claims set and reads its registered claims with their types checked (RFC 7519
- * sections 4.1 and 7.2; plan "JOSE semantics", steps 8 and 9). It runs only after the signature verified, so nothing
- * reads a forged payload.
+ * Parses a JWS payload as a JWT claims set and reads its registered claims with their types checked (RFC 7519
+ * sections 4.1 and 7.2; plan "JOSE semantics", steps 8 and 9). Every token that grants something is read only after its
+ * signature verified, so nothing acts on a forged payload. Two callers read a token the application itself handed over,
+ * with no key to verify it: {@code OidcLogoutSupport}, for a retained ID token hint, and
+ * {@code SuppliedClientAssertion}, for an assertion this client is about to send. Both use the claims only to refuse
+ * the token.
  * <ul>
  *   <li>The payload is a strict UTF-8 JSON object under the token's JOSE profile: no byte-order mark, no ill-formed
  *   UTF-8, no duplicate member (RFC 7519 section 4), within the depth and size limits. An empty payload is not.</li>
@@ -56,7 +59,7 @@ public final class JwtClaimsReader {
 	/**
 	 * Parses and reads a claims set.
 	 *
-	 * @param payload the verified payload; not modified
+	 * @param payload the payload, verified unless the caller only refuses tokens by it; not modified
 	 * @param limits  the JOSE profile it is parsed under
 	 * @return the claims, with their registered claims read
 	 * @throws NullPointerException if an argument is {@code null}

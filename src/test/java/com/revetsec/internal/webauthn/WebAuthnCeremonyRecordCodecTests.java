@@ -20,12 +20,14 @@ import com.revetsec.testing.ScriptedWebAuthnStore;
 
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import com.revetsec.webauthn.WebAuthnStoreEntry;
 import com.revetsec.webauthn.WebAuthnStoreKey;
 import com.revetsec.webauthn.WebAuthnStoreSnapshot;
 import com.revetsec.webauthn.WebAuthnStoreWrite;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -62,7 +64,7 @@ final class WebAuthnCeremonyRecordCodecTests {
     @Test void roundTripsAllKindsAndConsumedMarkerWithoutReleasingAProof() throws Exception {
         WebAuthnCeremonyRecordCodec codec = ceremonyCodec();
         WebAuthnCeremonyState[] states = {
-                WebAuthnCeremonyState.registration(ID, CHALLENGE, BINDING, ORIGINS, HANDLE, NOW, EXPIRY),
+                WebAuthnCeremonyState.registration(WebAuthnCeremonyState.Kind.REGISTRATION, ID, CHALLENGE, BINDING, ORIGINS, HANDLE, NOW, EXPIRY),
                 WebAuthnCeremonyState.discoverableAuthentication(ID, CHALLENGE, BINDING, ORIGINS, NOW, EXPIRY),
                 WebAuthnCeremonyState.accountReauthentication(ID, CHALLENGE, BINDING, ORIGINS,
                         HANDLE, "transfer 123", NOW, EXPIRY)
@@ -103,8 +105,7 @@ final class WebAuthnCeremonyRecordCodecTests {
     @Test void assignsStableWireCodesWithoutDependingOnEnumOrder() throws Exception {
         WebAuthnRecordCodec envelopes = recordCodec();
         WebAuthnCeremonyRecordCodec codec = new WebAuthnCeremonyRecordCodec(NAMESPACE, RP, envelopes);
-        assertWireKind(codec, envelopes, WebAuthnCeremonyState.registration(
-                ID, CHALLENGE, BINDING, ORIGINS, HANDLE, NOW, EXPIRY), 1);
+        assertWireKind(codec, envelopes, WebAuthnCeremonyState.registration(WebAuthnCeremonyState.Kind.REGISTRATION, ID, CHALLENGE, BINDING, ORIGINS, HANDLE, NOW, EXPIRY), 1);
         assertWireKind(codec, envelopes, WebAuthnCeremonyState.discoverableAuthentication(
                 ID, CHALLENGE, BINDING, ORIGINS, NOW, EXPIRY), 2);
         assertWireKind(codec, envelopes, WebAuthnCeremonyState.accountReauthentication(
@@ -113,7 +114,7 @@ final class WebAuthnCeremonyRecordCodecTests {
 
     @Test void rejectsWrongAddressNamespaceOriginAndExpiry() throws Exception {
         var codec = ceremonyCodec();
-        var pending = WebAuthnCeremonyState.registration(ID, CHALLENGE, BINDING, ORIGINS, HANDLE, NOW, EXPIRY);
+        var pending = WebAuthnCeremonyState.registration(WebAuthnCeremonyState.Kind.REGISTRATION, ID, CHALLENGE, BINDING, ORIGINS, HANDLE, NOW, EXPIRY);
         var encoded = codec.encode(pending, NOW);
         assertThrows(WebAuthnRecordException.class, () -> codec.decode(
                 WebAuthnStoreKey.forCeremony(NAMESPACE, RP, bytes(2)), encoded.sealedBytes(), CLOCK));
@@ -121,8 +122,7 @@ final class WebAuthnCeremonyRecordCodecTests {
                 "other", RP, recordCodec()).decode(encoded.key(), encoded.sealedBytes(), CLOCK));
         assertThrows(WebAuthnRecordException.class, () -> codec.decode(encoded.key(), encoded.sealedBytes(),
                 Clock.fixed(EXPIRY.plusNanos(1), ZoneOffset.UTC)));
-        assertThrows(IllegalArgumentException.class, () -> codec.encode(WebAuthnCeremonyState.registration(
-                ID, CHALLENGE, BINDING, Set.of("https://attacker.example.com"), HANDLE, NOW, EXPIRY), NOW));
+        assertThrows(IllegalArgumentException.class, () -> codec.encode(WebAuthnCeremonyState.registration(WebAuthnCeremonyState.Kind.REGISTRATION, ID, CHALLENGE, BINDING, Set.of("https://attacker.example.com"), HANDLE, NOW, EXPIRY), NOW));
     }
 
     @Test void rejectsAuthenticatedPayloadWithInvalidKindStatusTimeOriginOrAccountBinding() throws Exception {
@@ -135,7 +135,8 @@ final class WebAuthnCeremonyRecordCodecTests {
                 change(valid, 0, 2), // version
                 change(valid, 1, 2), // status
                 change(valid, 2, 0), // kind
-                change(valid, 2, 4), // unknown future kind under version one
+                change(valid, 2, 8), // unknown kind
+                change(valid, 2, 255), // unknown kind
                 change(valid, 2, 2), // discoverable may not carry an account handle
                 change(valid, 2, 3), // reauth requires a purpose
                 change(valid, 107, 127), // issued nanoseconds out of range
@@ -150,7 +151,23 @@ final class WebAuthnCeremonyRecordCodecTests {
                 rawPayload(1, 0, 1, ID, CHALLENGE, BINDING, NOW, EXPIRY,
                         HANDLE, new byte[0], "https://login.example.com/"),
                 rawPayload(1, 0, 3, ID, CHALLENGE, BINDING, NOW, EXPIRY,
-                        HANDLE, new byte[] {(byte) 0xff}, "https://login.example.com")
+                        HANDLE, new byte[] {(byte) 0xff}, "https://login.example.com"),
+                rawPayload(1, 0, 4, ID, CHALLENGE, BINDING, NOW, EXPIRY, // an upgrade has no purpose
+                        HANDLE, new byte[] {'a'}, "https://login.example.com"),
+                rawPayload(1, 0, 5, ID, CHALLENGE, BINDING, NOW, EXPIRY, // a security key has no purpose
+                        HANDLE, new byte[] {'a'}, "https://login.example.com"),
+                rawPayload(1, 0, 6, ID, CHALLENGE, BINDING, NOW, EXPIRY, // a second factor has no purpose
+                        HANDLE, new byte[] {'a'}, "https://login.example.com"),
+                rawPayload(1, 0, 7, ID, CHALLENGE, BINDING, NOW, EXPIRY, // nor does one after a passkey sign-in
+                        HANDLE, new byte[] {'a'}, "https://login.example.com"),
+                rawPayload(1, 0, 4, ID, CHALLENGE, BINDING, NOW, EXPIRY, // kinds 4 to 7 need an account
+                        new byte[0], new byte[0], "https://login.example.com"),
+                rawPayload(1, 0, 5, ID, CHALLENGE, BINDING, NOW, EXPIRY,
+                        new byte[0], new byte[0], "https://login.example.com"),
+                rawPayload(1, 0, 6, ID, CHALLENGE, BINDING, NOW, EXPIRY,
+                        new byte[0], new byte[0], "https://login.example.com"),
+                rawPayload(1, 0, 7, ID, CHALLENGE, BINDING, NOW, EXPIRY,
+                        new byte[0], new byte[0], "https://login.example.com")
         };
         for (byte[] payload : invalid) {
             byte[] sealed = malformed(address, payload, EXPIRY);
@@ -163,8 +180,7 @@ final class WebAuthnCeremonyRecordCodecTests {
     @Test void preparesSingleUseConsumptionForSameAtomicWriteAsCredentialAndFencePredicates()
             throws Exception {
         var codec = ceremonyCodec();
-        var encoded = codec.encode(WebAuthnCeremonyState.registration(
-                ID, CHALLENGE, BINDING, ORIGINS, HANDLE, NOW, EXPIRY), NOW);
+        var encoded = codec.encode(WebAuthnCeremonyState.registration(WebAuthnCeremonyState.Kind.REGISTRATION, ID, CHALLENGE, BINDING, ORIGINS, HANDLE, NOW, EXPIRY), NOW);
         WebAuthnStoreKey credential = WebAuthnStoreKey.forCredential(NAMESPACE, RP, new byte[] {9});
         WebAuthnStoreKey fence = WebAuthnStoreKey.forAccountFence(NAMESPACE, RP, HANDLE);
         var namespaceClock = new WebAuthnNamespaceClock(NAMESPACE, RP, recordCodec());
@@ -178,7 +194,7 @@ final class WebAuthnCeremonyRecordCodecTests {
                 namespaceClock.key(), WebAuthnStoreEntry.Absent.confirmed()), ScriptedWebAuthnStore.observation(NOW));
         var namespaceTime = namespaceClock.prepare(snapshot, NOW, CLOCK);
         var prepared = WebAuthnCeremonyConsumption.prepare(snapshot, codec, encoded.key(), ID,
-                BINDING, WebAuthnCeremonyState.Kind.REGISTRATION, namespaceTime, CLOCK).orElseThrow();
+                BINDING, Set.of(WebAuthnCeremonyState.Kind.REGISTRATION), namespaceTime, CLOCK);
         var write = ScriptedWebAuthnStore.write(snapshot, List.of(prepared.mutation(),
                 WebAuthnStoreWrite.Mutation.insert(credential, new byte[] {7}),
                 requireNonNull(namespaceTime.mutation())));
@@ -189,24 +205,27 @@ final class WebAuthnCeremonyRecordCodecTests {
                 .isConsumed());
         assertFalse(prepared.toString().contains(encoded.key().getStorageKey()));
 
-        assertTrue(WebAuthnCeremonyConsumption.prepare(snapshot, codec, encoded.key(), ID,
-                bytes(66), WebAuthnCeremonyState.Kind.REGISTRATION, namespaceTime, CLOCK).isEmpty());
-        assertTrue(WebAuthnCeremonyConsumption.prepare(snapshot, codec, encoded.key(), ID,
-                BINDING, WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION,
-                namespaceTime, CLOCK).isEmpty());
-        assertTrue(WebAuthnCeremonyConsumption.prepare(snapshot, codec, encoded.key(), bytes(2),
-                BINDING, WebAuthnCeremonyState.Kind.REGISTRATION, namespaceTime, CLOCK).isEmpty());
+        assertRefused(WebAuthnRejectionReason.BROWSER_BINDING_MISMATCH, () -> WebAuthnCeremonyConsumption.prepare(
+                snapshot, codec, encoded.key(), ID, bytes(66), Set.of(WebAuthnCeremonyState.Kind.REGISTRATION),
+                namespaceTime, CLOCK));
+        assertRefused(WebAuthnRejectionReason.CEREMONY_MISMATCH, () -> WebAuthnCeremonyConsumption.prepare(
+                snapshot, codec, encoded.key(), ID, BINDING, Set.of(WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION),
+                namespaceTime, CLOCK));
+        assertRefused(WebAuthnRejectionReason.CEREMONY_NOT_PENDING, () -> WebAuthnCeremonyConsumption.prepare(
+                snapshot, codec, encoded.key(), bytes(2), BINDING, Set.of(WebAuthnCeremonyState.Kind.REGISTRATION),
+                namespaceTime, CLOCK));
         var consumedSnapshot = WebAuthnStoreSnapshot.fromEntries(
                 Set.of(encoded.key(), namespaceClock.key()), Map.of(
                 encoded.key(), WebAuthnStoreEntry.Present.fromVersionAndSealedBytes(
                         new byte[] {3}, prepared.mutation().getSealedBytes().orElseThrow()),
                 namespaceClock.key(), WebAuthnStoreEntry.Absent.confirmed()), ScriptedWebAuthnStore.observation(NOW));
         var consumedTime = namespaceClock.prepare(consumedSnapshot, NOW, CLOCK);
-        assertTrue(WebAuthnCeremonyConsumption.prepare(consumedSnapshot, codec, encoded.key(), ID,
-                BINDING, WebAuthnCeremonyState.Kind.REGISTRATION, consumedTime, CLOCK).isEmpty());
+        assertRefused(WebAuthnRejectionReason.CEREMONY_NOT_PENDING, () -> WebAuthnCeremonyConsumption.prepare(
+                consumedSnapshot, codec, encoded.key(), ID, BINDING, Set.of(WebAuthnCeremonyState.Kind.REGISTRATION),
+                consumedTime, CLOCK));
         assertThrows(IllegalArgumentException.class, () -> WebAuthnCeremonyConsumption.prepare(
                 consumedSnapshot, codec, encoded.key(), ID, BINDING,
-                WebAuthnCeremonyState.Kind.REGISTRATION, namespaceTime, CLOCK));
+                Set.of(WebAuthnCeremonyState.Kind.REGISTRATION), namespaceTime, CLOCK));
 
         var rolledBackSnapshot = WebAuthnStoreSnapshot.fromEntries(
                 Set.of(encoded.key(), namespaceClock.key()), Map.of(
@@ -249,6 +268,10 @@ final class WebAuthnCeremonyRecordCodecTests {
         } finally {
             Arrays.fill(payload, (byte) 0);
         }
+    }
+
+    private static void assertRefused(@NonNull WebAuthnRejectionReason reason, @NonNull Executable attempt) {
+        assertEquals(reason, assertThrows(WebAuthnResponseException.class, attempt).reason());
     }
 
     private static byte @NonNull [] change(byte @NonNull [] bytes, int offset, int replacement) {

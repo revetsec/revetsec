@@ -54,12 +54,18 @@ PROVIDED_AND_TEST = """
 </dependencies></dependencyManagement>
 <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId>
   <dependencies><dependency><groupId>com.google.errorprone</groupId><artifactId>error_prone_core</artifactId>
-  <version>2.50.0</version></dependency></dependencies></plugin></plugins></build>
+  <version>2.53.0</version></dependency></dependencies></plugin></plugins></build>
 <profiles><profile><id>integration</id><dependencies>
   <dependency><groupId>org.testcontainers</groupId><artifactId>testcontainers</artifactId><version>2.0.5</version>
     <scope>test</scope></dependency>
 </dependencies></profile></profiles>
 """
+
+
+KIT_CORE = (
+    "<dependency><groupId>com.revetsec</groupId><artifactId>revetsec</artifactId>"
+    "<version>${project.version}</version></dependency>"
+)
 
 
 def pom(body, coordinates=COORDINATES, opening=POM_OPEN):
@@ -170,6 +176,74 @@ class PublishedPomTests(unittest.TestCase):
     def test_non_jar_packaging_rejected(self):
         coordinates = COORDINATES.replace("<packaging>jar</packaging>", "<packaging>pom</packaging>")
         self.assert_rejected(pom("", coordinates=coordinates), "packaging is 'pom'")
+
+    def test_kits_expose_exactly_their_own_compile_dependencies(self):
+        core = KIT_CORE
+        junit = (
+            "<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter-api</artifactId>"
+            "<version>6.1.3</version></dependency>"
+        )
+        other = "<dependency><groupId>g</groupId><artifactId>a</artifactId><version>1</version></dependency>"
+        cases = {
+            VERIFIER.TEST_KIT: (core, [
+                "", junit, core + junit, core + other,
+                core.replace("${project.version}", "1.1.0"),
+                core.replace("</dependency>", "<scope>runtime</scope></dependency>"),
+                core.replace("</dependency>", "<scope>provided</scope></dependency>"),
+            ]),
+            VERIFIER.STORE_KIT: (core + junit, ["", core, junit, core + junit + other]),
+        }
+        for artifact, (accepted, refused) in cases.items():
+            coordinates = COORDINATES.replace("<artifactId>revetsec</artifactId>", f"<artifactId>{artifact}</artifactId>")
+            expected = ("com.revetsec", artifact, "1.0.0-SNAPSHOT")
+            with self.subTest(artifact=artifact):
+                body = PROVIDED_AND_TEST.replace("<dependencies>", "<dependencies>" + accepted, 1)
+                self.assertEqual(self.verify(pom(body, coordinates), expected).artifact_id, artifact)
+            for dependencies in refused:
+                with self.subTest(artifact=artifact, dependencies=dependencies):
+                    self.assert_rejected(pom(f"<dependencies>{dependencies}</dependencies>", coordinates),
+                                         VERIFIER.KIT_RULES[artifact], expected)
+            for dependencies in (
+                accepted + core,
+                accepted.replace("</dependency>", "<optional>true</optional></dependency>"),
+                accepted.replace("</dependency>", "<exclusions/></dependency>"),
+            ):
+                with self.subTest(artifact=artifact, dependencies=dependencies):
+                    self.assert_rejected(pom(f"<dependencies>{dependencies}</dependencies>", coordinates),
+                                         "unexpected declaration for kit dependency com.revetsec:revetsec", expected)
+
+    def test_kit_profile_cannot_add_a_compile_dependency(self):
+        coordinates = COORDINATES.replace("<artifactId>revetsec</artifactId>", f"<artifactId>{VERIFIER.TEST_KIT}</artifactId>")
+        body = (f"<dependencies>{KIT_CORE}</dependencies><profiles><profile><id>extra</id>"
+                + dependency("") + "</profile></profiles>")
+        self.assert_rejected(pom(body, coordinates), "profile extra dependencies",
+                             ("com.revetsec", VERIFIER.TEST_KIT, "1.0.0-SNAPSHOT"))
+
+    def test_a_kit_name_in_another_group_gets_no_exception(self):
+        coordinates = COORDINATES.replace("com.revetsec<", "com.example<").replace(
+            "<artifactId>revetsec</artifactId>", f"<artifactId>{VERIFIER.TEST_KIT}</artifactId>")
+        self.assert_rejected(pom(f"<dependencies>{KIT_CORE}</dependencies>", coordinates), "has scope 'compile'",
+                             ("com.example", VERIFIER.TEST_KIT, "1.0.0-SNAPSHOT"))
+
+    def test_core_never_names_the_test_kit(self):
+        named = ("<groupId>com.revetsec</groupId><artifactId>revetsec-testkit</artifactId><version>1</version>")
+        for body in (
+            f"<dependencies><dependency>{named}<scope>test</scope></dependency></dependencies>",
+            f"<dependencies><dependency>{named}<scope>provided</scope></dependency></dependencies>",
+            f"<dependencyManagement><dependencies><dependency>{named}</dependency></dependencies></dependencyManagement>",
+            "<modules><module>revetsec-testkit</module></modules>",
+        ):
+            with self.subTest(body=body):
+                self.assert_rejected(pom(body), "names the test kit")
+        adapter = COORDINATES.replace("<artifactId>revetsec</artifactId>", "<artifactId>revetsec-soklet</artifactId>")
+        self.verify(pom(f"<dependencies><dependency>{named}<scope>test</scope></dependency></dependencies>", adapter),
+                    ("com.revetsec", "revetsec-soklet", "1.0.0-SNAPSHOT"))
+
+    def test_the_repository_poms_pass(self):
+        root = SCRIPT.parents[1]
+        for path in ("pom.xml", "store-conformance/pom.xml", "testkit/pom.xml"):
+            with self.subTest(path=path):
+                VERIFIER.verify_pom(root / path)
 
     def test_every_violation_is_listed(self):
         body = (

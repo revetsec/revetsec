@@ -21,17 +21,50 @@ import com.revetsec.internal.crypto.EcPublicKeys;
 import com.revetsec.internal.crypto.Ed25519PublicKeys;
 import com.revetsec.internal.crypto.KeyRejectedException;
 import com.revetsec.internal.crypto.RsaPublicKeys;
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import org.jspecify.annotations.NonNull;
 
+import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.security.PublicKey;
 import java.util.Arrays;
+import java.util.List;
 
 import static java.util.Objects.requireNonNull;
 
 /** Decoder of the selected CTAP2-canonical public COSE key shapes; delegates cryptographic key checks to core. */
 final class WebAuthnCoseKey {
+    private static final int BYTE_STRING = 0x40;
+    /** Every label of the selected key shapes, in canonical order. */
+    private static final @NonNull List<@NonNull Integer> LABELS = List.of(1, 3, -1, -2, -3);
+
     private WebAuthnCoseKey() { }
+
+    /**
+     * Puts the members of a stored key in canonical order. Some libraries stored RSA keys in another order. This is for
+     * imports only: a browser must send the canonical form. The result still has to pass {@link #parse(byte[])}.
+     */
+    static byte @NonNull [] canonical(byte @NonNull [] encoding) throws WebAuthnCborException {
+        requireNonNull(encoding);
+        if (encoding.length > 1_024) throw new WebAuthnCborException();
+        WebAuthnCborReader reader = new WebAuthnCborReader(encoding, 0);
+        int members = reader.length(5, LABELS.size());
+        byte[][] sorted = new byte[LABELS.size()][];
+        for (int member = 0; member < members; member++) {
+            int start = reader.position();
+            int label = LABELS.indexOf(reader.integer());
+            if (label < 0 || sorted[label] != null) throw new WebAuthnCborException();
+            int value = reader.position();
+            if (value < encoding.length && (encoding[value] & 0xe0) == BYTE_STRING) reader.bytes(encoding.length);
+            else reader.integer();
+            sorted[label] = Arrays.copyOfRange(encoding, start, reader.position());
+        }
+        if (!reader.finished()) throw new WebAuthnCborException();
+        ByteArrayOutputStream canonical = new ByteArrayOutputStream(encoding.length);
+        canonical.write(encoding[0]);
+        for (byte[] member : sorted) if (member != null) canonical.writeBytes(member);
+        return canonical.toByteArray();
+    }
 
     static @NonNull Parsed parse(byte @NonNull [] encoding) throws WebAuthnCborException {
         requireNonNull(encoding);
@@ -74,7 +107,8 @@ final class WebAuthnCoseKey {
                 if (modulus.length < 256 || new BigInteger(1, modulus).bitLength() > 4_096
                     || !Arrays.equals(exponent, new byte[] {1, 0, 1})) throw new WebAuthnCborException();
                 key = RsaPublicKeys.fromComponents(modulus, exponent);
-            } else throw new WebAuthnCborException();
+            } else throw new WebAuthnCborException(algorithm == -7 || algorithm == -8 || algorithm == -257
+                    ? WebAuthnRejectionReason.MALFORMED_RESPONSE : WebAuthnRejectionReason.UNSUPPORTED_RESPONSE);
         } catch (KeyRejectedException exception) {
             throw new WebAuthnCborException();
         }

@@ -41,19 +41,21 @@ import java.util.Map;
 import java.util.Set;
 import org.jspecify.annotations.NonNull;
 
-/** Disposable Soklet passkey browser app, served behind an HTTPS edge at one trusted DNS origin. */
+/** Disposable Soklet passkey browser app: plain HTTP at localhost, or behind an HTTPS edge at one trusted DNS origin. */
 public final class PasskeyPlayground {
     private PasskeyPlayground() { }
 
     public static void main(java.lang.@NonNull String @NonNull [] args) throws Exception {
         Map<String, String> env = System.getenv();
-        String origin = required(env, "REVETSEC_PASSKEY_ORIGIN");
-        String relyingPartyId = required(env, "REVETSEC_PASSKEY_RP_ID");
         String accessKey = privateKeyFile(Path.of(required(env, "REVETSEC_PASSKEY_ACCESS_KEY_FILE")));
         int port = Integer.parseInt(env.getOrDefault("REVETSEC_PASSKEY_HTTP_PORT", "8093"));
+        // Without any site configuration the demo serves this computer only.
+        boolean localhost = env.get("REVETSEC_PASSKEY_ORIGIN") == null && env.get("REVETSEC_PASSKEY_RP_ID") == null;
+        String origin = localhost ? "http://localhost:" + port : required(env, "REVETSEC_PASSKEY_ORIGIN");
+        String relyingPartyId = localhost ? "localhost" : required(env, "REVETSEC_PASSKEY_RP_ID");
         PasskeyApp app = new PasskeyApp(origin, relyingPartyId, accessKey, Clock.systemUTC());
         Soklet soklet = Soklet.run(config(app, port));
-        System.out.println("Passkey demo listening on IPv4 loopback; fresh volatile state.");
+        System.out.println("Passkey demo for " + origin + " listening on IPv4 loopback; fresh volatile state.");
         if (!soklet.awaitShutdown().isComplete())
             throw new IllegalStateException("Passkey demo shutdown incomplete");
     }

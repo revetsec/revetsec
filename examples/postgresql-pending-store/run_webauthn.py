@@ -435,7 +435,7 @@ def main() -> None:
             check(flow("complete-auth", sign_in_id, sign_in_challenge, "1", auth_key=auth_key)
                   == "REJECTED", "authentication-cross-jvm-single-use")
             reauth_id, reauth_challenge = begin("begin-reauth")
-            check(flow("complete-auth", reauth_id, reauth_challenge, "2", auth_key=auth_key)
+            check(flow("complete-reauth", reauth_id, reauth_challenge, "2", auth_key=auth_key)
                   == "SUCCEEDED_REAUTHENTICATION", "cross-jvm-account-pinned-reauthentication")
 
             race_id, race_challenge = begin("begin-auth")

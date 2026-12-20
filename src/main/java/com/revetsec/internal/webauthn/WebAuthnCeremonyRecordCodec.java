@@ -43,6 +43,10 @@ final class WebAuthnCeremonyRecordCodec {
     private static final int REGISTRATION_KIND_CODE = 1;
     private static final int DISCOVERABLE_AUTHENTICATION_KIND_CODE = 2;
     private static final int ACCOUNT_REAUTHENTICATION_KIND_CODE = 3;
+    private static final int UPGRADE_REGISTRATION_KIND_CODE = 4;
+    private static final int SECURITY_KEY_REGISTRATION_KIND_CODE = 5;
+    private static final int SECOND_FACTOR_KIND_CODE = 6;
+    private static final int SECOND_FACTOR_AFTER_PASSKEY_KIND_CODE = 7;
     private static final int FIXED_BYTES = 3 + 32 + 32 + 32 + 8 + 4 + 8 + 4 + 1 + 1 + 1;
     private static final int MAXIMUM_PAYLOAD_BYTES = 2_400;
 
@@ -188,17 +192,25 @@ final class WebAuthnCeremonyRecordCodec {
             case REGISTRATION -> REGISTRATION_KIND_CODE;
             case DISCOVERABLE_AUTHENTICATION -> DISCOVERABLE_AUTHENTICATION_KIND_CODE;
             case ACCOUNT_REAUTHENTICATION -> ACCOUNT_REAUTHENTICATION_KIND_CODE;
+            case UPGRADE_REGISTRATION -> UPGRADE_REGISTRATION_KIND_CODE;
+            case SECURITY_KEY_REGISTRATION -> SECURITY_KEY_REGISTRATION_KIND_CODE;
+            case SECOND_FACTOR -> SECOND_FACTOR_KIND_CODE;
+            case SECOND_FACTOR_AFTER_PASSKEY -> SECOND_FACTOR_AFTER_PASSKEY_KIND_CODE;
         };
     }
 
-    private static WebAuthnCeremonyState.@NonNull Kind kindFromCode(int code)
-            throws WebAuthnRecordException {
+    /** Also used by the envelope's own payload check, so both accept exactly the same kinds. */
+    static WebAuthnCeremonyState.@NonNull Kind kindFromCode(int code) throws WebAuthnRecordException {
         return switch (code) {
             case REGISTRATION_KIND_CODE -> WebAuthnCeremonyState.Kind.REGISTRATION;
             case DISCOVERABLE_AUTHENTICATION_KIND_CODE ->
                     WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION;
             case ACCOUNT_REAUTHENTICATION_KIND_CODE ->
                     WebAuthnCeremonyState.Kind.ACCOUNT_REAUTHENTICATION;
+            case UPGRADE_REGISTRATION_KIND_CODE -> WebAuthnCeremonyState.Kind.UPGRADE_REGISTRATION;
+            case SECURITY_KEY_REGISTRATION_KIND_CODE -> WebAuthnCeremonyState.Kind.SECURITY_KEY_REGISTRATION;
+            case SECOND_FACTOR_KIND_CODE -> WebAuthnCeremonyState.Kind.SECOND_FACTOR;
+            case SECOND_FACTOR_AFTER_PASSKEY_KIND_CODE -> WebAuthnCeremonyState.Kind.SECOND_FACTOR_AFTER_PASSKEY;
             default -> throw new WebAuthnRecordException();
         };
     }

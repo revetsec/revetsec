@@ -1,0 +1,17 @@
+{
+  "issuer": "https://idp.example",
+  "idTokenSigningAlgorithms": ["HS256"],
+  "compatibility": ["HMAC_ID_TOKENS"],
+  "header": {"typ": "JWT", "alg": "HS256"},
+  "claims": {
+    "iss": "https://idp.example",
+    "sub": "sample-user",
+    "aud": "client",
+    "exp": 1797426000,
+    "iat": 1797422400,
+    "nonce": "{nonce}",
+    "amr": ["pwd"],
+    "name": "Sample User",
+    "picture": "https://images.example/sample"
+  }
+}

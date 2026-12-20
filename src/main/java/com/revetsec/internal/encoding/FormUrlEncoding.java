@@ -19,6 +19,10 @@ package com.revetsec.internal.encoding;
 import org.jspecify.annotations.NonNull;
 
 import javax.annotation.concurrent.ThreadSafe;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 import static java.util.Objects.requireNonNull;
@@ -64,10 +68,7 @@ public final class FormUrlEncoding {
 		// The value may be a client secret (RFC 6749 section 2.3.1), so both temporary buffers are zeroed.
 		byte[] bytes = StrictUtf8.encode(value);
 		try {
-			long length = 0;
-			for (byte octet : bytes)
-				length += (isUnreserved(octet & 0xFF) || octet == ' ') ? 1 : 3;
-			char[] chars = new char[Math.toIntExact(length)];
+			char[] chars = new char[encodedLength(bytes)];
 			try {
 				int position = 0;
 				for (byte octet : bytes) {
@@ -103,6 +104,60 @@ public final class FormUrlEncoding {
 	 */
 	public static @NonNull String decode(@NonNull String encoded) throws EncodingException {
 		return PercentDecoding.decode(encoded, true);
+	}
+
+	/**
+	 * Decodes a secret name or value from raw form bytes, reading {@code +} as a space, without ever making a
+	 * {@link String} of it. Unlike {@link #decode(String)}, it accepts only ASCII input: other characters must be
+	 * percent-encoded.
+	 *
+	 * @param raw   the bytes that contain the encoded text
+	 * @param start the index of its first byte
+	 * @param end   the index after its last byte
+	 * @return the decoded UTF-8 bytes, which the caller must overwrite after use
+	 * @throws EncodingException if a byte is not ASCII, an escape is malformed or the result is not well-formed UTF-8
+	 */
+	public static byte @NonNull [] decodeSecret(byte @NonNull [] raw, int start, int end) throws EncodingException {
+		requireNonNull(raw);
+		byte[] result = new byte[end - start];
+		int used = 0;
+		try {
+			for (int i = start; i < end; i++) {
+				if (raw[i] < 0)
+					throw new EncodingException(EncodingException.Kind.INVALID_CHARACTER);
+				if (raw[i] == '%') {
+					int high = i + 2 < end ? PercentDecoding.hexValue((char) raw[i + 1]) : -1;
+					int low = i + 2 < end ? PercentDecoding.hexValue((char) raw[i + 2]) : -1;
+					if (high < 0 || low < 0)
+						throw new EncodingException(EncodingException.Kind.MALFORMED_PERCENT_ENCODING);
+					result[used++] = (byte) ((high << 4) | low);
+					i += 2;
+				} else {
+					result[used++] = raw[i] == '+' ? (byte) ' ' : raw[i];
+				}
+			}
+			char[] characters = new char[used];
+			try {
+				CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder();
+				CharBuffer output = CharBuffer.wrap(characters);
+				if (!decoder.decode(ByteBuffer.wrap(result, 0, used), output, true).isUnderflow()
+						|| !decoder.flush(output).isUnderflow())
+					throw new EncodingException(EncodingException.Kind.INVALID_UTF8);
+			} finally {
+				Arrays.fill(characters, '\0');
+			}
+			return Arrays.copyOf(result, used);
+		} finally {
+			Arrays.fill(result, (byte) 0);
+		}
+	}
+
+	/** Size of a form value in bytes, without materializing a copy of a secret as a string. */
+	public static int encodedLength(byte @NonNull [] bytes) {
+		long length = 0;
+		for (byte octet : bytes)
+			length += (isUnreserved(octet & 0xFF) || octet == ' ') ? 1 : 3;
+		return Math.toIntExact(length);
 	}
 
 	private static boolean isUnreserved(int octet) {

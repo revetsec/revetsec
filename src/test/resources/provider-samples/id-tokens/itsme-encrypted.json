@@ -1,0 +1,5 @@
+{
+  "issuer": "https://idp.example",
+  "idTokenSigningAlgorithms": ["RS256"],
+  "idToken": "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkExMjhDQkMtSFMyNTYiLCJraWQiOiJzYW1wbGUifQ.gzX6VtSHVi3iSPR778cnQzNAUd3_zCwJJ19mVFSZAxdZR0XuF8CPeYzX3OC6gVXc2hT2OYwdFUURZSChMwF8CQ.JFlCU5EbwTd7qz4MtlPB8A.6vLBJ0LLjBYby9hLAyubuYmZojKCVCZyygHMbt0mj33OmYetayvHkwVjT4nZC5AQ.dfEvgWlrlnghpuGj-3hfLw"
+}

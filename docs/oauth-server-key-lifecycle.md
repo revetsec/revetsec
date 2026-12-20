@@ -15,6 +15,7 @@ Keep one authoritative application record for each issuer, protected by the appl
 | Published key IDs and their exact public material | Preserve the verification set and reject assigning an existing ID to different material. Keep the material binding after a key leaves the current set. |
 | Publication acknowledgement for the generation's exact public representation | Establish that its keys reached every serving JWKS path and required distribution destination before declaring publication. |
 | First publication history and retention obligations for each key | Preserve publication age and required verification overlap after a process stops. |
+| IDs of withdrawn, compromised keys | List them in every later generation and never publish them again. |
 | Recovery/fencing identity for the authoritative record | Prevent an older backup, stale writer or isolated node from silently replacing current history. |
 
 `getSnapshot(remainingBudget)` receives a remaining time budget. It receives neither the candidate access-token expiry nor a durable notification of successful issuance. A provider cannot reconstruct a global retention floor by watching callback invocations. Persist a conservative retention promise **before** permitting the issuance that depends on it. Failed signing or uncertain issuance can still require the conservative promise to remain.
@@ -23,9 +24,11 @@ One workable policy is to declare finite `retirementNotBefore` values in advance
 
 `ceil-to-whole-second(E + clockSkew + totalDeadline + publicMetadataHttpCacheMaxAge)`
 
-Choose E to cover the latest expiry any serving node or already admitted operation may issue under the applicable configuration. Account for in-flight work when changing the active key; if that bound is uncertain, quiesce and drain issuance first. The issuer refuses a candidate whose configured requirement exceeds the declared retirement boundary. It does not extend the provider's durable promise automatically. Increasing a boundary requires a new consistent generation; keep any older, longer promise.
+Choose E to cover the latest expiry any serving node or already admitted operation may issue under the applicable configuration. If the issuer serves machine clients, that is usually set by `clientAccessTokenLifetime`, 90 minutes by default, and not by `accessTokenLifetime`. Account for in-flight work when changing the active key; if that bound is uncertain, quiesce and drain issuance first. The issuer refuses a candidate whose configured requirement exceeds the declared retirement boundary. It does not extend the provider's durable promise automatically. Increasing a boundary requires a new consistent generation; keep any older, longer promise.
 
-A key with no declared retirement boundary cannot simply disappear from the next observed snapshot. An application that previously allowed indefinite overlap must establish its actual outstanding obligations before declaring finite retirement. Absence of a local in-memory reservation after restart is not evidence that no tokens remain.
+The formula uses the issuer's current settings. Before you raise `clockSkew`, `totalDeadline`, `publicMetadataHttpCacheMaxAge`, `accessTokenLifetime` or `clientAccessTokenLifetime`, declare boundaries that cover the new values. With a boundary that is too early, code exchange, refresh and token requests of machine clients fail with 503 and revoke nothing. [Retention and lifetime settings](oauth-server-application-contracts.md#retention-and-lifetime-settings) describes the effect on existing grants.
+
+A key with no declared retirement boundary cannot simply disappear from the next observed snapshot. The one exception is a key [declared compromised](#replace-a-compromised-signing-key). An application that previously allowed indefinite overlap must establish its actual outstanding obligations before declaring finite retirement. Absence of a local in-memory reservation after restart is not evidence that no tokens remain.
 
 ## Publish, activate and retain
 
@@ -49,6 +52,36 @@ OAuthIssuerKeySnapshot snapshot = OAuthIssuerKeySnapshot
 ```
 
 This construction checks the declaration's shape and public projections. It does not acknowledge external publication, write durable history or discover a missing prior key. `OAuthIssuerKeyProvider.fromSnapshot(snapshot)` is appropriate for an intentionally fixed declaration; it does not add persistence or coordinate rotation.
+
+## Replace a compromised signing key
+
+Anyone who holds a signing key can forge access tokens, so withdraw it without waiting for its promised retention. In normal operation, keep a second key published as a standby, with its private key stored separately. It can then sign as soon as the first key is withdrawn.
+
+1. Publish a new generation with a later `publishedAt`. Make the standby key active. Leave the stolen key out of `verificationKeys` and `retirementNotBefore`, and list its ID in `compromisedKeyIds`.
+2. Give every node this generation, and replace any copy of the JWKS that you publish elsewhere. A node that still reads the old generation keeps publishing the stolen key and signing with it.
+3. Purge any HTTP cache in front of the JWKS. Refresh or restart the services that validate tokens from a cached key set, or wait until their caches expire.
+4. Keep the ID in `compromisedKeyIds` in every later generation, and never use it for another key. A node that missed the first generation needs the declaration to accept a later one.
+
+```java
+OAuthIssuerKeySnapshot snapshot = OAuthIssuerKeySnapshot
+    .withActiveKey(standbySigningKey)
+    .generation(nextGeneration)
+    .publishedAt(actualPublicationInstant)
+    .compromisedKeyIds(Set.of(stolenKeyId))
+    .build();
+```
+
+A running issuer then behaves as follows:
+
+- The key leaves the published key set at once. The issuer's own validation and introspection refuse every token it signed. A response that was being signed with it is not released, and its code or refresh token is not spent.
+- A standby that this node has already published for `publicMetadataHttpCacheMaxAge` signs at once. Without a standby, or on a node that has not issued or checked a token since it started, issuing pauses for that wait, 60 seconds by default. Code exchange and refresh fail with 503 during the pause and spend nothing.
+- Clients whose access token is refused can use their refresh token. Grants and refresh tokens do not depend on the signing key.
+- An access token signed by the withdrawn key can no longer revoke its grant, although the revocation endpoint still answers with the empty 200. Clients must revoke with their refresh token, or you can call `revokeGrant` or `revokeSubject`.
+- Services that validate tokens without asking the issuer accept forged tokens until their cached key set is refreshed. With the issuer's default 60-second `max-age`, Revetsec's `RemoteJwksSource` refreshes after one minute. While refreshes fail, it keeps using the old set for up to 12 hours by default, so check that the JWKS endpoint answers after the change. Other libraries have their own cache rules.
+
+The issuer refuses the whole snapshot when a published key is missing and is neither past its retirement boundary nor listed, for example because the listed ID is wrong. It also refuses a snapshot that withdraws a key but publishes it under another ID, or that publishes an ID the previous snapshot listed. Token issuing, the key set and online validation then fail until a corrected snapshot arrives. The issuer compares only with the last snapshot it accepted, so your own lifecycle record must keep withdrawn keys out for good. A generation that a node has already accepted cannot change, so publish a correction as a new generation.
+
+Withdrawal does not revoke grants. Also call `revokeAllGrants()` when the authorization store, a state-sealing key or the host that held the signing key may be affected.
 
 ## Starting a new process
 

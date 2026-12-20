@@ -1,0 +1,9 @@
+{
+  "grant": "authorization_code",
+  "requestedScopes": ["profile"],
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {"access_token": "sample-access-token", "expires_in": 5184000, "scope": "profile"}
+  }
+}

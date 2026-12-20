@@ -38,7 +38,8 @@ final class TotpResultContractTests {
 		for(Class<?> family:List.of(TotpEnrollmentRequestResult.class,TotpEnrollmentResult.class,
 				TotpVerificationResult.class,RecoveryCodeUseResult.class,RecoveryCodeRotationResult.class,
 				TotpFactorRemovalResult.class,TotpEnrollmentCancellationResult.class,
-				TotpNamespaceInitializationResult.class,TotpStoreResealResult.class)) {
+				TotpNamespaceInitializationResult.class,TotpStoreResealResult.class,
+				TotpFactorImportResult.class)) {
 			Class<?> variant=List.of(family.getDeclaredClasses()).stream()
 					.filter(type->type.getSimpleName().equals("ReconciliationRequired")).findFirst().orElseThrow();
 			assertTrue(Modifier.isPublic(variant.getModifiers()));

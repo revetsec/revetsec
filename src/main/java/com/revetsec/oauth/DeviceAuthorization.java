@@ -32,10 +32,12 @@ import org.jspecify.annotations.Nullable;
 
 import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.oauth.OidcTransactionAccess;
+import com.revetsec.jose.JwksUnavailableException;
 import com.revetsec.jose.JwsAlgorithm;
 import javax.annotation.concurrent.ThreadSafe;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
@@ -96,13 +98,17 @@ public final class DeviceAuthorization {
 	}
 
 	static @NonNull DeviceAuthorization parse(@NonNull OAuthClient client, @NonNull AuthorizationServerMetadata metadata,
-			@NonNull Set<@NonNull String> scopes, @NonNull RawResponse response, long start) {
+			@NonNull Set<@NonNull String> scopes, @NonNull RawResponse response, long start,
+			@NonNull Supplier<@NonNull Instant> dateReference) {
 		byte[] body = response.body();
 		try {
 			JsonValue parsed = JsonCodec.parse(body, JsonLimits.protocolDocument(Limits.HTTP_RESPONSE_BODY_SIZE.getDefaultIntValue()));
 			if (!(parsed instanceof JsonObject object)) throw malformed();
 			Map<String, JsonValue> members = object.getMembers();
-			if (members.containsKey("error")) throw malformed();
+			if (members.containsKey("error")) {
+				OAuthErrorResponseException error = TokenResponseParser.errorSentWithSuccess(members, response, dateReference);
+				throw error != null ? error : malformed();
+			}
 			String device = text(members, "device_code");
 			String user = text(members, "user_code");
 			if (device.length() > MAXIMUM_DEVICE_CODE_LENGTH || user.length() > MAXIMUM_USER_CODE_LENGTH
@@ -185,11 +191,12 @@ public final class DeviceAuthorization {
 	 * Makes at most one token request. When polling can continue, the retryable result carries
 	 * the reason and a delay bounded by the remaining grant lifetime. Early and concurrent calls
 	 * send no additional token request. A pending, slow-down, denied or expired answer is recognized on HTTP 200
-	 * and on every 4xx status, because providers differ in the status they send. A response with an error member
-	 * never releases credentials. Each slow-down response adds five seconds to the provider's minimum
-	 * interval. A network failure after submission doubles the polling interval until the next pending or
-	 * slow-down response. Interruption throws an exception and preserves the thread's interrupt status.
-	 * An interruption after submission closes the grant.
+	 * and on every 4xx status, because providers differ in the status they send. Any other error at those statuses
+	 * rejects the grant, except one that reports a temporary condition. A response with an error member
+	 * never releases credentials; on HTTP 200, an error beside a token is malformed and finishes the grant.
+	 * Each slow-down response adds five seconds to the provider's minimum interval. A network failure after
+	 * submission doubles the polling interval until the next pending or slow-down response. Interruption throws an
+	 * exception and preserves the thread's interrupt status. An interruption after submission closes the grant.
 	 * @return the poll outcome
 	 * @since 1.1.0
 	 */
@@ -265,8 +272,17 @@ public final class DeviceAuthorization {
 			if (!this.submitted && failure instanceof OAuthConfigurationException configuration) {
 				if (configuration.getReason() == OAuthException.Reason.CLOCK_UNAVAILABLE)
 					return scheduleRetry(DeviceTokenPollResult.RetryReason.CLOCK_UNAVAILABLE, this.interval, now);
-				if (configuration.getReason() == OAuthException.Reason.CLIENT_ASSERTION_KEY_UNAVAILABLE)
-					return scheduleRetry(DeviceTokenPollResult.RetryReason.CLIENT_ASSERTION_KEY_UNAVAILABLE, this.interval, now);
+				if (configuration.getReason() == OAuthException.Reason.CLIENT_ASSERTION_KEY_UNAVAILABLE
+						|| configuration.getReason() == OAuthException.Reason.CLIENT_ASSERTION_UNAVAILABLE
+						|| configuration.getReason() == OAuthException.Reason.CLIENT_ASSERTION_EXPIRED)
+					return scheduleRetry(DeviceTokenPollResult.RetryReason.CLIENT_ASSERTION_UNAVAILABLE, this.interval, now);
+			}
+
+			// An ID token's signing keys are loaded before submission, so the device code is still unused.
+			if (!this.submitted && failure instanceof JwksUnavailableException keys) {
+				if (keys.getReason() == JwksUnavailableException.Reason.INTERRUPTED) throw keys;
+				if (keys.isTemporaryCondition())
+					return scheduleRetry(DeviceTokenPollResult.RetryReason.SIGNING_KEYS_UNAVAILABLE, this.interval, now);
 			}
 
 			// Discovery applies its own shared cooldown before allowing another metadata fetch.

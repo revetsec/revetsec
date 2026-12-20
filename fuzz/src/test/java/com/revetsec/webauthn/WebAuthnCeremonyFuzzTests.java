@@ -17,6 +17,7 @@
 package com.revetsec.webauthn;
 
 import com.code_intelligence.jazzer.junit.FuzzTest;
+import com.revetsec.OperationBinding;
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
 import com.revetsec.internal.encoding.Base64Url;
@@ -164,14 +165,12 @@ public final class WebAuthnCeremonyFuzzTests {
 
         var pinned = Assertions.assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class,
                 rp.beginReauthenticationResult(HANDLE, "transfer", BINDING)).getRequest();
-        var stepUp = Assertions.assertInstanceOf(WebAuthnAuthenticationResult.Succeeded.class,
-                rp.completeAuthenticationResult(pinned.getCeremonyId(),
-                        assertion(id, KEY.getPrivate(), pinned.getPublicKeyOptions()
-                                .find("challenge").map(com.revetsec.json.JsonString.class::cast).map(com.revetsec.json.JsonString::getValue).orElseThrow(), ORIGIN, 0x05, 3,
-                                HANDLE, false, false), BINDING));
-        Assertions.assertEquals(WebAuthnAuthentication.Kind.REAUTHENTICATION,
-                stepUp.getAuthentication().getKind());
-        Assertions.assertEquals("transfer", stepUp.getAuthentication().getActionPurpose().orElseThrow());
+        byte[] stepUp = assertion(id, KEY.getPrivate(), challenge(pinned), ORIGIN, 0x05, 3, HANDLE, false, false);
+        Assertions.assertInstanceOf(WebAuthnAuthenticationResult.Rejected.class,
+                rp.completeAuthenticationResult(pinned.getCeremonyId(), stepUp, BINDING));
+        Assertions.assertEquals("transfer", Assertions.assertInstanceOf(WebAuthnReauthenticationResult.Succeeded.class,
+                rp.completeReauthenticationResult(HANDLE, "transfer", pinned.getCeremonyId(), stepUp, BINDING))
+                .getReauthentication().getActionPurpose());
 
         var pending = Assertions.assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class,
                 rp.beginAuthenticationResult(BINDING)).getRequest();
@@ -279,7 +278,7 @@ public final class WebAuthnCeremonyFuzzTests {
             case 4 -> store.unknownApplied = true;
             case 5 -> store.after = () -> admitted.set(false);
             case 6 -> Thread.currentThread().interrupt();
-            case 7 -> store.after = () -> System.arraycopy(HANDLE, 0, expected, 0, HANDLE.length);
+            case 7 -> store.afterRead = () -> System.arraycopy(HANDLE, 0, expected, 0, HANDLE.length);
             case 8 -> store.after = () -> Arrays.fill(expected, (byte) 9);
             default -> { }
         }
@@ -289,8 +288,9 @@ public final class WebAuthnCeremonyFuzzTests {
                     pending.getCeremonyId(), response, BINDING);
             if (mode == 6) Assertions.assertTrue(Thread.currentThread().isInterrupted());
         } finally { if (mode == 6) Assertions.assertTrue(Thread.interrupted()); }
-        Assertions.assertEquals(mode == 6 ? 0 : 1, store.callbacks - callbacks, "one-callback-no-retry");
-        Assertions.assertEquals(mode == 2 || mode == 3 || mode == 6 ? 0 : 2, store.mutations - mutations, "genuine-effect-class");
+        boolean refusedBeforeWriting = mode == 1 || mode == 6 || mode == 7;
+        Assertions.assertEquals(refusedBeforeWriting ? 0 : 1, store.callbacks - callbacks, "one-callback-no-retry");
+        Assertions.assertEquals(refusedBeforeWriting || mode == 2 || mode == 3 ? 0 : 2, store.mutations - mutations, "genuine-effect-class");
         switch (mode) {
             case 0, 8 -> {
                 var proof = Assertions.assertInstanceOf(WebAuthnReauthenticationResult.Succeeded.class, result).getReauthentication();
@@ -311,14 +311,106 @@ public final class WebAuthnCeremonyFuzzTests {
         Assertions.assertEquals("WebAuthnReauthenticationResult{<redacted>}", result.toString());
     }
 
+    /** The registration mode, the ceremony and the completion method decide together, whatever flags a signed response has. */
+    @FuzzTest(maxDuration = "5m")
+    public void eachCeremonyKindAcceptsOnlyItsOwnResponsesAndCredentials(byte @NonNull [] input) throws Exception {
+        WebAuthnRegistrationMode mode = WebAuthnRegistrationMode.values()[unsigned(input, 0) % 3];
+        int registered = userFlags(unsigned(input, 1));
+        int ceremony = unsigned(input, 2) % 4; // sign-in, reauthentication, second factor, second factor after a passkey
+        int asserted = userFlags(unsigned(input, 3));
+        int method = unsigned(input, 4) % 5; // the first three above, registration, second factor after a passkey
+        int handle = unsigned(input, 5) % 3; // matching, absent, another account
+        boolean firstFactor = unsigned(input, 5) / 3 % 2 == 1; // the credential was the passkey of the sign-in
+        byte[] id = credentialId(Arrays.copyOfRange(input, Math.min(input.length, 6), input.length));
+        OperationBinding binding = OperationBinding.fromTrustedPersistence(BINDING);
+
+        WebAuthnRelyingParty rp = relyingParty();
+        var enrollment = Assertions.assertInstanceOf(WebAuthnRegistrationRequestResult.Prepared.class,
+                rp.beginRegistrationResult(WebAuthnRegistrationOptions.withUserHandle(HANDLE).userName("alice")
+                        .userDisplayName("Alice Example").mode(mode).build(), BINDING)).getRequest();
+        WebAuthnRegistrationResult enrolled = rp.completeRegistrationResult(enrollment.getCeremonyId(),
+                registration(id, challenge(enrollment), ORIGIN, 0x40 | registered, true, -8, false, false), BINDING);
+        boolean registrationAllowed = switch (mode) {
+            case PASSKEY -> registered == 0x05;
+            case SECURITY_KEY -> (registered & 0x01) != 0;
+            case PASSKEY_UPGRADE -> true;
+        };
+        if (!registrationAllowed) {
+            Assertions.assertInstanceOf(WebAuthnRegistrationResult.Rejected.class, enrolled);
+            return;
+        }
+        WebAuthnRegistration registration = Assertions.assertInstanceOf(
+                WebAuthnRegistrationResult.Succeeded.class, enrolled).getRegistration();
+        Assertions.assertEquals(mode, registration.getMode());
+        Assertions.assertEquals((registered & 0x04) != 0, registration.isUserVerifiedAtRegistration());
+
+        String same = signIn(rp, id, binding), other = signIn(rp, flipped(id), binding);
+        Assertions.assertInstanceOf(WebAuthnAuthenticationRequestResult.Rejected.class,
+                rp.beginSecondFactorResult(same, binding)); // the account has no other credential
+        enroll(rp, flipped(id));
+        var request = Assertions.assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class, switch (ceremony) {
+            case 0 -> rp.beginAuthenticationResult(BINDING);
+            case 1 -> rp.beginReauthenticationResult(HANDLE, "transfer", BINDING);
+            case 2 -> rp.beginSecondFactorResult(HANDLE, binding);
+            default -> rp.beginSecondFactorResult(other, binding);
+        }).getRequest();
+        byte[] response = method == 3
+                ? registration(flipped(id), challenge(request), ORIGIN, 0x45, true, -8, false, false)
+                : assertion(id, KEY.getPrivate(), challenge(request), ORIGIN, asserted, 1,
+                        handle == 2 ? flipped(HANDLE) : HANDLE, false, false);
+        if (handle == 1) response = json(new String(response, StandardCharsets.UTF_8)
+                .replace(",\"userHandle\":\"" + Base64Url.encode(HANDLE) + "\"", ""));
+
+        boolean secondFactor = ceremony >= 2;
+        boolean credentialAllowed = ceremony == 2
+                || ceremony == 3 && !firstFactor && (mode == WebAuthnRegistrationMode.SECURITY_KEY || (registered & 0x04) != 0)
+                || ceremony < 2 && mode != WebAuthnRegistrationMode.SECURITY_KEY
+                && (ceremony == 0 || (registered & 0x04) != 0);
+        boolean allowed = method == (ceremony == 3 ? 4 : ceremony) && credentialAllowed && (asserted & 0x01) != 0
+                && (secondFactor || (asserted & 0x04) != 0) && (handle == 0 || handle == 1 && secondFactor);
+        Object result = switch (method) {
+            case 0 -> rp.completeAuthenticationResult(request.getCeremonyId(), response, BINDING);
+            case 1 -> rp.completeReauthenticationResult(HANDLE, "transfer", request.getCeremonyId(), response, BINDING);
+            case 2 -> rp.completeSecondFactorResult(HANDLE, request.getCeremonyId(), response, binding);
+            case 3 -> rp.completeRegistrationResult(request.getCeremonyId(), response, BINDING);
+            default -> rp.completeSecondFactorResult(firstFactor ? same : other, request.getCeremonyId(), response, binding);
+        };
+        boolean succeeded = result instanceof WebAuthnAuthenticationResult.Succeeded
+                || result instanceof WebAuthnReauthenticationResult.Succeeded
+                || result instanceof WebAuthnSecondFactorResult.Succeeded
+                || result instanceof WebAuthnRegistrationResult.Succeeded;
+        Assertions.assertEquals(allowed, succeeded);
+        if (result instanceof WebAuthnAuthenticationResult.Succeeded signIn)
+            Assertions.assertEquals((registered & 0x04) != 0, signIn.getAuthentication().isUserVerificationEstablished());
+        if (result instanceof WebAuthnSecondFactorResult.Succeeded factor)
+            Assertions.assertEquals((asserted & 0x04) != 0, factor.getSecondFactor().isUserVerified());
+    }
+
+    private static @NonNull String signIn(@NonNull WebAuthnRelyingParty rp, byte @NonNull [] credentialId,
+            @NonNull OperationBinding binding) {
+        return rp.toSealedSignIn(new WebAuthnAuthentication("fuzz", RP, HANDLE, credentialId, false, false, false,
+                CLOCK.instant()), binding);
+    }
+
+    /** User presence and user verification, the only two bits that differ between the ceremonies. */
+    private static int userFlags(int value) { return value & 0x05; }
+
+    private static @NonNull String challenge(@NonNull WebAuthnBrowserRequest request) {
+        return ((com.revetsec.json.JsonString) request.getPublicKeyOptions().find("challenge").orElseThrow()).getValue();
+    }
+
     @javax.annotation.concurrent.NotThreadSafe
     private static final class ProofStore implements WebAuthnStore {
         private final @NonNull WebAuthnStore backing = InMemoryWebAuthnStore.fromLimits(128, 2_000_000L);
         private int callbacks, mutations;
         private @org.jspecify.annotations.Nullable WebAuthnStoreCommitResult refusal;
-        private @org.jspecify.annotations.Nullable Runnable after;
+        private @org.jspecify.annotations.Nullable Runnable after, afterRead;
         private boolean unknownApplied;
-        @Override public @NonNull WebAuthnStoreReadResult read(@NonNull Set<@NonNull WebAuthnStoreKey> keys, @NonNull Duration remaining) { return this.backing.read(keys, remaining); }
+        @Override public @NonNull WebAuthnStoreReadResult read(@NonNull Set<@NonNull WebAuthnStoreKey> keys, @NonNull Duration remaining) {
+            WebAuthnStoreReadResult result = this.backing.read(keys, remaining);
+            Runnable callback = this.afterRead; this.afterRead = null; if (callback != null) callback.run();
+            return result;
+        }
         @Override public @NonNull WebAuthnStoreCommitReceipt compareAndCommit(@NonNull WebAuthnStoreWrite write, @NonNull Duration remaining) {
             this.callbacks++; WebAuthnStoreCommitResult selected = this.refusal; this.refusal = null;
             if (selected != null) return selected == WebAuthnStoreCommitResult.UNKNOWN ? WebAuthnStoreCommitReceipt.unknownInstance() : WebAuthnStoreCommitReceipt.fromRefusal(selected);

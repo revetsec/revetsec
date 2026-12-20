@@ -16,7 +16,12 @@
 
 package com.revetsec.internal.webauthn;
 
+import com.revetsec.webauthn.WebAuthnRejectionReason;
+import org.jspecify.annotations.NonNull;
+
 import javax.annotation.concurrent.NotThreadSafe;
+
+import static java.util.Objects.requireNonNull;
 
 /** Fixed, credential-free rejection of malformed or unsupported WebAuthn binary input. Internal only.
  * @since 1.0.0 */
@@ -24,7 +29,19 @@ import javax.annotation.concurrent.NotThreadSafe;
 public final class WebAuthnCborException extends Exception {
     private static final long serialVersionUID = 1L;
 
+    private final @NonNull WebAuthnRejectionReason reason;
+
+    /** Malformed input, the reason for most failures. */
     WebAuthnCborException() {
+        this(WebAuthnRejectionReason.MALFORMED_RESPONSE);
+    }
+
+    WebAuthnCborException(@NonNull WebAuthnRejectionReason reason) {
         super("WebAuthn binary input rejected.", null, false, false);
+        this.reason = requireNonNull(reason);
+    }
+
+    @NonNull WebAuthnRejectionReason reason() {
+        return this.reason;
     }
 }

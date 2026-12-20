@@ -52,7 +52,7 @@ final class WebAuthnCredentialRecordCodecTests {
     @Test void roundTripsCheckedCredentialStateWithUnsignedCounterAndCopies() throws Exception {
         byte[] key = edKey(KeyPairGenerator.getInstance("Ed25519").generateKeyPair());
         var state = WebAuthnCredentialState.checked(ID, HANDLE, AAGUID, key, -8, 0xffff_ffffL,
-                true, true, false);
+                true, true, false, false);
         WebAuthnCredentialRecordCodec codec = credentialCodec();
         var encoded = codec.encode(state, NOW);
         assertEquals(WebAuthnStoreKey.forCredential(NAMESPACE, RP, ID), encoded.key());
@@ -68,7 +68,8 @@ final class WebAuthnCredentialRecordCodecTests {
         assertTrue(restored.backupEligible());
         assertTrue(restored.backedUp());
         assertArrayEquals(AAGUID, restored.aaguid());
-        assertFalse(restored.userVerifiedAtRegistration());
+        assertFalse(restored.userVerificationEstablished());
+        assertFalse(restored.secondFactorOnly());
         assertFalse(encoded.toString().contains(encoded.key().getStorageKey()));
         assertFalse(encoded.toString().contains("AQID"));
     }
@@ -76,7 +77,7 @@ final class WebAuthnCredentialRecordCodecTests {
     @Test void rejectsReboundCredentialKeysAndWrongKinds() throws Exception {
         byte[] key = edKey(KeyPairGenerator.getInstance("Ed25519").generateKeyPair());
         var codec = credentialCodec();
-        var encoded = codec.encode(WebAuthnCredentialState.checked(ID, HANDLE, new byte[16], key, -8, 1, false, false, true), NOW);
+        var encoded = codec.encode(WebAuthnCredentialState.checked(ID, HANDLE, new byte[16], key, -8, 1, false, false, true, false), NOW);
         assertThrows(WebAuthnRecordException.class, () -> codec.decode(
                 WebAuthnStoreKey.forCredential(NAMESPACE, RP, new byte[] {1, 2, 4}),
                 encoded.sealedBytes(), CLOCK));
@@ -89,14 +90,14 @@ final class WebAuthnCredentialRecordCodecTests {
         assertThrows(WebAuthnRecordException.class, () -> codec.decode(wrongAddress, rebound, CLOCK));
     }
 
-    @Test void decodesTheStableVersionThreeByteLayout() throws Exception {
+    @Test void decodesTheVersionFourByteLayout() throws Exception {
         byte[] key = edKey(KeyPairGenerator.getInstance("Ed25519").generateKeyPair());
         WebAuthnStoreKey address = WebAuthnStoreKey.forCredential(NAMESPACE, RP, ID);
-        byte[] wire = rawPayload(ID, HANDLE, AAGUID, key, -8, 0x01020304L, 5);
-        assertEquals(3, wire[0] & 0xff);
+        byte[] wire = rawPayload(ID, HANDLE, AAGUID, key, -8, 0x01020304L, 13);
+        assertEquals(4, wire[0] & 0xff);
         assertEquals(-8, ByteBuffer.wrap(wire, 1, 2).getShort());
         assertEquals(0x01020304, ByteBuffer.wrap(wire, 3, 4).getInt());
-        assertEquals(5, wire[7] & 0xff);
+        assertEquals(13, wire[7] & 0xff);
         assertArrayEquals(AAGUID, Arrays.copyOfRange(wire, 8, 24));
         assertEquals(ID.length, Short.toUnsignedInt(ByteBuffer.wrap(wire, 24, 2).getShort()));
         assertEquals(HANDLE.length, wire[26] & 0xff);
@@ -110,7 +111,8 @@ final class WebAuthnCredentialRecordCodecTests {
         assertArrayEquals(AAGUID, restored.aaguid());
         assertTrue(restored.backupEligible());
         assertFalse(restored.backedUp());
-        assertTrue(restored.userVerifiedAtRegistration());
+        assertTrue(restored.userVerificationEstablished());
+        assertTrue(restored.secondFactorOnly());
     }
 
     @Test void rejectsAuthenticatedButInvalidCredentialPayloads() throws Exception {
@@ -130,7 +132,7 @@ final class WebAuthnCredentialRecordCodecTests {
         }
         for (byte[] invalid : new byte[][] {Arrays.copyOf(valid, 28), Arrays.copyOf(valid, valid.length - 1),
                 Arrays.copyOf(valid, valid.length + 1), rawPayload(ID, HANDLE, AAGUID, key, -7, 7, 4),
-                rawPayload(ID, HANDLE, AAGUID, key, -8, 7, 8),
+                rawPayload(ID, HANDLE, AAGUID, key, -8, 7, 32), rawPayload(ID, HANDLE, AAGUID, key, -8, 7, 17), version(valid, 3), version(valid, 5),
                 legacyVersionOnePayload(ID, HANDLE, key, -8, 7, 0)}) {
             byte[] sealed = malformed(address, invalid, permanent);
             assertThrows(WebAuthnRecordException.class, () -> codec.decode(address, sealed, CLOCK));
@@ -148,7 +150,7 @@ final class WebAuthnCredentialRecordCodecTests {
                 () -> codec.decode(tombstone.key(), tombstone.sealedBytes(), CLOCK));
         assertTrue(tombstone.sealedBytes().length < codec.encode(WebAuthnCredentialState.checked(
                 ID, HANDLE, new byte[16], edKey(KeyPairGenerator.getInstance("Ed25519").generateKeyPair()),
-                -8, 0, false, false, true), NOW).sealedBytes().length);
+                -8, 0, false, false, true, false), NOW).sealedBytes().length);
 
         WebAuthnStoreKey address = tombstone.key();
         byte[] valid = {2, 0, 3, 3, 1, 2, 3, 4, 5, 6};
@@ -180,11 +182,17 @@ final class WebAuthnCredentialRecordCodecTests {
     private static byte @NonNull [] rawPayload(byte @NonNull [] id, byte @NonNull [] handle,
             byte @NonNull [] aaguid, byte @NonNull [] key, int algorithm, long counter, int flags) {
         ByteBuffer writer = ByteBuffer.allocate(29 + id.length + handle.length + key.length);
-        writer.put((byte) 3).putShort((short) algorithm).putInt((int) counter).put((byte) flags);
+        writer.put((byte) 4).putShort((short) algorithm).putInt((int) counter).put((byte) flags);
         writer.put(aaguid);
         writer.putShort((short) id.length).put((byte) handle.length).putShort((short) key.length);
         writer.put(id).put(handle).put(key);
         return writer.array();
+    }
+
+    private static byte @NonNull [] version(byte @NonNull [] payload, int version) {
+        byte[] changed = payload.clone();
+        changed[0] = (byte) version;
+        return changed;
     }
 
     private static byte @NonNull [] legacyVersionOnePayload(byte @NonNull [] id, byte @NonNull [] handle,

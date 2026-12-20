@@ -308,6 +308,24 @@ final class JwtProcessorTests {
 				verified.toString());
 	}
 
+	// INV-O13 (RFC 9449 section 4.3): only the DPoP operation reads an embedded key. The ordinary one refuses the same
+	// token, under the same policy, before it looks for a key.
+	@Test
+	void anEmbeddedKeyVerifiesOnlyThroughTheDpopOperation() throws Exception {
+		String jwk = TestJwk.withFixture(Fixture.IDP_SIGNING_EC_P256).toJson();
+		TestJws.Builder builder = TestJws.withAlgorithm(Algorithm.ES256).headerMember("jwk", jwk).payload(claims().toJson());
+		String token = builder.sign(Fixture.IDP_SIGNING_EC_P256.getPrivateKey());
+
+		VerifiedJws verified = JwtProcessor.verifyWithEmbeddedKey(token, policy(Set.of(JwsAlgorithm.ES256)));
+		Assertions.assertEquals(key(TestJwk.withFixture(Fixture.IDP_SIGNING_EC_P256)).thumbprintSha256(),
+				verified.findKey().orElseThrow().thumbprintSha256());
+		assertPrepareFails(JoseException.Reason.UNTRUSTED_KEY_REFERENCE, token);
+
+		String forged = builder.sign(Fixture.NEGATIVE_UNCONFIGURED_EC_P256.getPrivateKey());
+		Assertions.assertEquals(JoseException.Reason.SIGNATURE_MISMATCH, Assertions.assertThrows(JoseFailure.class,
+				() -> JwtProcessor.verifyWithEmbeddedKey(forged, policy(Set.of(JwsAlgorithm.ES256)))).getReason());
+	}
+
 	private static @NonNull TestClaims claims() {
 		return TestClaims.empty().put("iss", ISSUER).put("aud", "api").put("exp", NOW.getEpochSecond() + 300);
 	}

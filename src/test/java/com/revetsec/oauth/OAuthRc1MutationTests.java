@@ -366,6 +366,7 @@ final class OAuthRc1MutationTests {
     void distinctResourceAndClientObserversEachReceiveEndpointResults() {
         AtomicInteger clientSuccess = new AtomicInteger(); AtomicInteger clientFailure = new AtomicInteger();
         AtomicInteger resourceSuccess = new AtomicInteger(); AtomicInteger resourceFailure = new AtomicInteger();
+        AtomicInteger clientStale = new AtomicInteger(); AtomicInteger resourceStale = new AtomicInteger();
         URI uri = URI.create("https://issuer.example/"); Duration elapsed = Duration.ofNanos(19);
         OAuthException failure = OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null);
         OAuthObserver observer = new OAuthObserver() {
@@ -375,6 +376,9 @@ final class OAuthRc1MutationTests {
             @Override public void didFailEndpoint(@NonNull OAuthEndpoint role, @NonNull URI target, @NonNull OAuthException error, @NonNull Duration duration) {
                 assertEquals(OAuthEndpoint.METADATA, role); assertEquals(uri, target); assertSame(failure, error); assertEquals(elapsed, duration); clientFailure.incrementAndGet();
             }
+            @Override public void didServeStaleMetadata(@NonNull URI target, @NonNull Duration remaining) {
+                assertEquals(uri, target); assertEquals(elapsed, remaining); clientStale.incrementAndGet();
+            }
         };
         AccessTokenObserver resource = new AccessTokenObserver() {
             @Override public void didRequestEndpoint(@NonNull OAuthEndpoint role, @NonNull URI target, @NonNull Integer status, @NonNull Duration duration) {
@@ -383,12 +387,17 @@ final class OAuthRc1MutationTests {
             @Override public void didFailEndpoint(@NonNull OAuthEndpoint role, @NonNull URI target, @NonNull OAuthException error, @NonNull Duration duration) {
                 assertEquals(OAuthEndpoint.METADATA, role); assertEquals(uri, target); assertSame(failure, error); assertEquals(elapsed, duration); resourceFailure.incrementAndGet();
             }
+            @Override public void didServeStaleMetadata(@NonNull URI target, @NonNull Duration remaining) {
+                assertEquals(uri, target); assertEquals(elapsed, remaining); resourceStale.incrementAndGet();
+            }
         };
         OAuthObserver fanout = client().observer(observer).build().resourceObserver(resource);
         fanout.didRequestEndpoint(OAuthEndpoint.METADATA, uri, 200, elapsed);
         fanout.didFailEndpoint(OAuthEndpoint.METADATA, uri, failure, elapsed);
+        fanout.didServeStaleMetadata(uri, elapsed);
         assertEquals(1, clientSuccess.get()); assertEquals(1, clientFailure.get());
         assertEquals(1, resourceSuccess.get()); assertEquals(1, resourceFailure.get());
+        assertEquals(1, clientStale.get()); assertEquals(1, resourceStale.get());
     }
 
     @Test

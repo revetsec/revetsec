@@ -153,7 +153,7 @@ final class AuthorizationServerDiscoveryTests {
 			var nanos = new AtomicLong(Long.MAX_VALUE - Duration.ofSeconds(30).toNanos());
 			var cache = new AuthorizationServerCache(issuer, HttpExchange.fromHttpClient(TestTls.httpClient(), policy, false),
 					policy, false, Duration.ofSeconds(10), clock, OAuthObserver.disabledInstance(), Duration.ofSeconds(30),
-					Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(30), nanos::get);
+					Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(30), Duration.ZERO, nanos::get);
 			server.script(RFC_PATH, TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.withStatus(200)
 					.header("Content-Type", "application/json").header("Cache-Control", "max-age=3600")
 					.body(metadata(server, issuer.toString(), server.uri("/token"))).build()));

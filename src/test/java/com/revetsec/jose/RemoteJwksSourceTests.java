@@ -27,6 +27,7 @@ import com.revetsec.testing.TestClock;
 import com.revetsec.testing.TestHttpsServer;
 import com.revetsec.testing.TestHttpsServer.Response;
 import com.revetsec.testing.TestHttpsServer.Script;
+import com.revetsec.testing.TestJwk;
 import com.revetsec.testing.TestTls;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
@@ -44,6 +45,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -197,16 +199,34 @@ final class RemoteJwksSourceTests {
 				})).onClose(rawServer::close);
 	}
 
-	// Exit criterion 15: a 300 KiB key set without a Content-Length is aborted at the
-	// 256 KiB limit, and 101 keys is too many; both are MALFORMED_INPUT, not transient, and the previous key set
+	// Microsoft Bot Framework publishes about 783 KB with 222 keys, each listing the channels it is endorsed for. A
+	// key set of that shape loads with the default limits.
+	@Test
+	void aKeySetAsLargeAsTheBotFrameworksLoadsWithTheDefaults() {
+		List<String> keys = new ArrayList<>();
+		for (String keyId : JwksCacheTests.keyIds(222))
+			keys.add(TestJwk.withFixture(TestJwk.Fixture.IDP_SIGNING_RSA_2048).kid(keyId)
+					.member("endorsements", "[\"" + "c".repeat(3_200) + "\"]").toJson());
+		String keySet = TestJwk.keySet(keys);
+		Assertions.assertTrue(keySet.length() > 783_000, () -> "only " + keySet.length() + " bytes");
+		String path = path();
+		server().script(path, Script.fromResponse(Response.fromJwks(keySet)));
+		RemoteJwksSource source = source(path, TestClock.fromInstant(START)).build();
+		source.warmUp();
+		Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "k-222").getKind());
+	}
+
+	// Exit criterion 15: a key set over 1 MiB without a Content-Length is aborted at that
+	// limit, and 501 keys is too many; each has its own reason, neither is transient, and the previous key set
 	// stays in use.
 	@TestFactory
 	@NonNull Stream<@NonNull DynamicTest> anOversizedRefreshFailsAndThePreviousKeySetStaysInUse() {
 		Response oversized = Response.withStatus(200).header("Content-Type", TestHttpsServer.JWK_SET_MEDIA_TYPE)
-				.body(new byte[300 * 1024]).framing(TestHttpsServer.Framing.CHUNKED).build();
-		Response tooManyKeys = Response.fromJwks(keySetJson(JwksCacheTests.keyIds(101)));
-		return Stream.of(Map.entry("300 KiB with no Content-Length", oversized), Map.entry("101 keys", tooManyKeys))
-				.map(row -> DynamicTest.dynamicTest(row.getKey(), () -> {
+				.body(new byte[1025 * 1024]).framing(TestHttpsServer.Framing.CHUNKED).build();
+		Response tooManyKeys = Response.fromJwks(keySetJson(JwksCacheTests.keyIds(501)));
+		return Stream.of(Map.entry(JwksUnavailableException.Reason.RESPONSE_TOO_LARGE, oversized),
+						Map.entry(JwksUnavailableException.Reason.TOO_MANY_KEYS, tooManyKeys))
+				.map(row -> DynamicTest.dynamicTest(row.getKey().name(), () -> {
 					String path = path();
 					server().script(path, Script.fromSequence(List.of(Response.fromJwks(keySetJson("a")),
 							row.getValue())));
@@ -215,7 +235,7 @@ final class RemoteJwksSourceTests {
 					Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "a").getKind());
 
 					clock.advance(Duration.ofSeconds(1));
-					JwksUnavailableException exception = assertUnavailable(ErrorCategory.MALFORMED_INPUT, false,
+					JwksUnavailableException exception = assertUnavailable(row.getKey(), false,
 							() -> select(source, "k-1"));
 					Assertions.assertNull(exception.getCause());
 					Assertions.assertEquals(KeySelection.Kind.FOUND, select(source, "a").getKind());
@@ -362,6 +382,37 @@ final class RemoteJwksSourceTests {
 		assertUnavailable(ErrorCategory.TRANSPORT, true, () -> source.select(rs256("a"), deadline));
 		Assertions.assertTrue(deadline.remainingNanos() > 0, "held back at once, not after waiting out the deadline");
 		Assertions.assertEquals(1, server().getHitCount(path));
+	}
+
+	// With an expired key set to fall back on, a refresh takes half of a caller's deadline, because the caller has more
+	// to do. A standalone source has nothing to do afterwards, so a slow endpoint keeps the whole request timeout.
+	@Test
+	void aRefreshLeavesTimeOnlyForACallerWithItsOwnDeadline() {
+		TestClock clock = TestClock.fromInstant(START);
+		RemoteJwksSource standalone = expiredSourceBehindATarpit(clock);
+		long started = System.nanoTime();
+		Assertions.assertEquals(KeySelection.Kind.FOUND, standalone.select(rs256("a")).getKind());
+		Assertions.assertTrue(System.nanoTime() - started >= Duration.ofMillis(999).toNanos());
+
+		RemoteJwksSource embedded = expiredSourceBehindATarpit(clock);
+		Deadline deadline = Deadline.fromNow(Duration.ofSeconds(10));
+		Assertions.assertEquals(KeySelection.Kind.FOUND, embedded.select(rs256("a"), deadline).getKind());
+		Assertions.assertTrue(deadline.remainingNanos() > 0);
+		Deadline shorter = Deadline.fromNow(Duration.ofMillis(600));
+		RemoteJwksSource hurried = expiredSourceBehindATarpit(clock);
+		Assertions.assertEquals(KeySelection.Kind.FOUND, hurried.select(rs256("a"), shorter).getKind());
+		Assertions.assertTrue(shorter.remainingNanos() > 0, "the refresh used up the caller's deadline");
+	}
+
+	private static @NonNull RemoteJwksSource expiredSourceBehindATarpit(@NonNull TestClock clock) {
+		String path = path();
+		server().script(path, Script.fromResponse(Response.fromJwks(TestJwk.withFixture(TestJwk.Fixture.IDP_SIGNING_RSA_2048).kid("a")
+				.alg("RS256").toKeySetJson())));
+		RemoteJwksSource source = source(path, clock).requestTimeout(Duration.ofSeconds(1)).build();
+		source.warmUp();
+		server().script(path, Script.fromTarpit());
+		clock.advance(Duration.ofMinutes(11));
+		return source;
 	}
 
 	private static RemoteJwksSource.@NonNull Builder source(@NonNull String path, @NonNull TestClock clock) {

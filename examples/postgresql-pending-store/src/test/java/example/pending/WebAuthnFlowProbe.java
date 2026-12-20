@@ -24,6 +24,7 @@ import com.revetsec.webauthn.WebAuthnAuthenticationRequestResult;
 import com.revetsec.webauthn.WebAuthnAuthenticationResult;
 import com.revetsec.webauthn.WebAuthnCredentialListResult;
 import com.revetsec.webauthn.WebAuthnCredentialRemovalResult;
+import com.revetsec.webauthn.WebAuthnReauthenticationResult;
 import com.revetsec.webauthn.WebAuthnRecoveryGate;
 import com.revetsec.webauthn.WebAuthnRegistrationOptions;
 import com.revetsec.webauthn.WebAuthnRegistrationRequestResult;
@@ -175,15 +176,7 @@ public final class WebAuthnFlowProbe {
             WebAuthnAuthentication authentication = succeeded.getAuthentication();
             if (!Arrays.equals(authentication.getUserHandle(), HANDLE))
                 throw new IllegalStateException("Unexpected verified account");
-            if (authentication.getKind() == WebAuthnAuthentication.Kind.REAUTHENTICATION) {
-                if (!authentication.getActionPurpose().orElseThrow().equals("transfer"))
-                    throw new IllegalStateException("Unexpected reauthentication purpose");
-                System.out.println("SUCCEEDED_REAUTHENTICATION");
-            } else {
-                if (authentication.getKind() != WebAuthnAuthentication.Kind.SIGN_IN)
-                    throw new IllegalStateException("Unexpected authentication kind");
-                System.out.println("SUCCEEDED_SIGN_IN");
-            }
+            System.out.println("SUCCEEDED_SIGN_IN");
         } else if (result instanceof WebAuthnAuthenticationResult.Rejected) {
             System.out.println("REJECTED");
         } else if (race && result instanceof WebAuthnAuthenticationResult.Unavailable) {
@@ -194,6 +187,22 @@ public final class WebAuthnFlowProbe {
         } else {
             throw new IllegalStateException("Authentication was not resolved: " + result);
         }
+    }
+
+    private static void completeReauthentication(@NonNull WebAuthnRelyingParty party,
+            @NonNull String ceremony, @NonNull String challenge, long counter) throws Exception {
+        byte[] encoded = Base64.getDecoder().decode(System.getenv("REVETSEC_TEST_WA_AUTH_KEY"));
+        PrivateKey privateKey = KeyFactory.getInstance("Ed25519").generatePrivate(new PKCS8EncodedKeySpec(encoded));
+        byte[] response = assertionJson(privateKey, challenge, counter);
+        if (!(party.completeAuthenticationResult(ceremony, response, BINDING)
+                instanceof WebAuthnAuthenticationResult.Rejected))
+            throw new IllegalStateException("A reauthentication ceremony completed as a sign-in");
+        if (!(party.completeReauthenticationResult(HANDLE, "transfer", ceremony, response, BINDING)
+                instanceof WebAuthnReauthenticationResult.Succeeded succeeded)
+                || !Arrays.equals(succeeded.getReauthentication().getUserHandle(), HANDLE)
+                || !succeeded.getReauthentication().getActionPurpose().equals("transfer"))
+            throw new IllegalStateException("Reauthentication was not resolved");
+        System.out.println("SUCCEEDED_REAUTHENTICATION");
     }
 
     private static void list(@NonNull WebAuthnRelyingParty party, int expected) {
@@ -401,6 +410,8 @@ public final class WebAuthnFlowProbe {
             case "begin-reauth" -> beginAuthentication(party, true);
             case "complete-auth" -> completeAuthentication(party, args[1], args[2],
                     Long.parseLong(args[3]), false);
+            case "complete-reauth" -> completeReauthentication(party, args[1], args[2],
+                    Long.parseLong(args[3]));
             case "complete-auth-unknown" -> completeAuthentication(party, args[1], args[2],
                     Long.parseLong(args[3]), false);
             case "race-auth" -> completeAuthentication(party, args[1], args[2],

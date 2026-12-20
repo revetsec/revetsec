@@ -18,8 +18,8 @@ package example.passkeys;
 import com.revetsec.OperationBinding;
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
+import com.revetsec.testkit.VirtualPasskeyDevice;
 import com.revetsec.webauthn.*;
-import com.revetsec.json.JsonString;
 import com.soklet.*;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -93,7 +93,7 @@ final class PasskeyActionPolicyTests {
         assertFalse(sessions.consumeAction(session, PasskeySessions.Action.SENSITIVE, new byte[0]));
         assertFalse(sessions.consumeAction(session, PasskeySessions.Action.SELF_REMOVAL, target));
         authorize(f, sessions, session, PasskeySessions.Action.SELF_REMOVAL, target, "delivery3");
-        assertFalse(MessageDigest.isEqual(target, Base64.getUrlDecoder().decode(f.authenticator.credentialId())));
+        assertFalse(MessageDigest.isEqual(target, Base64.getUrlDecoder().decode(f.credentialId)));
         assertTrue(sessions.consumeAction(session, PasskeySessions.Action.SELF_REMOVAL, target));
     }
 
@@ -163,16 +163,16 @@ final class PasskeyActionPolicyTests {
 
     @Test void realSelfRemovalRequiresSelectedReauthenticationWhileOperatorRecoveryRemainsSeparate() throws Exception {
         RouteFixture f = new RouteFixture(ADMIT);
-        var target = Map.of("X-Credential-Id", List.of(f.core.authenticator.credentialId()));
+        var target = Map.of("X-Credential-Id", List.of(f.core.credentialId));
         assertEquals(403, f.app.selfRemoveCredential(f.post("/credentials/self-remove", target)).getStatusCode());
         var prepared = f.app.beginSelfRemoval(f.post("/credentials/self-remove/start", target));assertEquals(200, prepared.getStatusCode());
-        String id = jsonString(prepared, "ceremonyId"), challenge = jsonString(prepared, "challenge");
-        assertEquals(403, f.app.finishReauthentication(f.finish("/reauth/finish", id, f.core.authenticator.assertion(challenge, 1))).getStatusCode(), "wrong-selected-purpose-route");
-        assertEquals(200, f.app.finishSelfRemoval(f.finish("/credentials/self-remove/finish", id, f.core.authenticator.assertion(challenge, 1))).getStatusCode());
+        String id = jsonString(prepared, "ceremonyId");
+        assertEquals(403, f.app.finishReauthentication(f.finish("/reauth/finish", id, answer(f.core.device, prepared))).getStatusCode(), "wrong-selected-purpose-route");
+        assertEquals(200, f.app.finishSelfRemoval(f.finish("/credentials/self-remove/finish", id, answer(f.core.device, prepared))).getStatusCode());
         assertEquals(403, f.app.sensitiveAction(f.post("/sensitive", Map.of())).getStatusCode(), "removal-grant-not-sensitive");
         assertEquals(403, f.app.selfRemoveCredential(f.post("/credentials/self-remove", target)).getStatusCode(), "wrong-action-burned-grant");
-        prepared = f.app.beginSelfRemoval(f.post("/credentials/self-remove/start", target));id = jsonString(prepared, "ceremonyId");challenge = jsonString(prepared, "challenge");
-        byte[] assertion = f.core.authenticator.assertion(challenge, 2);
+        prepared = f.app.beginSelfRemoval(f.post("/credentials/self-remove/start", target));id = jsonString(prepared, "ceremonyId");
+        byte[] assertion = answer(f.core.device, prepared);
         assertEquals(200, f.app.finishSelfRemoval(f.finish("/credentials/self-remove/finish", id, assertion)).getStatusCode());
         assertEquals(403, f.app.finishSelfRemoval(f.finish("/credentials/self-remove/finish", id, assertion)).getStatusCode());
         int before = f.core.commits.get();
@@ -181,29 +181,31 @@ final class PasskeyActionPolicyTests {
         assertEquals(403, f.app.selfRemoveCredential(f.post("/credentials/self-remove", target)).getStatusCode());
         assertTrue(f.core.party.listCredentialsResult(ACCOUNT) instanceof WebAuthnCredentialListResult.Listed listed && listed.getCredentialIds().isEmpty());
         RouteFixture recovery = new RouteFixture(ADMIT);
-        assertEquals(403, recovery.app.removeCredential(recovery.post("/credentials/remove", target)).getStatusCode());
-        assertEquals(200, recovery.app.removeCredential(recovery.post("/credentials/remove", Map.of("X-Credential-Id", target.get("X-Credential-Id"), "X-Demo-Access-Key", List.of(KEY)))).getStatusCode());
+        var recovered = Map.of("X-Credential-Id", List.of(recovery.core.credentialId));
+        assertEquals(403, recovery.app.removeCredential(recovery.post("/credentials/remove", recovered)).getStatusCode());
+        assertEquals(200, recovery.app.removeCredential(recovery.post("/credentials/remove", Map.of("X-Credential-Id", recovered.get("X-Credential-Id"), "X-Demo-Access-Key", List.of(KEY)))).getStatusCode());
     }
 
     @Test void realSecondCredentialMayAuthorizeRemovalOfDifferentSameAccountTarget() throws Exception {
         RouteFixture f = new RouteFixture(ADMIT);
-        SyntheticAuthenticator second = new SyntheticAuthenticator(ACCOUNT, new byte[]{99, 98, 97});
+        VirtualPasskeyDevice second = VirtualPasskeyDevice.fromOrigin(ORIGIN);
         var enrollment = f.app.beginRegistration(f.post("/register/start", Map.of("X-Demo-Access-Key", List.of(KEY))));
         assertEquals(200, enrollment.getStatusCode());
-        assertEquals(200, f.app.finishRegistration(f.finish("/register/finish", jsonString(enrollment, "ceremonyId"), second.registration(jsonString(enrollment, "challenge")))).getStatusCode());
-        assertNotEquals(f.core.authenticator.credentialId(), second.credentialId());
-        var target = Map.of("X-Credential-Id", List.of(f.core.authenticator.credentialId()));
+        String created = second.create(body(enrollment)), secondId = capture(created, "\"id\":\"([A-Za-z0-9_-]+)\"");
+        assertEquals(200, f.app.finishRegistration(f.finish("/register/finish", jsonString(enrollment, "ceremonyId"), created.getBytes(java.nio.charset.StandardCharsets.UTF_8))).getStatusCode());
+        assertNotEquals(f.core.credentialId, secondId);
+        var target = Map.of("X-Credential-Id", List.of(f.core.credentialId));
         var prepared = f.app.beginSelfRemoval(f.post("/credentials/self-remove/start", target));
         assertEquals(200, prepared.getStatusCode());
-        assertEquals(200, f.app.finishSelfRemoval(f.finish("/credentials/self-remove/finish", jsonString(prepared, "ceremonyId"), second.assertion(jsonString(prepared, "challenge"), 1))).getStatusCode());
+        assertEquals(200, f.app.finishSelfRemoval(f.finish("/credentials/self-remove/finish", jsonString(prepared, "ceremonyId"), answer(second, prepared))).getStatusCode());
         int before = f.core.commits.get();
         assertEquals(200, f.app.selfRemoveCredential(f.post("/credentials/self-remove", target)).getStatusCode());
         assertEquals(before + 1, f.core.commits.get());
         var listed = assertInstanceOf(WebAuthnCredentialListResult.Listed.class, f.core.party.listCredentialsResult(ACCOUNT));
         assertEquals(1, listed.getCredentialIds().size());
-        assertEquals(second.credentialId(), Base64.getUrlEncoder().withoutPadding().encodeToString(listed.getCredentialIds().get(0)));
+        assertEquals(secondId, Base64.getUrlEncoder().withoutPadding().encodeToString(listed.getCredentialIds().get(0)));
         prepared = f.app.beginReauthentication(f.post("/reauth/start", Map.of()));
-        assertEquals(200, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), second.assertion(jsonString(prepared, "challenge"), 2))).getStatusCode());
+        assertEquals(200, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), answer(second, prepared))).getStatusCode());
         assertEquals(200, f.app.sensitiveAction(f.post("/sensitive", Map.of())).getStatusCode());
     }
 
@@ -235,7 +237,7 @@ final class PasskeyActionPolicyTests {
         var prepared = f.app.beginReauthentication(f.post("/reauth/start", Map.of()));
         gate.closeAction.set(() -> clock.now.updateAndGet(now -> now.plusSeconds(61)));gate.selectNext.set(true);
         int before = f.core.commits.get();
-        assertEquals(503, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), f.core.authenticator.assertion(jsonString(prepared, "challenge"), 1))).getStatusCode(), "postclose-expired-approval-withheld");
+        assertEquals(503, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), answer(f.core.device, prepared))).getStatusCode(), "postclose-expired-approval-withheld");
         assertEquals(before + 1, f.core.commits.get());
         assertEquals(403, f.app.sensitiveAction(f.post("/sensitive", Map.of())).getStatusCode());
     }
@@ -245,7 +247,7 @@ final class PasskeyActionPolicyTests {
         var prepared = f.app.beginReauthentication(f.post("/reauth/start", Map.of()));
         gate.closeAction.set(() -> clock.unavailable.set(true));gate.selectNext.set(true);int before = f.core.commits.get();
         try {
-            assertEquals(503, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), f.core.authenticator.assertion(jsonString(prepared, "challenge"), 1))).getStatusCode());
+            assertEquals(503, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), answer(f.core.device, prepared))).getStatusCode());
         } finally { clock.unavailable.set(false); }
         assertEquals(before + 1, f.core.commits.get());
         assertEquals(403, f.app.sensitiveAction(f.post("/sensitive", Map.of())).getStatusCode());
@@ -257,7 +259,7 @@ final class PasskeyActionPolicyTests {
         gate.closeAction.set(() -> Thread.currentThread().interrupt());gate.selectNext.set(true);
         int before = f.core.commits.get();int status;
         try {
-            status = f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), f.core.authenticator.assertion(jsonString(prepared, "challenge"), 1))).getStatusCode();
+            status = f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), answer(f.core.device, prepared))).getStatusCode();
             assertTrue(Thread.currentThread().isInterrupted());
         } finally { assertTrue(Thread.interrupted()); }
         int later = f.app.sensitiveAction(f.post("/sensitive", Map.of())).getStatusCode();
@@ -272,10 +274,10 @@ final class PasskeyActionPolicyTests {
         AtomicReference<@Nullable MarshaledResponse> replacement = new AtomicReference<>();
         gate.closeAction.set(() -> replacement.set(f.app.beginReauthentication(f.post("/reauth/start", Map.of()))));gate.selectNext.set(true);
         int before = f.core.commits.get();
-        assertEquals(503, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), f.core.authenticator.assertion(jsonString(prepared, "challenge"), 1))).getStatusCode(), "postclose-replaced-approval-withheld");
+        assertEquals(503, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(prepared, "ceremonyId"), answer(f.core.device, prepared))).getStatusCode(), "postclose-replaced-approval-withheld");
         assertEquals(before + 2, f.core.commits.get(), "old-completion-and-explicit-new-begin");
         MarshaledResponse fresh = Objects.requireNonNull(replacement.get());assertEquals(200, fresh.getStatusCode());
-        assertEquals(200, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(fresh, "ceremonyId"), f.core.authenticator.assertion(jsonString(fresh, "challenge"), 2))).getStatusCode(), "new-pending-survives-old-frame-burn");
+        assertEquals(200, f.app.finishReauthentication(f.finish("/reauth/finish", jsonString(fresh, "ceremonyId"), answer(f.core.device, fresh))).getStatusCode(), "new-pending-survives-old-frame-burn");
         assertEquals(200, f.app.sensitiveAction(f.post("/sensitive", Map.of())).getStatusCode());
     }
 
@@ -306,8 +308,8 @@ final class PasskeyActionPolicyTests {
             assertEquals(200, rawGet(first));assertEquals(200, rawGet(second));
             assertEquals(2, actualIds.size());assertEquals(2, new HashSet<>(actualIds).size(), "same-App-configs-share-sequence");
             var prepared = f.app.beginReauthentication(f.post("/reauth/start", Map.of()));
-            String id = jsonString(prepared, "ceremonyId"), challenge = jsonString(prepared, "challenge");
-            byte[] assertion = f.core.authenticator.assertion(challenge, 1);
+            String id = jsonString(prepared, "ceremonyId");
+            byte[] assertion = answer(f.core.device, prepared);
             try (var socket = new Socket("127.0.0.1", first)) {
                 socket.setSoTimeout(4000);writeFinish(socket, f, id, assertion);
                 String response = new String(socket.getInputStream().readNBytes(10000), java.nio.charset.StandardCharsets.US_ASCII);
@@ -316,8 +318,8 @@ final class PasskeyActionPolicyTests {
             assertEquals(200, f.app.sensitiveAction(f.post("/sensitive", Map.of())).getStatusCode());
             assertEquals(403, f.app.sensitiveAction(f.post("/sensitive", Map.of())).getStatusCode());
             prepared = f.app.beginReauthentication(f.post("/reauth/start", Map.of()));
-            id = jsonString(prepared, "ceremonyId");challenge = jsonString(prepared, "challenge");
-            assertion = f.core.authenticator.assertion(challenge, 2);
+            id = jsonString(prepared, "ceremonyId");
+            assertion = answer(f.core.device, prepared);
             handoffRefusal.set(true);int before = f.core.commits.get();
             try (var socket = new Socket("127.0.0.1", first)) {
                 socket.setSoTimeout(4000);writeFinish(socket, f, id, assertion);
@@ -382,9 +384,9 @@ final class PasskeyActionPolicyTests {
     private static void assertWithheldApproval(boolean closeFailure) throws Exception {
         SelectedGate gate = new SelectedGate();RouteFixture f = new RouteFixture(gate);
         var prepared = f.app.beginReauthentication(f.post("/reauth/start", Map.of()));
-        String id = jsonString(prepared, "ceremonyId"), challenge = jsonString(prepared, "challenge");
+        String id = jsonString(prepared, "ceremonyId");
         gate.mode.set(closeFailure ? 2 : 1);gate.selectNext.set(true);int before = f.core.commits.get();
-        assertEquals(503, f.app.finishReauthentication(f.finish("/reauth/finish", id, f.core.authenticator.assertion(challenge, 1))).getStatusCode());
+        assertEquals(503, f.app.finishReauthentication(f.finish("/reauth/finish", id, answer(f.core.device, prepared))).getStatusCode());
         assertEquals(before + 1, f.core.commits.get(), "known-commit-withheld-approval");
         gate.mode.set(0);
         assertEquals(403, f.app.sensitiveAction(f.post("/sensitive", Map.of())).getStatusCode(), "readmission-cannot-use-withheld-grant");
@@ -418,12 +420,11 @@ final class PasskeyActionPolicyTests {
             @NonNull String namespace, @NonNull String rp) { return new PasskeySessions(clock, 8, account, namespace, rp); }
 
     private static final class CoreFixture {
-        final @NonNull SyntheticAuthenticator authenticator;
+        final @NonNull VirtualPasskeyDevice device = VirtualPasskeyDevice.fromOrigin(ORIGIN);
+        final @NonNull String credentialId;
         final @NonNull WebAuthnRelyingParty party;
         final @NonNull AtomicInteger commits = new AtomicInteger();
-        long counter;
         CoreFixture(byte @NonNull [] account, @NonNull String namespace, @NonNull WebAuthnRecoveryGate gate) throws Exception {
-            this.authenticator = new SyntheticAuthenticator(account);
             WebAuthnStore delegate = InMemoryWebAuthnStore.fromLimits(1024, 8_388_608L);
             WebAuthnStore store = new WebAuthnStore() {
                 @Override public @NonNull WebAuthnStoreReadResult read(@NonNull Set<@NonNull WebAuthnStoreKey> keys, @NonNull Duration remaining) { return delegate.read(keys, remaining); }
@@ -433,20 +434,20 @@ final class PasskeyActionPolicyTests {
                     .allowedOrigins(Set.of(ORIGIN)).credentialNamespace(namespace).store(store)
                     .stateSealer(StateSealer.withActiveKey(SealingKey.fromBase64("test", Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes(java.nio.charset.StandardCharsets.US_ASCII)))).build())
                     .recoveryGate(gate).build();
-            OperationBinding binding = OperationBinding.fresh();
-            var begin = assertInstanceOf(WebAuthnRegistrationRequestResult.Prepared.class, this.party.beginRegistrationResult(WebAuthnRegistrationOptions.withUserHandle(account).userName("test").userDisplayName("Test").build(), binding)).getRequest();
-            assertInstanceOf(WebAuthnRegistrationResult.Succeeded.class, this.party.completeRegistrationResult(begin.getCeremonyId(), this.authenticator.registration(challenge(begin)), binding));
+            this.credentialId = Base64.getUrlEncoder().withoutPadding().encodeToString(this.device.register(this.party, WebAuthnRegistrationOptions
+                    .withUserHandle(account).userName("test").userDisplayName("Test").build()).getCredentialId());
         }
         @NonNull WebAuthnBrowserRequest start(@NonNull OperationBinding binding, @NonNull String purpose) {
             return assertInstanceOf(WebAuthnAuthenticationRequestResult.Prepared.class, this.party.beginReauthenticationResult(ACCOUNT, purpose, binding)).getRequest();
         }
         @NonNull WebAuthnReauthentication complete(@NonNull WebAuthnBrowserRequest prepared, @NonNull OperationBinding binding, @NonNull String purpose) throws Exception {
-            return assertInstanceOf(WebAuthnReauthenticationResult.Succeeded.class, this.party.completeReauthenticationResult(ACCOUNT, purpose, prepared.getCeremonyId(), this.authenticator.assertion(challenge(prepared), ++this.counter), binding)).getReauthentication();
+            return assertInstanceOf(WebAuthnReauthenticationResult.Succeeded.class, this.party.completeReauthenticationResult(ACCOUNT, purpose, prepared.getCeremonyId(), this.device.get(prepared.getJson()).getBytes(java.nio.charset.StandardCharsets.UTF_8), binding)).getReauthentication();
         }
     }
 
-    private static @NonNull String challenge(@NonNull WebAuthnBrowserRequest prepared) {
-        return prepared.getPublicKeyOptions().find("challenge").filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElseThrow();
+    /** The browser's answer to the options that a route returned. */
+    private static byte @NonNull [] answer(@NonNull VirtualPasskeyDevice device, @NonNull MarshaledResponse options) {
+        return device.get(body(options)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private static final class RouteFixture {

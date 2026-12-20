@@ -109,7 +109,7 @@ final class ResourceServerMetadataCacheTests {
 	}
 
 	@Test
-	void cacheHonorsFreshnessBoundsRollbackAndNeverServesStaleAfterFailure() throws Exception {
+	void cacheHonorsFreshnessBoundsRollbackAndNeverServesStaleAtZeroStaleness() throws Exception {
 		try (TestHttpsServer server = TestHttpsServer.start()) {
 			RewindableClock clock = RewindableClock.fromInstant(NOW); AtomicLong nanos = new AtomicLong();
 			script(server,fields(server),"max-age=1"); ResourceServerMetadataCache<ResourceServerMetadata> cache = cache(server,clock,nanos);
@@ -174,7 +174,7 @@ final class ResourceServerMetadataCacheTests {
 			AtomicLong nanos = new AtomicLong(); ResourceServerMetadataCache<ResourceServerMetadata> cache = cache(server,RewindableClock.fromInstant(NOW),nanos); ExecutorService pool=Executors.newSingleThreadExecutor();
 			try {
 				Future<ResourceServerMetadata> old = pool.submit(() -> cache.get(deadline())); assertTrue(held.awaitHeldCount(1,Duration.ofSeconds(5)));
-				nanos.set(Duration.ofSeconds(21).toNanos()); script(server,fields(server),"max-age=60"); ResourceServerMetadata replacement=cache.get(deadline()); held.release();
+				nanos.set(Duration.ofSeconds(26).toNanos()); script(server,fields(server),"max-age=60"); ResourceServerMetadata replacement=cache.get(deadline()); held.release();
 				assertInstanceOf(OAuthTransportException.class,assertThrows(ExecutionException.class, () -> old.get(5,TimeUnit.SECONDS)).getCause());
 				assertSame(replacement,cache.get(deadline())); assertEquals(2,server.getHitCount(PATH));
 			} finally { held.release();pool.shutdownNow();assertTrue(pool.awaitTermination(5,TimeUnit.SECONDS)); }
@@ -191,7 +191,7 @@ final class ResourceServerMetadataCacheTests {
 
     private static @NonNull ResourceServerMetadataCache<@NonNull ResourceServerMetadata> cache(@NonNull TestHttpsServer server,@NonNull Clock clock,@NonNull AtomicLong nanos) {
         return new ResourceServerMetadataCache<>(URI.create(issuer(server)),ResourceServerMetadata.Role.JWT,HttpExchange.fromHttpClient(TestTls.httpClient(),OutboundUriPolicy.defaultInstance(),false),
-                OutboundUriPolicy.defaultInstance(),false,Duration.ofSeconds(10),clock,AccessTokenObserver.disabledInstance(),Duration.ofSeconds(30),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(30),metadata->metadata,nanos::get);
+                OutboundUriPolicy.defaultInstance(),false,Duration.ofSeconds(10),clock,AccessTokenObserver.disabledInstance(),Duration.ofSeconds(30),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(30),Duration.ZERO,metadata->metadata,nanos::get);
     }
     private static @NonNull Deadline deadline() { return Deadline.fromNow(Duration.ofSeconds(15)); }
     private static @NonNull String issuer(@NonNull TestHttpsServer server) { return server.uri("/tenant/").toString(); }
@@ -202,11 +202,11 @@ final class ResourceServerMetadataCacheTests {
         try(TestHttpsServer server=TestHttpsServer.start()) {
             TestHttpsServer.HeldScript held=TestHttpsServer.HeldScript.fromResponse(TestHttpsServer.Response.fromJson(200,json(fields(server))));server.script(PATH,held);
             AtomicLong nanos=new AtomicLong();AtomicReference<URI> current=new AtomicReference<>();AtomicInteger publications=new AtomicInteger();
-            ResourceServerMetadataCache<ResourceServerMetadata> cache=new ResourceServerMetadataCache<>(URI.create(issuer(server)),ResourceServerMetadata.Role.JWT,HttpExchange.fromHttpClient(TestTls.httpClient(),OutboundUriPolicy.defaultInstance(),false),OutboundUriPolicy.defaultInstance(),false,Duration.ofSeconds(10),CLOCK,AccessTokenObserver.disabledInstance(),Duration.ofSeconds(30),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(30),m->m,nanos::get,m->{current.set(m.endpoint());publications.incrementAndGet();});
+            ResourceServerMetadataCache<ResourceServerMetadata> cache=new ResourceServerMetadataCache<>(URI.create(issuer(server)),ResourceServerMetadata.Role.JWT,HttpExchange.fromHttpClient(TestTls.httpClient(),OutboundUriPolicy.defaultInstance(),false),OutboundUriPolicy.defaultInstance(),false,Duration.ofSeconds(10),CLOCK,AccessTokenObserver.disabledInstance(),Duration.ofSeconds(30),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(30),Duration.ZERO,m->m,nanos::get,m->{current.set(m.endpoint());publications.incrementAndGet();});
             ExecutorService pool=Executors.newSingleThreadExecutor();
             try {
                 Future<ResourceServerMetadata> old=pool.submit(()->cache.get(deadline()));assertTrue(held.awaitHeldCount(1,Duration.ofSeconds(5)));
-                nanos.set(Duration.ofSeconds(21).toNanos());URI changed=server.uri("/replacement-keys");script(server,Map.of("issuer",JsonText.string(issuer(server)),"jwks_uri",JsonText.string(changed.toString())),"max-age=60");
+                nanos.set(Duration.ofSeconds(26).toNanos());URI changed=server.uri("/replacement-keys");script(server,Map.of("issuer",JsonText.string(issuer(server)),"jwks_uri",JsonText.string(changed.toString())),"max-age=60");
                 assertEquals(changed,cache.get(deadline()).endpoint());held.release();assertThrows(ExecutionException.class,()->old.get(5,TimeUnit.SECONDS));
                 assertEquals(changed,current.get());assertEquals(1,publications.get());assertEquals(changed,cache.get(deadline()).endpoint());assertEquals(2,server.getHitCount(PATH));
             } finally {held.release();pool.shutdownNow();assertTrue(pool.awaitTermination(5,TimeUnit.SECONDS));}
@@ -215,7 +215,7 @@ final class ResourceServerMetadataCacheTests {
     @Test void projectionRuntimeFailureIsSafeBackedOffAndDoesNotPublish() throws Exception {
         try(TestHttpsServer server=TestHttpsServer.start()) {
             script(server,fields(server),"max-age=60");AtomicLong nanos=new AtomicLong();AtomicInteger calls=new AtomicInteger();
-            ResourceServerMetadataCache<ResourceServerMetadata> cache=new ResourceServerMetadataCache<>(URI.create(issuer(server)),ResourceServerMetadata.Role.JWT,HttpExchange.fromHttpClient(TestTls.httpClient(),OutboundUriPolicy.defaultInstance(),false),OutboundUriPolicy.defaultInstance(),false,Duration.ofSeconds(10),CLOCK,AccessTokenObserver.disabledInstance(),Duration.ofSeconds(30),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(30),m->{if(calls.getAndIncrement()==0)throw new IllegalStateException("TEST-ONLY-secret");return m;},nanos::get);
+            ResourceServerMetadataCache<ResourceServerMetadata> cache=new ResourceServerMetadataCache<>(URI.create(issuer(server)),ResourceServerMetadata.Role.JWT,HttpExchange.fromHttpClient(TestTls.httpClient(),OutboundUriPolicy.defaultInstance(),false),OutboundUriPolicy.defaultInstance(),false,Duration.ofSeconds(10),CLOCK,AccessTokenObserver.disabledInstance(),Duration.ofSeconds(30),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(30),Duration.ZERO,m->{if(calls.getAndIncrement()==0)throw new IllegalStateException("TEST-ONLY-secret");return m;},nanos::get);
             OAuthException failure=assertThrows(OAuthTransportException.class,()->cache.get(deadline()));redacted(failure,"TEST-ONLY-secret");assertNull(failure.getCause());assertIndependentFailure(failure,assertThrows(OAuthTransportException.class,()->cache.get(deadline())));assertEquals(1,server.getHitCount(PATH));nanos.set(Duration.ofSeconds(31).toNanos());assertNotNull(cache.get(deadline()));assertEquals(2,server.getHitCount(PATH));
         }
     }

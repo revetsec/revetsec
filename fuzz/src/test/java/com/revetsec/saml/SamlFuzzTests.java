@@ -46,6 +46,7 @@ public final class SamlFuzzTests {
     private static final @NonNull Clock CLOCK = Clock.fixed(
             Instant.parse("2026-09-01T00:01:00Z"), ZoneOffset.UTC);
     private static final @NonNull String IDP = "https://idp.scripted-idp.test/";
+    private static final @NonNull String METADATA_ENTITY = "https://idp.example.test/";
     private static final @NonNull Pattern SIGNATURE = Pattern.compile(
             "<ds:Signature\\b[^>]*>.*?</ds:Signature>", Pattern.DOTALL);
     private static final @NonNull List<@NonNull String> FIXTURES = List.of(
@@ -70,6 +71,7 @@ public final class SamlFuzzTests {
                 Assertions.assertArrayEquals(xml, parsed.getMessage().xml());
                 input[0] = old;
             }
+            parsed.getMessage().getUntrustedIssuer().ifPresent(issuer -> assertIssuerText(xml, issuer));
             xml[0] ^= 1;
             Assertions.assertNotEquals(xml[0], parsed.getMessage().xml()[0]);
         } else {
@@ -92,11 +94,18 @@ public final class SamlFuzzTests {
             Assertions.assertTrue(xml.length > 0 && xml.length <= 131072);
             Assertions.assertNotNull(message.getKind());
             Assertions.assertEquals("SamlRedirectBindingMessage{<redacted>}", message.toString());
+            message.getUntrustedIssuer().ifPresent(issuer -> assertIssuerText(xml, issuer));
             xml[0] ^= 1;
             Assertions.assertNotEquals(xml[0], message.xml()[0]);
         } else {
             Assertions.assertSame(SamlRedirectBindingParseResult.Rejected.INSTANCE, result);
         }
+    }
+
+    /** A claimed issuer is bounded text from XML that the hardened parser accepts. */
+    private static void assertIssuerText(byte @NonNull [] xml, @NonNull String issuer) {
+        Assertions.assertTrue(!issuer.isEmpty() && issuer.length() <= 2048);
+        Assertions.assertInstanceOf(SecureXmlParser.Result.Accepted.class, SecureXmlParser.parseResponse(xml));
     }
 
     /** Arbitrary XML either stays untrusted or yields bounded, locally parsed metadata. */
@@ -109,33 +118,54 @@ public final class SamlFuzzTests {
             Assertions.assertNotNull(rejected.getReason());
         else Assertions.assertSame(SecureXmlParser.Result.Unavailable.INSTANCE, xml);
 
-        SamlIdentityProviderMetadataResult result = SamlIdentityProviderMetadata.fromXmlResult(input,
-                null, CLOCK);
-        if (result instanceof SamlIdentityProviderMetadataResult.Parsed parsed) {
-            SamlIdentityProviderMetadata metadata = parsed.getMetadata();
-            Assertions.assertFalse(metadata.getEntityId().isEmpty());
-            Assertions.assertTrue(metadata.getEntityId().length() <= 2048);
-            Assertions.assertFalse(metadata.getSigningCertificates().isEmpty());
-            Assertions.assertTrue(metadata.getSigningCertificates().size() <= 8);
-            for (var certificate : metadata.getSigningCertificates())
-                Assertions.assertTrue(certificate.getEncoded().length <= 24576);
-            Assertions.assertTrue(metadata.getAuthorizedIdentifierScopes().size() <= 32);
-            for (String scope : metadata.getAuthorizedIdentifierScopes()) {
-                Assertions.assertFalse(scope.isEmpty());
-                Assertions.assertTrue(scope.length() <= 255);
-            }
-            Assertions.assertTrue(metadata.getRedirectSingleSignOnService().isPresent()
-                    || metadata.getPostSingleSignOnService().isPresent());
-            for (URI endpoint : List.of(metadata.getRedirectSingleSignOnService(),
-                    metadata.getPostSingleSignOnService(), metadata.getRedirectSingleLogoutService())
-                    .stream().flatMap(java.util.Optional::stream).toList()) {
-                Assertions.assertEquals("https", endpoint.getScheme().toLowerCase(java.util.Locale.ROOT));
-                Assertions.assertNotNull(endpoint.getHost());
-                Assertions.assertNull(endpoint.getRawUserInfo());
-                Assertions.assertNull(endpoint.getRawFragment());
-            }
-        } else Assertions.assertTrue(result instanceof SamlIdentityProviderMetadataResult.Rejected
-                || result instanceof SamlIdentityProviderMetadataResult.Unavailable);
+        assertMetadata(SamlIdentityProviderMetadata.fromXmlResult(input, null, CLOCK));
+        // A group is searched only for an expected entity ID.
+        SamlIdentityProviderMetadataResult selected = SamlIdentityProviderMetadata.fromXmlResult(input,
+                METADATA_ENTITY, CLOCK);
+        assertMetadata(selected);
+        if (selected instanceof SamlIdentityProviderMetadataResult.Parsed parsed)
+            Assertions.assertEquals(METADATA_ENTITY, parsed.getMetadata().getEntityId());
+    }
+
+    private static void assertMetadata(@NonNull SamlIdentityProviderMetadataResult result) throws Exception {
+        if (result instanceof SamlIdentityProviderMetadataResult.Rejected rejected) {
+            Assertions.assertEquals("SamlIdentityProviderMetadataResult.Rejected{"
+                    + SamlIdentityProviderMetadataResult.Reason.valueOf(rejected.getReason().name()) + "}", rejected.toString());
+            return;
+        }
+        if (!(result instanceof SamlIdentityProviderMetadataResult.Parsed parsed)) {
+            Assertions.assertSame(SamlIdentityProviderMetadataResult.Unavailable.INSTANCE, result);
+            return;
+        }
+        SamlIdentityProviderMetadata metadata = parsed.getMetadata();
+        Assertions.assertFalse(metadata.getEntityId().isEmpty());
+        Assertions.assertTrue(metadata.getEntityId().length() <= 2048);
+        Assertions.assertFalse(metadata.getSigningCertificates().isEmpty());
+        Assertions.assertTrue(metadata.getSigningCertificates().size() <= 8);
+        for (var certificate : metadata.getSigningCertificates())
+            Assertions.assertTrue(certificate.getEncoded().length <= 24576);
+        Assertions.assertTrue(metadata.getAuthorizedIdentifierScopes().size() <= 2048);
+        for (String scope : metadata.getAuthorizedIdentifierScopes()) {
+            Assertions.assertFalse(scope.isEmpty());
+            Assertions.assertTrue(scope.length() <= 255);
+        }
+        Assertions.assertTrue(metadata.getRedirectSingleSignOnService().isPresent()
+                || metadata.getPostSingleSignOnService().isPresent());
+        for (URI endpoint : List.of(metadata.getRedirectSingleSignOnService(), metadata.getPostSingleSignOnService(),
+                metadata.getRedirectSingleLogoutService(), metadata.getPostSingleLogoutService(),
+                metadata.getRedirectSingleLogoutResponseService(), metadata.getPostSingleLogoutResponseService())
+                .stream().flatMap(java.util.Optional::stream).toList()) {
+            Assertions.assertEquals("https", endpoint.getScheme().toLowerCase(java.util.Locale.ROOT));
+            Assertions.assertNotNull(endpoint.getHost());
+            Assertions.assertNull(endpoint.getRawUserInfo());
+            Assertions.assertNull(endpoint.getRawFragment());
+        }
+        // Dropped endpoints are reported, so only the signing keys can still stop this connection.
+        try {
+            SamlIdentityProvider.withMetadata(metadata).connectionId("fuzz").build();
+        } catch (IllegalStateException refused) {
+            Assertions.assertTrue(String.valueOf(refused.getMessage()).contains("key"), refused.getMessage());
+        }
     }
 
     /** Arbitrary SAML XML cannot smuggle duplicate IDs through the single parser and response walker. */

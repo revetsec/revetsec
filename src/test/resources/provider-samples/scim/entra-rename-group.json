@@ -1,0 +1,16 @@
+{
+  "preset": "entra",
+  "resourceType": "Group",
+  "request": "patch",
+  "stored": {
+    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+    "id": "g1",
+    "displayName": "Sample Group",
+    "members": [{"value": "u1"}]
+  },
+  "body": {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [{"op": "Replace", "path": "displayName", "value": "New Name"}]
+  },
+  "resource": {"displayName": "New Name", "members": [{"value": "u1"}]}
+}

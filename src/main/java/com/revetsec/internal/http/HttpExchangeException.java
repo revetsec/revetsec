@@ -152,7 +152,7 @@ public final class HttpExchangeException extends Exception {
 		}
 	}
 
-	HttpExchangeException(@NonNull Kind kind) {
+	public HttpExchangeException(@NonNull Kind kind) {
 		this(kind, null, false);
 	}
 

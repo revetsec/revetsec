@@ -16,6 +16,7 @@
 
 package com.revetsec.saml;
 
+import com.revetsec.internal.Limits;
 import com.revetsec.internal.xml.EnvelopedSignatureVerifier;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -92,7 +93,8 @@ public final class SamlIdentityProvider {
 
     /**
      * Prefills a builder from application-approved metadata. The application must assign a
-     * connection ID and decide whether to trust the supplied metadata source.
+     * connection ID and decide whether to trust the supplied metadata source. Endpoints listed in
+     * {@link SamlIdentityProviderMetadata#getDroppedEndpoints()} are left unset.
      *
      * @param metadata selected IdP metadata
      * @return a builder requiring a connection ID
@@ -161,10 +163,14 @@ public final class SamlIdentityProvider {
     @NonNull List<@NonNull String> authorizedIdentifierScopes() { return authorizedIdentifierScopes; }
 
     static void checkAuthorizedIdentifierScopes(@NonNull List<@NonNull String> scopes) {
-        if (scopes.size() > 32 || scopes.stream()
-                .anyMatch(scope -> scope.isEmpty() || scope.length() > 255
-                        || scope.contains("@") || scope.contains("*") || scope.contains(" ")))
+        if (scopes.size() > Limits.SAML_IDENTIFIER_SCOPES.getCap()
+                || !scopes.stream().allMatch(SamlIdentityProvider::validIdentifierScope))
             throw new IllegalStateException("Invalid SAML identifier scope policy");
+    }
+
+    static boolean validIdentifierScope(@NonNull String scope) {
+        return !scope.isEmpty() && scope.length() <= 255
+                && !scope.contains("@") && !scope.contains("*") && !scope.contains(" ");
     }
 
     /**
@@ -319,7 +325,8 @@ public final class SamlIdentityProvider {
             return this;
         }
         /**
-         * Enables decrypting AES-CBC assertions only beneath a verified Response signature.
+         * Enables decrypting AES-CBC content only beneath a verified signature over the whole Response or
+         * logout request.
          * It is off by default and never advertised in SP metadata.
          *
          * @param value true to enable CBC for this IdP, or null to reset to false
@@ -347,7 +354,7 @@ public final class SamlIdentityProvider {
          * Sets exact approved scopes for SAML subject-id and pairwise-id attributes. A scope
          * advertised by metadata is only a starting value; the application approves this list.
          *
-         * @param value exact literal scopes, or null to clear
+         * @param value up to 2,048 exact literal scopes of at most 255 characters, or null to clear
          * @return this builder
          * @since 1.0.0
          */
@@ -370,12 +377,14 @@ public final class SamlIdentityProvider {
         @NonNull SamlIdentityProvider build(@Nullable SamlIdentityProviderRollover rollover) {
             if (connectionId == null || !PendingSamlAuthenticationCodec.fitsText(connectionId, 256))
                 throw new IllegalStateException("IdP connection ID is required");
-            if ((redirectSingleSignOnService == null && postSingleSignOnService == null)
-                    || !safeEndpoint(redirectSingleSignOnService) || !safeEndpoint(postSingleSignOnService)
-                    || !safeEndpoint(redirectSingleLogoutService) || !safeEndpoint(postSingleLogoutService)
-                    || !safeEndpoint(redirectSingleLogoutResponseService)
-                    || !safeEndpoint(postSingleLogoutResponseService))
+            if (redirectSingleSignOnService == null && postSingleSignOnService == null)
                 throw new IllegalStateException("An IdP HTTPS SSO endpoint is required");
+            if (!safeEndpoint(redirectSingleSignOnService) || !safeEndpoint(postSingleSignOnService))
+                throw new IllegalStateException("Invalid IdP SSO endpoint");
+            if (!safeEndpoint(redirectSingleLogoutService) || !safeEndpoint(postSingleLogoutService))
+                throw new IllegalStateException("Invalid IdP logout endpoint");
+            if (!safeEndpoint(redirectSingleLogoutResponseService) || !safeEndpoint(postSingleLogoutResponseService))
+                throw new IllegalStateException("Invalid IdP logout response endpoint");
             if (signingKeys.isEmpty() || signingKeys.size() > 8)
                 throw new IllegalStateException("IdP signing keys are required");
             for (PublicKey key : signingKeys) {

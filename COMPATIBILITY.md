@@ -87,7 +87,7 @@ Contract tests run in every build:
 * `PackageDependencyTests` checks the allowed dependencies between packages, and that no `internal` type appears in a public or protected signature.
 * `SourcePolicyTests` bans a list of source constructs, including `sun.*` imports and `setAccessible`.
 
-The [japicmp](https://siom79.github.io/japicmp/) Maven plugin (the `api-diff` profile) compares the build with the previous release. It fails the build on binary- or source-incompatible changes and checks the version number against the nature of the change. The core baseline is the published 1.1.0 JAR, with no exceptions. Each adapter has its own published baseline.
+The [japicmp](https://siom79.github.io/japicmp/) Maven plugin (the `api-diff` profile) compares the build with the previous release. It fails the build on binary- or source-incompatible changes and checks the version number against the nature of the change. The core baseline is the published 1.1.0 JAR. The profile names each API that 1.2.0 deliberately removes or changes, and the CHANGELOG lists them under Migration Notes. Each adapter has its own published baseline.
 
 ## Security-tightening policy
 
@@ -134,7 +134,7 @@ The SAML SP is tested against the SAML identity provider (IdP) partners below. E
 
 | SAML partner | Coverage | Limits |
 |---|---|---|
-| Scripted IdP (pinned libxmlsec1/signxml image), gating | 20 `ScriptedIdpSsoIT` cases cover signed browser SSO in both request bindings, encryption, metadata, and Redirect and POST logout in both directions. Seven of them are live libxmlsec differential cases for signature and decryption verdicts. | Our test partner supplies hostile variants; it is not an independent product. |
+| Scripted IdP (pinned libxmlsec1/signxml image), gating | 21 `ScriptedIdpSsoIT` cases cover signed browser SSO in both request bindings, encryption, metadata, and Redirect and POST logout in both directions, including a logout request with an encrypted NameID. Seven of them are live libxmlsec differential cases for signature and decryption verdicts. | Our test partner supplies hostile variants; it is not an independent product. |
 | Keycloak 26.7.4, gating | A digest-pinned local container runs five `KeycloakSamlIT` methods: SP Redirect login, explicitly enabled IdP-initiated login, signed IdP-initiated Redirect logout, and signed POST logout in both directions with tampering and replay rejection. | These cases do not establish every Keycloak encryption or SLO configuration. |
 | Shibboleth IdP 5.2.3, advisory (dispatch capture) | A manually dispatched workflow captures GCM and signed-Response CBC responses from the pinned image. Six `ShibbolethCapturedResponseTests` replay methods check single-use GCM authentication, eight configured rollover keys, the per-IdP CBC opt-in, envelope-attack rejection, generated SP metadata including the documented CBC variant, and SP Redirect binding signatures. They run against each fresh capture and against the offline replay fixtures in `src/test/resources/fixtures/shibboleth/`. | The CBC profile requires a connection-specific opt-in and metadata variant. A strict Burp pass and a selected ZAP pass were run locally only. |
 | SimpleSAMLphp 2.5.0, advisory | Offline replay of captured fixtures: `SimpleSamlCapturedResponseTests` accepts a fresh signed-Response CBC capture only with the opt-in, rejects its replay, rejects CBC under an unsigned Response, rejects envelope attacks and checks generated SP metadata; `SimpleSamlCapturedLogoutTests` accepts signed Redirect logout in both directions. | The IdP process is restarted between signing modes because it caches SP metadata. |
@@ -168,6 +168,21 @@ Revetsec has no production consumer, including for SCIM. Its interoperability ev
 ## Conformance suites
 
 The local OIDF RP harness runs the four pinned release-v5.3.1 plans. In its self-run results on JDK 17 and 21, each run completes 37 modules: 34 pass and three unsigned-token rejection cases have the suite's documented skip outcome, with no warnings or review findings. [The harness documentation](conformance/README.md) records the release/source and image pins, exact outcome checks and skip dispositions. The selected comprehensive private-key profile is described below; neither establishes every suite or profile.
+
+## Workload identity and token exchange
+
+[Platform-issued client assertions](docs/oauth-client.md#use-a-platform-issued-identity), the JWT bearer grant and [token exchange](docs/oauth-client.md#call-another-api-for-the-user) follow RFC 7523 and RFC 8693. The tests use a local server whose answers have the shape that each provider documents. **They have not been run against Microsoft Entra ID, Okta, Auth0 or Keycloak**, so acceptance by those servers is unproven. The table shows which request each provider's documentation calls for.
+
+| Provider | Platform-issued client assertion | JWT bearer grant | Token exchange |
+|---|---|---|---|
+| Microsoft Entra ID | Federated credentials, for example from Kubernetes or GitHub Actions | On-behalf-of | Use on-behalf-of |
+| Keycloak | Federated client authentication. The default audience is the realm's issuer | Documented | Confidential clients, with `audience` set to a client ID and no `resource` |
+| Okta | No documentation found | Documented | Documented without `requested_token_type` |
+| Auth0 | Not examined | Not examined | Documented with `requested_token_type` and `audience` |
+
+These are not supported, because they use other protocols: Google Cloud's Security Token Service (an exchange without a client), AWS STS `AssumeRoleWithWebIdentity` (not OAuth) and AKS identity bindings (a proxy inside the cluster). Use the provider's own library.
+
+Revetsec's own issuer does not accept a platform-issued JWT as client authentication.
 
 ## Local private-key client authentication
 

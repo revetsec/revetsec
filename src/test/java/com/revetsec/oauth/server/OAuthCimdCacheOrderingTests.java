@@ -164,9 +164,10 @@ final class OAuthCimdCacheOrderingTests {
  @Test void sharedZeroAgeCannotBorrowPrivateMaxAge() {
   var f=new Fixture(0,Map.of("Cache-Control",List.of("s-maxage=0,max-age=120")));f.fetcher.reusable(ID,deadline());f.fetcher.reusable(ID,deadline());assertEquals(2,f.fetches.get());assertTrue(f.stored().isEmpty());
  }
- @Test void freshCredentialOperationsStillBypassSharedReusableVariants() {
-  var f=new Fixture(0,Map.of("Cache-Control",List.of("s-maxage=120"),"Vary",List.of("Accept")));f.fetcher.reusable(ID,deadline());var old=assertDoesNotThrow(()->f.stored().orElseThrow());
-  assertEquals("fetch2",f.fetcher.fresh(ID,deadline()).clientName());assertEquals("fetch3",f.fetcher.fresh(ID,deadline()).clientName());assertEquals(old.getVersion(),assertDoesNotThrow(()->f.stored().orElseThrow()).getVersion());
+ @Test void freshCredentialOperationsDropASharedReusableVariantThatDiffers() {
+  // Each response has another client name, so the first fresh document disagrees with the stored one.
+  var f=new Fixture(0,Map.of("Cache-Control",List.of("s-maxage=120"),"Vary",List.of("Accept")));f.fetcher.reusable(ID,deadline());assertTrue(assertDoesNotThrow(()->f.stored().isPresent()));
+  assertEquals("fetch2",f.fetcher.fresh(ID,deadline()).clientName());assertTrue(assertDoesNotThrow(()->f.stored().isEmpty()));assertEquals("fetch3",f.fetcher.fresh(ID,deadline()).clientName());assertTrue(assertDoesNotThrow(()->f.stored().isEmpty()));
  }
  private static @NonNull OAuthClientMetadataCacheEntry legacyEntry(@NonNull Fixture f) {
   String namespace=OAuthAuthorizationRecord.digest(JsonObject.builder().put("schema",1L).put("issuer",ISSUER).put("originsRestricted",false).put("origins",JsonArray.fromElements(List.of()))

@@ -26,7 +26,7 @@ import javax.annotation.concurrent.Immutable;
 public enum SamlCompatibilityMode {
     /** Accept RSA-SHA1 XML and Redirect signatures from this configured IdP. */
     SHA1_SIGNATURES,
-    /** Accept AES-CBC encryption only under a verified signed Response. */
+    /** Accept AES-CBC encryption only under a verified signature over the whole Response or logout request. */
     AES_CBC_ENCRYPTION,
     /** Permit the separate unsolicited-login method with its tighter age bound. */
     UNSOLICITED_RESPONSES

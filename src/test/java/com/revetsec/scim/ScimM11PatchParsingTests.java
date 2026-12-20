@@ -346,21 +346,25 @@ final class ScimM11PatchParsingTests {
         for(String value:List.of("{\"date\":\"0000-01-01T00:00:00Z\"}","{\"date\":\"2026-02-30T00:00:00Z\"}",
                 "{\"binary\":\"YQ=\"}","{\"link\":\"\\n\"}","{\"flag\":1}"))
             assertSame(ScimError.invalidValueInstance(),rejected(parse(type,"{\"op\":\"replace\",\"path\":\"single\",\"value\":"+value+"}")),value);
-        ScimCompatibility scalar=ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR)).build();
+        ScimCompatibility scalar=ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES)).build();
         String manager=ScimSchema.enterpriseUserInstance().getId()+":manager";
         String operation="{\"op\":\"replace\",\"path\":\""+manager+"\",\"value\":\"manager-id\"}";
         assertSame(ScimError.invalidValueInstance(),rejected(parse(USER,operation)));
         Set<ScimCompatibilityFeature> used=new LinkedHashSet<>();
         ScimPatchRequest patch=request(parse(USER,operation,scalar,ScimLimits.fromDefaults(),used));
         assertEquals(Set.of(manager+".value"),paths(patch.getSuppliedAttributePaths()));
-        assertEquals(Set.of(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR),used);
+        assertEquals(Set.of(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES),used);
     }
     @Test void workExhaustionInEveryPartialParsingStageReturnsNoPartialRequest() {
         String id=ScimSchema.enterpriseUserInstance().getId();
         ScimCompatibility compatibility=ScimCompatibility.builder().features(Set.of(ScimCompatibilityFeature.PATCH_OPERATION_NAME_CASE_INSENSITIVE,
                 ScimCompatibilityFeature.BOOLEAN_STRINGS,ScimCompatibilityFeature.PATCH_REMOVE_WITH_VALUE,
-                ScimCompatibilityFeature.PATCH_VALUE_OBJECT_ATTRIBUTE_PATHS,ScimCompatibilityFeature.IGNORE_UNKNOWN_ATTRIBUTES)).build();
+                ScimCompatibilityFeature.PATCH_VALUE_OBJECT_ATTRIBUTE_PATHS,ScimCompatibilityFeature.IGNORE_UNKNOWN_ATTRIBUTES,
+                ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES,ScimCompatibilityFeature.ROLE_DISPLAY_NAME_IGNORED)).build();
         List<String> cases=List.of(
+                "{\"op\":\"add\",\"path\":\"manager\",\"value\":[{\"$ref\":\"../Users/one\",\"value\":\"one\"}]}",
+                "{\"op\":\"replace\",\"path\":\""+id+":manager\",\"value\":{\"value\":\"\",\"$ref\":null}}",
+                "{\"op\":\"add\",\"path\":\"roles\",\"value\":[{\"value\":\"reader\",\"displayName\":\"Reader\"}]}",
                 "{\"op\":\"Add\",\"path\":\"active\",\"value\":\"true\"}",
                 "{\"op\":\"replace\",\"path\":\"emails[type eq \\\"work\\\" and not(primary eq false)].value\",\"value\":\"new\"}",
                 "{\"op\":\"replace\",\"path\":\"emails[type pr or value eq \\\"a\\\"].value\",\"value\":\"new\"}",

@@ -102,25 +102,26 @@ final class OAuthServerIngressTests {
 		return Stream.of("client_secret", "client_assertion", "client_assertion_type", "request", "request_uri", "authorization_details", "username", "password")
 				.map(name -> DynamicTest.dynamicTest(name, () -> fails(INVALID_REQUEST, () -> post(name + "=", null))));
 	}
-	@Test void completeClientAssertionPairIsRetainedOnlyAsAnInvalidClientSignal() {
+	@Test void completeClientAssertionPairIsKeptApartAndNeverCountsAsNoCredential() {
 		String pair="client_id=client&client_assertion=header.payload.signature&client_assertion_type="
 				+encode("urn:ietf:params:oauth:client-assertion-type:jwt-bearer");
-		OAuthServerRequest request=post(pair,null);assertTrue(request.clientAssertion());
+		OAuthServerRequest request=post(pair,null);assertEquals(OAuthServerClientIdentity.Method.PRIVATE_KEY_JWT,request.clientMethod());
 		assertNull(request.value("client_assertion"));assertNull(request.value("client_assertion_type"));
-		assertFalse(request.toString().contains("header"));
+		assertEquals(new OAuthServerRequest.ClientAssertion("urn:ietf:params:oauth:client-assertion-type:jwt-bearer","header.payload.signature"),request.clientAssertion());
+		assertFalse(request.toString().contains("header"));assertEquals("ClientAssertion{<redacted>}",String.valueOf(request.clientAssertion()));
 		fails(INVALID_CLIENT,()->OAuthServerClientAdmission.authenticate(request,repository(client("client",null)),deadline(),LIMITS));
-		fails(INVALID_CLIENT,()->OAuthServerClientAdmission.authenticate(post(pair,basic("client:secret")),
-			repository(client("client",(id,secret,budget)->true)),deadline(),LIMITS));
+		fails(INVALID_REQUEST,()->post(pair,basic("client:secret")));
 		String arbitrary="client_id=client&client_assertion=definitely-not-a-jwt&client_assertion_type=unsupported";
-		OAuthServerRequest opaque=post(arbitrary,null);assertTrue(opaque.clientAssertion());
+		OAuthServerRequest opaque=post(arbitrary,null);assertEquals(OAuthServerClientIdentity.Method.PRIVATE_KEY_JWT,opaque.clientMethod());
 		fails(INVALID_CLIENT,()->OAuthServerClientAdmission.authenticate(opaque,repository(client("client",null)),deadline(),LIMITS));
 		for(String malformed:List.of("client_assertion=x","client_assertion_type=x","client_assertion=&client_assertion_type=x",
 			"client_assertion=x&client_assertion_type=","client_assertion=%00&client_assertion_type=x",
 			"client_assertion=x&client_assertion=x&client_assertion_type=y",
 			"client_assertion=x&client_assertion_type=y&client_assertion_type=y"))
 			fails(INVALID_REQUEST,()->post(malformed,null));
-		for(OAuthServerRequest.Endpoint endpoint:List.of(REVOCATION,INTROSPECTION))
-			fails(INVALID_REQUEST,()->OAuthServerRequest.parse(endpoint,"POST",null,pair.getBytes(StandardCharsets.UTF_8),headers(null),LIMITS));
+		assertEquals(OAuthServerClientIdentity.Method.PRIVATE_KEY_JWT,
+			OAuthServerRequest.parse(REVOCATION,"POST",null,pair.getBytes(StandardCharsets.UTF_8),headers(null),LIMITS).clientMethod());
+		fails(INVALID_REQUEST,()->OAuthServerRequest.parse(INTROSPECTION,"POST",null,pair.getBytes(StandardCharsets.UTF_8),headers(null),LIMITS));
 		fails(INVALID_REQUEST,()->OAuthServerRequest.parse(AUTHORIZATION,"GET",pair,new byte[0],Map.of(),LIMITS));
 	}
 	@TestFactory @NonNull Stream<@NonNull DynamicTest> malformedEncodingsAnywhereRejectWholeInput() {
@@ -328,17 +329,17 @@ final class OAuthServerIngressTests {
 						})));
 	}
 	@Test void repeatedClientIdAndBodyCredentialsStayRefusedWithBasic() {
-		var confidential = client("client", (id, secret, budget) -> true); String auth = basic("client:secret");
+		String auth = basic("client:secret");
 		for (OAuthServerRequest.Endpoint endpoint : List.of(TOKEN, REVOCATION, INTROSPECTION)) for (String body : List.of(
 				"client_id=client&client_id=client", "client_id=client&client%5Fid=client", "client_id=client&client_id=", "client_id=client&client_id=other",
 				"client_id=client&client_secret=secret", "client_secret=secret", "client_id=client&client_secret="))
 			fails(INVALID_REQUEST, () -> form(endpoint, body, auth));
 		fails(INVALID_REQUEST, () -> OAuthServerRequest.parse(TOKEN, "POST", "client_id=client", new byte[0], headers(auth), LIMITS));
-		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.authenticate(post("client_id=client&client_assertion=header.payload.signature&client_assertion_type="
-				+ encode("urn:ietf:params:oauth:client-assertion-type:jwt-bearer"), auth), repository(confidential), deadline(), LIMITS));
+		fails(INVALID_REQUEST, () -> post("client_id=client&client_assertion=header.payload.signature&client_assertion_type="
+				+ encode("urn:ietf:params:oauth:client-assertion-type:jwt-bearer"), auth));
 	}
 	@Test void repositoryAbsenceBrokenSpiWrongIdentityAndTimeoutHaveFixedClassifications() {
-		fails(INVALID_CLIENT, () -> OAuthServerClientAdmission.registered("absent", (id, budget) -> Optional.empty(), deadline(), LIMITS));
+		fails(UNKNOWN_CLIENT, () -> OAuthServerClientAdmission.registered("absent", (id, budget) -> Optional.empty(), deadline(), LIMITS));
 		fails(INFRASTRUCTURE, () -> OAuthServerClientAdmission.registered("client", (id, budget) -> { throw new IllegalStateException("SENTINEL"); }, deadline(), LIMITS));
 		@SuppressWarnings("NullAway") // Deliberate broken trusted SPI.
 		OAuthServerClientRepository broken = (id, budget) -> null;
@@ -379,16 +380,23 @@ final class OAuthServerIngressTests {
 			assertFalse(OAuthServerAuthorizationAdmission.matchesRedirect(ip, "http://" + host + ":4321/cb", true, true));
 	}
 	@TestFactory @NonNull Stream<@NonNull DynamicTest> invalidScopesNeverBecomeEmptyIssuableAuthority() {
-		return Stream.of("", "write", "other", "read write", " read", "read ", "read  read", "read\t", "✓", "r\"", "r\\")
+		return Stream.of(" ", "write", "other", "read write", " read", "read ", "read  read", "read\t", "✓", "r\"", "r\\")
 				.map(scope -> DynamicTest.dynamicTest("scope: " + scope, () -> fails(INVALID_SCOPE, () -> admit(authorization() + "&scope=" + encode(scope)))));
 	}
+	@Test void emptyScopeMeansOmittedScope() {
+		assertEquals(admit(authorization()).scopes(), admit(authorization() + "&scope=").scopes());
+		assertEquals(Set.of("read"), admit(authorization() + "&scope").scopes());
+		// Only a repeated parameter is refused, also when both are empty.
+		fails(INVALID_REQUEST, () -> admit(authorization() + "&scope=&scope="));
+		fails(INVALID_REQUEST, () -> admit(authorization() + "&scope=&scope=read"));
+	}
 	@Test void unknownClientResourceEmptyIntersectionAndUnsupportedResponsesReject() {
-		fails(INVALID_CLIENT, () -> admit(authorization().replace("client_id=client", "client_id=absent")));
+		fails(UNKNOWN_CLIENT, () -> admit(authorization().replace("client_id=client", "client_id=absent")));
 		fails(INVALID_TARGET, () -> admit(authorization().replace(encode(RESOURCE), encode("https://RESOURCE.example/mcp"))));
 		fails(INVALID_SCOPE, () -> OAuthServerAuthorizationAdmission.admit(query(authorization()), repository(client("client", null)), deadline(), Map.of(RESOURCE, Set.of("other")), LIMITS, false, false));
 		fails(UNSUPPORTED_RESPONSE_TYPE, () -> admit(authorization().replace("response_type=code", "response_type=token")));
 		fails(INVALID_REQUEST, () -> admit(authorization() + "&response_mode=form_post"));
-		fails(INVALID_REQUEST, () -> admit(authorization().replace("code_challenge_method=S256", "code_challenge_method=plain")));
+		fails(PKCE_REQUIRED, () -> admit(authorization().replace("code_challenge_method=S256", "code_challenge_method=plain")));
 		var disabled = OAuthServerClientRegistration.withClientId("client").configurationVersion("v1").authorizationCodePermitted(false).build();
 		fails(UNAUTHORIZED_CLIENT, () -> OAuthServerAuthorizationAdmission.admit(query(authorization()), repository(disabled), deadline(), Map.of(RESOURCE, Set.of("read")), LIMITS, false, false));
 	}
@@ -396,16 +404,19 @@ final class OAuthServerIngressTests {
 		assertTrue(OAuthServerAuthorizationAdmission.challenge(CHALLENGE));
 		for (String bad : List.of("", CHALLENGE + "=", CHALLENGE.substring(1), CHALLENGE.substring(0, 42) + "B", CHALLENGE.substring(0, 42) + "+"))
 			assertFalse(OAuthServerAuthorizationAdmission.challenge(bad));
-		OAuthServerAuthorizationAdmission.requireTokenGrant(post("grant_type=authorization_code&code=x&code_verifier=" + "a".repeat(43) + "&resource=r", null));
-		OAuthServerAuthorizationAdmission.requireTokenGrant(post("grant_type=authorization_code&code=x&code_verifier=" + "-._~".repeat(32) + "&resource=r", null));
+		requested(post("grant_type=authorization_code&code=x&code_verifier=" + "a".repeat(43) + "&resource=r", null));
+		requested(post("grant_type=authorization_code&code=x&code_verifier=" + "-._~".repeat(32) + "&resource=r", null));
 		for (char edge : new char[]{'a', 'z', 'A', 'Z', '0', '9'})
-			OAuthServerAuthorizationAdmission.requireTokenGrant(post("grant_type=authorization_code&code=x&code_verifier=" + String.valueOf(edge).repeat(43) + "&resource=r", null));
-		OAuthServerAuthorizationAdmission.requireTokenGrant(post("grant_type=refresh_token&refresh_token=x&resource=r", null));
+			requested(post("grant_type=authorization_code&code=x&code_verifier=" + String.valueOf(edge).repeat(43) + "&resource=r", null));
+		requested(post("grant_type=refresh_token&refresh_token=x&resource=r", null));
 		for (String bad : List.of("a".repeat(42), "a".repeat(129), "a".repeat(42) + "+", "a".repeat(42) + "✓"))
-			fails(INVALID_REQUEST, () -> OAuthServerAuthorizationAdmission.requireTokenGrant(post("grant_type=authorization_code&code=x&code_verifier=" + encode(bad) + "&resource=r", null)));
-		fails(UNSUPPORTED_GRANT_TYPE, () -> OAuthServerAuthorizationAdmission.requireTokenGrant(post("grant_type=client_credentials", null)));
-		fails(INVALID_REQUEST, () -> OAuthServerAuthorizationAdmission.requireTokenGrant(post("grant_type=refresh_token&refresh_token=x", null)));
-		fails(INVALID_REQUEST, () -> OAuthServerAuthorizationAdmission.requireTokenGrant(query("")));
+			fails(INVALID_REQUEST, () -> requested(post("grant_type=authorization_code&code=x&code_verifier=" + encode(bad) + "&resource=r", null)));
+		fails(UNSUPPORTED_GRANT_TYPE, () -> requested(post("grant_type=password", null)));
+		fails(INVALID_REQUEST, () -> requested(post("grant_type=refresh_token&refresh_token=x", null)));
+		fails(INVALID_REQUEST, () -> requested(query("")));
+	}
+	private static @NonNull OAuthServerGrant requested(@NonNull OAuthServerRequest request) {
+		return OAuthServerGrant.requested(request, Set.of(OAuthServerGrant.values()));
 	}
 	private static @NonNull OAuthServerIngressLimits limits(int @NonNull [] values) {
 		return new OAuthServerIngressLimits(values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7], values[8]);
@@ -431,8 +442,8 @@ final class OAuthServerIngressTests {
 		for (Map<String, Set<String>> bad : List.of(Map.of(RESOURCE, Set.of("r", "s")), Map.of(RESOURCE, Set.of("long")),
 				Map.of(RESOURCE, Set.of("r"), "urn:second", Set.of("r"))))
 			assertThrows(IllegalArgumentException.class, () -> OAuthServerAuthorizationAdmission.admit(query(authorization()), repository(value), deadline(), bad, narrow, false, false));
-		fails(INVALID_SCOPE, () -> OAuthServerAuthorizationAdmission.selectScopes(RESOURCE, "rrrr", value, Map.of(RESOURCE, Set.of("r")), narrow));
-		fails(INVALID_SCOPE, () -> OAuthServerAuthorizationAdmission.selectScopes(RESOURCE, "r r", value, Map.of(RESOURCE, Set.of("r")), narrow));
+		fails(INVALID_SCOPE, () -> OAuthServerAuthorizationAdmission.selectScopes("rrrr", Set.of("r"), narrow));
+		fails(INVALID_SCOPE, () -> OAuthServerAuthorizationAdmission.selectScopes("r r", Set.of("r"), narrow));
 		var longScope = OAuthServerClientRegistration.withClientId("client").redirectUris(List.of(URI.create(REDIRECT)))
 				.allowedScopesByResource(Map.of(RESOURCE, Set.of("long"))).configurationVersion("v1").build();
 		fails(INFRASTRUCTURE, () -> OAuthServerClientAdmission.registered("client", repository(longScope), deadline(), narrow));
@@ -445,10 +456,8 @@ final class OAuthServerIngressTests {
 				.authentication(OAuthServerClientAuthentication.fromClientSecretVerifier((id, secret, budget) -> true))
 				.introspectionResources(Set.of(RESOURCE)).configurationVersion("v1").build();
 		assertSame(exactIntrospection, OAuthServerClientAdmission.registered("client", repository(exactIntrospection), deadline(), narrow));
-		var exactScopes = OAuthServerClientRegistration.withClientId("client").redirectUris(List.of(URI.create(REDIRECT)))
-				.allowedScopesByResource(exactResources).configurationVersion("v1").build();
 		assertEquals(Set.of("aaa", "bbb"), OAuthServerAuthorizationAdmission.selectScopes(
-				RESOURCE, "aaa bbb", exactScopes, exactResources, narrow));
+				"aaa bbb", Set.of("aaa", "bbb"), narrow));
 		assertEquals(2, OAuthServerConfiguration.utf8Length("\u0080"));
 		assertEquals(3, OAuthServerConfiguration.utf8Length("\u0800"));
 		assertEquals(4, OAuthServerConfiguration.utf8Length("\uD83D\uDE00"));
@@ -530,8 +539,8 @@ final class OAuthServerIngressTests {
 	@Test void wrongEndpointMissingGrantFieldsAndInvalidAuthorizationChallengeReject() {
 		fails(INVALID_REQUEST, () -> OAuthServerAuthorizationAdmission.admit(post("", null), repository(client("client", null)), deadline(), Map.of(RESOURCE, Set.of("read")), LIMITS, false, false));
 		fails(INVALID_REQUEST, () -> admit(authorization().replace(CHALLENGE, "bad")));
-		fails(INVALID_REQUEST, () -> OAuthServerAuthorizationAdmission.requireTokenGrant(post("grant_type=authorization_code&code=x&resource=r", null)));
-		fails(INVALID_REQUEST, () -> OAuthServerAuthorizationAdmission.requireTokenGrant(post("grant_type=refresh_token&resource=r", null)));
+		fails(PKCE_REQUIRED, () -> requested(post("grant_type=authorization_code&code=x&resource=r", null)));
+		fails(INVALID_REQUEST, () -> requested(post("grant_type=refresh_token&resource=r", null)));
 		var nativeClient = OAuthServerClientRegistration.withClientId("native").redirectUris(List.of(URI.create("http://[::1]/cb")))
 				.allowedScopesByResource(Map.of(RESOURCE, Set.of("read"))).configurationVersion("v1").build();
 		assertTrue(OAuthServerAuthorizationAdmission.matchesRedirect(nativeClient, "http://[::1]:4321/cb", true, false));

@@ -67,13 +67,13 @@ final class SamlPostLogoutTests {
     private static final @NonNull String PROTOCOL = "urn:oasis:names:tc:SAML:2.0:protocol";
     private static final @NonNull String ASSERTION = "urn:oasis:names:tc:SAML:2.0:assertion";
     private static final @NonNull String DSIG = "http://www.w3.org/2000/09/xmldsig#";
-    private static final @NonNull String SP = "https://sp.example.test/saml";
-    private static final @NonNull String IDP = "https://idp.example.test/saml";
-    private static final @NonNull URI SP_LOGOUT = URI.create("https://sp.example.test/logout");
-    private static final @NonNull URI IDP_LOGOUT = URI.create("https://idp.example.test/logout");
-    private static final @NonNull Clock CLOCK = Clock.fixed(Instant.parse("2026-10-09T00:01:00Z"), ZoneOffset.UTC);
+    static final @NonNull String SP = "https://sp.example.test/saml";
+    static final @NonNull String IDP = "https://idp.example.test/saml";
+    static final @NonNull URI SP_LOGOUT = URI.create("https://sp.example.test/logout");
+    static final @NonNull URI IDP_LOGOUT = URI.create("https://idp.example.test/logout");
+    static final @NonNull Clock CLOCK = Clock.fixed(Instant.parse("2026-10-09T00:01:00Z"), ZoneOffset.UTC);
     private static final @NonNull String ISSUER = "<a:Issuer>" + IDP + "</a:Issuer>";
-    private static final @NonNull String NAME = "<a:NameID Format='" + SamlNameId.PERSISTENT
+    static final @NonNull String NAME = "<a:NameID Format='" + SamlNameId.PERSISTENT
             + "' NameQualifier='" + IDP + "' SPNameQualifier='" + SP
             + "' SPProvidedID='original'>alice</a:NameID>";
     private static final @NonNull String INDEX = "<p:SessionIndex>session-123</p:SessionIndex>";
@@ -182,7 +182,7 @@ final class SamlPostLogoutTests {
                 valid.replace("_request-mutations", "_" + "x".repeat(256)),
                 valid.replace("2026-10-09T00:01:00Z", "2026-10-09T00:10:00Z"),
                 valid.replace("2026-10-09T00:01:00Z", "2026-10-08T23:53:00Z"),
-                valid.replace("Version='2.0'", "Version='2.0' NotOnOrAfter='2026-10-09T00:01:00Z'"),
+                valid.replace("Version='2.0'", "Version='2.0' NotOnOrAfter='2026-10-08T23:58:00Z'"),
                 valid.replace(ISSUER, "<a:Issuer>" + IDP + "-suffix</a:Issuer>"),
                 valid.replace(ISSUER, "<a:Issuer Format='urn:example:wrong'>" + IDP + "</a:Issuer>"),
                 valid.replace(ISSUER, ISSUER + ISSUER),
@@ -806,19 +806,6 @@ final class SamlPostLogoutTests {
                 post("SAMLResponse", response, pending.getRelayStateHandle()), source(pending), idp));
     }
 
-    @Test void logoutRequestWithAnEncryptedNameIdIsRefusedOverBothBindings() throws Exception {
-        KeyPair key = rsa();
-        AtomicInteger admissions = new AtomicInteger();
-        SamlServiceProvider sp = provider(key, counting(admissions));
-        for (boolean usePost : List.of(true, false))
-            assertInstanceOf(SamlLogoutRequestResult.Rejected.class, acceptLogout(sp, identityProvider(key),
-                    request("_encrypted-name-id").replace(NAME, "<a:EncryptedID/>"), key, usePost));
-        assertEquals(0, admissions.get());
-        for (boolean usePost : List.of(true, false))
-            assertInstanceOf(SamlLogoutRequestResult.Accepted.class, acceptLogout(sp, identityProvider(key),
-                    request("_plain-name-id-" + usePost), key, usePost));
-    }
-
     @Test void postLogoutIsStrictByDefaultButHonorsExplicitSha1Compatibility() throws Exception {
         KeyPair key = rsa();
         SamlServiceProvider sp = provider(key, InMemorySamlReplayCache.fromLimit(CLOCK, 8));
@@ -1008,12 +995,13 @@ final class SamlPostLogoutTests {
         assertEquals(List.of(localExpiryIssue.plusNanos(1).plus(Duration.ofMinutes(20)),
                 CLOCK.instant().plus(Duration.ofMinutes(25))), expiries);
         if (!response) {
-            String expired = xml.replace("Version='2.0'", "Version='2.0' NotOnOrAfter='" + CLOCK.instant() + "'");
+            Instant skewed = CLOCK.instant().minus(Duration.ofMinutes(5));
+            String expired = xml.replace("Version='2.0'", "Version='2.0' NotOnOrAfter='" + skewed + "'");
             assertInstanceOf(SamlLogoutRequestResult.Rejected.class,
                     acceptLogout(sp, idp, expired, key, usePost));
             assertEquals(2, expiries.size());
-            String live = expired.replace("NotOnOrAfter='" + CLOCK.instant() + "'",
-                    "NotOnOrAfter='" + CLOCK.instant().plusNanos(1) + "'");
+            String live = expired.replace("NotOnOrAfter='" + skewed + "'",
+                    "NotOnOrAfter='" + skewed.plusNanos(1) + "'");
             assertInstanceOf(SamlLogoutRequestResult.Accepted.class,
                     acceptLogout(sp, idp, live, key, usePost));
             assertEquals(CLOCK.instant().plus(Duration.ofMinutes(20)), expiries.get(2));
@@ -1093,7 +1081,7 @@ final class SamlPostLogoutTests {
                 .maximumResponseAge(age).clockSkew(skew).build();
     }
 
-    private static @NonNull SamlLogoutRequestResult acceptLogout(@NonNull SamlServiceProvider sp,
+    static @NonNull SamlLogoutRequestResult acceptLogout(@NonNull SamlServiceProvider sp,
             @NonNull SamlIdentityProvider idp, @NonNull String xml, @NonNull KeyPair key,
             boolean usePost) throws Exception {
         return usePost ? sp.acceptLogoutRequestResult(post("SAMLRequest", signed(xml, key.getPrivate()), null), idp)
@@ -1193,17 +1181,17 @@ final class SamlPostLogoutTests {
         return PendingSamlLogoutSource.fromSealedForm(pending.toSealedForm(sealer, "post-logout"), sealer, "post-logout");
     }
 
-    private static @NonNull SamlReplayCache counting(@NonNull AtomicInteger writes) {
+    static @NonNull SamlReplayCache counting(@NonNull AtomicInteger writes) {
         return (key, expiry, remaining) -> { writes.incrementAndGet(); return SamlReplayCache.MarkResult.MARKED; };
     }
 
     // Simulate a broken external store despite the provider's declared nonnull return contract.
     @SuppressWarnings("NullAway")
-    private static @NonNull SamlReplayCache returningNullReplayCache() {
+    static @NonNull SamlReplayCache returningNullReplayCache() {
         return (key, expiry, remaining) -> null;
     }
 
-    private static @NonNull String request(@NonNull String id) {
+    static @NonNull String request(@NonNull String id) {
         return "<p:LogoutRequest xmlns:p='" + PROTOCOL + "' xmlns:a='" + ASSERTION
                 + "' ID='" + id + "' Version='2.0' IssueInstant='2026-10-09T00:01:00Z' Destination='"
                 + SP_LOGOUT + "'>" + ISSUER + NAME + INDEX + "</p:LogoutRequest>";
@@ -1301,7 +1289,7 @@ final class SamlPostLogoutTests {
                 SamlRedirectBindingMessage.fromRawQueryResult(query)).getMessage();
     }
 
-    private static @NonNull KeyPair rsa() throws Exception {
+    static @NonNull KeyPair rsa() throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048);
         return generator.generateKeyPair();

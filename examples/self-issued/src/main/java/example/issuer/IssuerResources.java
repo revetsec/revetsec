@@ -92,6 +92,7 @@ public final class IssuerResources {
                 .configurationVersion("demo-v1").build();
         OAuthServerClientRegistration privateClient=OAuthServerClientRegistration.withClientId("demo-confidential")
                 .clientName("Local confidential client").redirectUris(List.of(config.redirect)).allowedScopesByResource(resources).refreshTokenPermitted(true)
+                .identityAssertionPermitted(config.identityAssertionPolicy.getEnabled())
                 .authentication(confidential).configurationVersion("demo-v1").build();
         OAuthServerClientRegistration resourceClient=OAuthServerClientRegistration.withClientId("resource-client")
                 .authorizationCodePermitted(false).authentication(confidential).introspectionResources(resources.keySet())
@@ -107,7 +108,7 @@ public final class IssuerResources {
                         ? OAuthAuthorizationDecision.withSubject(context.getSubject()).authorizedScopesByResource(context.getAuthorizedScopesByResource())
                                 .refreshTokenPermitted(context.isRefreshTokenPermitted()).build()
                         : OAuthAuthorizationDecision.deniedInstance())
-                .clientMetadataPolicy(config.metadataPolicy).clock(clock).clockSkew(Duration.ZERO).publicMetadataHttpCacheMaxAge(Duration.ZERO).accessTokenLifetime(Duration.ofMinutes(2)).refreshTokensEnabled(true)
+                .clientMetadataPolicy(config.metadataPolicy).identityAssertionPolicy(config.identityAssertionPolicy).clock(clock).clockSkew(Duration.ZERO).publicMetadataHttpCacheMaxAge(Duration.ZERO).accessTokenLifetime(Duration.ofMinutes(2)).refreshTokensEnabled(true)
                 .allowInsecureLoopback(config.loopback)
                 // Installed MCP clients listen on this computer. Their metadata documents list 127.0.0.1, localhost with a
                 // fixed port, or localhost without a port, and a document that lists a form left off here is refused whole.

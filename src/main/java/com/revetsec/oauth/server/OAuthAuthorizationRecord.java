@@ -16,6 +16,7 @@
 
 package com.revetsec.oauth.server;
 
+import com.revetsec.internal.Limits;
 import com.revetsec.internal.crypto.ConstantTime;
 import com.revetsec.internal.encoding.Base64Url;
 import com.revetsec.internal.encoding.EncodingException;
@@ -38,16 +39,16 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import static java.util.Objects.requireNonNull;
 
 /** Exact bounded consent and issuance schemas; authentication alone does not prove protocol authority. */
 final class OAuthAuthorizationRecord {
  private static final @NonNull Set<@NonNull String> INTERACTION = Set.of("schema", "id", "status", "expires",
    "issuerIncarnation", "issuerEpoch", "browserHash", "clientHash", "clientId", "redirect", "resource", "scopes", "challenge", "state");
  private static final @NonNull Set<@NonNull String> CODE = Set.of("schema", "id", "status", "expires",
-   "issuerIncarnation", "issuerEpoch", "subjectIncarnation", "subjectEpoch", "grantId", "challenge", "redirect");
+   "issuerIncarnation", "issuerEpoch", "subjectIncarnation", "subjectEpoch", "grantId", "challenge");
  private static final @NonNull Set<@NonNull String> GRANT = Set.of("schema", "id", "status", "expires",
-   "issuerIncarnation", "issuerEpoch", "subjectIncarnation", "subjectEpoch", "codeId", "subject", "clientId", "clientHash", "resource", "scopes", "refresh");
+   "issuerIncarnation", "issuerEpoch", "subjectIncarnation", "subjectEpoch", "origin", "originId", "redirect",
+   "subject", "clientId", "clientHash", "resource", "scopes", "refresh");
  private static final @NonNull Set<@NonNull String> USED_CODE = Set.copyOf(fields(CODE, "horizon"));
  private static final @NonNull Set<@NonNull String> ISSUED_GRANT = Set.copyOf(fields(GRANT,
    "horizon", "maximumAccessSeconds", "maximumAccessNanos", "refreshId"));
@@ -56,6 +57,22 @@ final class OAuthAuthorizationRecord {
    "resource", "scopes", "issued", "retain");
  private static final @NonNull Set<@NonNull String> REFRESH = Set.of("schema", "id", "status", "expires",
    "issuerIncarnation", "issuerEpoch", "subjectIncarnation", "subjectEpoch", "grantId", "horizon");
+ private static final @NonNull Set<@NonNull String> CONSUMED_ASSERTION = Set.of("schema", "id", "purpose", "expires", "retain");
+ private static final @NonNull Set<@NonNull String> CLIENT_ACCESS = Set.of("schema", "id", "status", "expires",
+   "issuerIncarnation", "issuerEpoch", "clientId", "clientHash", "resource", "scopes", "issued", "retain");
+ /** How a grant began. Its originId is the digest of that one credential, so that the two always name each other. */
+ enum Origin {
+  /** The user approved it in the browser. The client collected it with a code at the stored redirect URI. */
+  AUTHORIZATION_CODE("authorization_code"),
+  /** The client exchanged an identity assertion. There was no browser step, so there is no redirect URI and never a refresh token. */
+  IDENTITY_ASSERTION("identity_assertion");
+  private final @NonNull String stored;
+  Origin(@NonNull String stored) { this.stored = stored; }
+  private static @NonNull Origin fromStored(@NonNull String stored) {
+   for (Origin origin : values()) if (origin.stored.equals(stored)) return origin;
+   throw OAuthStoreFormat.invalid();
+  }
+ }
  private static void whole(@NonNull Instant value) { OAuthStoreFormat.retention(OAuthStoreKey.Kind.CODE, value); }
  private static @NonNull Set<@NonNull String> fields(@NonNull Set<@NonNull String> original, @NonNull String @NonNull ... extra) {
   Set<String> result = new LinkedHashSet<>(original); result.addAll(List.of(extra)); return Set.copyOf(result);
@@ -78,35 +95,93 @@ final class OAuthAuthorizationRecord {
    @NonNull OAuthAuthorizationRecord interaction, @NonNull OAuthStoreFence issuer, @NonNull OAuthStoreFence subject,
    @NonNull Instant expires, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
   JsonObject p = subject(base(id, "UNUSED", expires, issuer), subject).put("grantId", grantId)
-   .put("challenge", interaction.text("challenge")).put("redirect", interaction.text("redirect")).build();
+   .put("challenge", interaction.text("challenge")).build();
   return decode(OAuthStoreKey.Kind.CODE, id, p, limits, subjectLimit);
  }
  static @NonNull OAuthAuthorizationRecord grant(@NonNull String id, @NonNull String codeId,
    @NonNull OAuthAuthorizationRecord interaction, @NonNull String subjectValue, @NonNull Set<@NonNull String> scopes,
    boolean refresh, @NonNull OAuthStoreFence issuer, @NonNull OAuthStoreFence subject,
    @NonNull Instant expires, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
-  JsonObject p = subject(base(id, "PENDING", expires, issuer), subject).put("codeId", codeId).put("subject", subjectValue)
+  JsonObject p = subject(base(id, "PENDING", expires, issuer), subject).put("origin", Origin.AUTHORIZATION_CODE.stored).put("originId", codeId)
+   .put("redirect", interaction.text("redirect")).put("subject", subjectValue)
    .put("clientId", interaction.text("clientId")).put("clientHash", interaction.text("clientHash"))
    .put("resource", interaction.text("resource")).put("scopes", array(scopes)).put("refresh", refresh).build();
   return decode(OAuthStoreKey.Kind.GRANT, id, p, limits, subjectLimit);
  }
+ /** The waiting grant that full approval of this interaction leads to, as it looks for a user ID of one character. Only its size matters. */
+ @NonNull OAuthAuthorizationRecord approvedGrant(@NonNull OAuthStoreFence issuer, boolean refresh, @NonNull OAuthServerIngressLimits limits) {
+  String id = text("id"); return grant(id, id, this, "s", scopes(limits), refresh, issuer, OAuthStoreFence.initialSubject(id), expires(), limits, 255);
+ }
+ /**
+  * The longest form that this new grant takes later: its code, if it waits for one, was exchanged for everything that the user
+  * approved, and then it was revoked. Only its size matters.
+  */
+ @NonNull OAuthAuthorizationRecord longestForm(@NonNull OAuthServerIngressLimits limits, int subjectLimit) {
+  if (text("status").equals("ACTIVE")) return terminated(limits, subjectLimit);
+  // A fraction of a second is stored too, and one nanosecond below the limit has the most digits.
+  Duration lifetime = Limits.AS_ACCESS_TOKEN_LIFETIME.getCapDuration().minusNanos(1);
+  return activated(expires(), OAuthGrantRetention.retain(expires().plus(lifetime)), lifetime, scopes(limits), refresh() ? text("id") : null, limits, subjectLimit)
+   .terminated(limits, subjectLimit);
+ }
+ /** A grant that is active at once, because its client exchanged an identity assertion. It ends with its one access token. */
+ static @NonNull OAuthAuthorizationRecord grantFromAssertion(@NonNull String id, @NonNull String assertionId,
+   @NonNull String subjectValue, @NonNull String clientId, @NonNull String clientHash, @NonNull String resource,
+   @NonNull Set<@NonNull String> scopes, @NonNull OAuthStoreFence issuer, @NonNull OAuthStoreFence subject,
+   @NonNull Instant expires, @NonNull Instant horizon, @NonNull Duration pin, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
+  whole(horizon);
+  JsonObject p = subject(base(id, "ACTIVE", expires, issuer), subject).put("origin", Origin.IDENTITY_ASSERTION.stored).put("originId", assertionId)
+   .put("redirect", JsonNull.defaultInstance()).put("subject", subjectValue).put("clientId", clientId).put("clientHash", clientHash)
+   .put("resource", resource).put("scopes", array(scopes)).put("refresh", false).put("horizon", horizon.getEpochSecond())
+   .put("maximumAccessSeconds", pin.getSeconds()).put("maximumAccessNanos", (long) pin.getNano()).put("refreshId", JsonNull.defaultInstance()).build();
+  return decode(OAuthStoreKey.Kind.GRANT, id, p, limits, subjectLimit);
+ }
+ /** Proof that an assertion has been used. It names nothing that the assertion said. */
+ static @NonNull OAuthAuthorizationRecord consumedAssertion(@NonNull String id, OAuthOneUseAssertion.@NonNull Purpose purpose,
+   @NonNull Instant expires, @NonNull Instant retain, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
+  whole(expires); whole(retain);
+  return decode(OAuthStoreKey.Kind.CONSUMED_ASSERTION, id, JsonObject.builder().put("schema", 1L).put("id", id).put("purpose", purpose.stored())
+   .put("expires", expires.getEpochSecond()).put("retain", retain.getEpochSecond()).build(), limits, subjectLimit);
+ }
+ /** An access token that a client got for itself. It has no user, so it names no subject and no grant. */
+ static @NonNull OAuthAuthorizationRecord clientAccess(@NonNull String jti, @NonNull String clientId, @NonNull String clientHash,
+   @NonNull String resource, @NonNull Set<@NonNull String> scopes, @NonNull OAuthStoreFence issuer, @NonNull Instant issued,
+   @NonNull Instant expires, @NonNull Instant retain, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
+  whole(retain);
+  return decode(OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN, jti, base(jti, "ISSUED", expires, issuer).put("clientId", clientId)
+   .put("clientHash", clientHash).put("resource", resource).put("scopes", array(scopes)).put("issued", issued.getEpochSecond())
+   .put("retain", retain.getEpochSecond()).build(), limits, subjectLimit);
+ }
  static @NonNull OAuthAuthorizationRecord decode(OAuthStoreKey.@NonNull Kind kind, @NonNull String identifier,
    @NonNull JsonObject payload, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
-  String status = OAuthStoreFormat.stringMember(payload, "status").orElseThrow(OAuthStoreFormat::invalid);
+  // Only the proof of a used assertion has no state: it exists or it does not.
+  String status = kind == OAuthStoreKey.Kind.CONSUMED_ASSERTION ? "USED"
+   : OAuthStoreFormat.stringMember(payload, "status").orElseThrow(OAuthStoreFormat::invalid);
   Set<String> fields = switch (kind) {
    case INTERACTION -> INTERACTION;
    case CODE -> status.equals("USED") ? USED_CODE : CODE;
    case GRANT -> status.equals("ACTIVE") || status.equals("REVOKED") ? ISSUED_GRANT : GRANT;
    case ACCESS_TOKEN -> ACCESS; case REFRESH_TOKEN -> REFRESH;
+   case CONSUMED_ASSERTION -> CONSUMED_ASSERTION; case CLIENT_ACCESS_TOKEN -> CLIENT_ACCESS;
    default -> throw OAuthStoreFormat.invalid(); };
   if (!payload.getMembers().keySet().equals(fields) || OAuthStoreFormat.longMember(payload, "schema").orElse(-1L) != 1L)
    throw OAuthStoreFormat.invalid();
   OAuthAuthorizationRecord r = new OAuthAuthorizationRecord(kind, payload);
   OAuthStoreFormat.nonce(identifier); nonce(r.text("id"));
   if (!identifier.equals(r.text("id"))) throw OAuthStoreFormat.invalid();
-  nonce(r.text("issuerIncarnation")); nonnegative(r.number("issuerEpoch"));
   Instant expires = r.expires(); OAuthStoreFormat.retention(kind, expires);
-  if (kind == OAuthStoreKey.Kind.INTERACTION) {
+  if (kind == OAuthStoreKey.Kind.CONSUMED_ASSERTION) {
+   OAuthOneUseAssertion.Purpose.requireStored(r.text("purpose"));
+   if (!r.instant("retain").isAfter(expires)) throw OAuthStoreFormat.invalid();
+   return r;
+  }
+  nonce(r.text("issuerIncarnation")); nonnegative(r.number("issuerEpoch"));
+  if (kind == OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN) {
+   if (!status.equals("ISSUED") && !status.equals("REVOKED")) throw OAuthStoreFormat.invalid();
+   nonce(r.text("clientHash")); OAuthServerConfiguration.text(r.text("clientId"), limits.clientIdLength);
+   resource(r.text("resource")); r.scopes(limits); r.issuedBefore(expires);
+   if (Duration.between(r.instant("issued"), expires).compareTo(Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME.getCapDuration()) > 0)
+    throw OAuthStoreFormat.invalid();
+  } else if (kind == OAuthStoreKey.Kind.INTERACTION) {
    if (!status.equals("PENDING") && !status.equals("COMPLETED")) throw OAuthStoreFormat.invalid();
    nonce(r.text("browserHash")); nonce(r.text("clientHash"));
    OAuthServerConfiguration.text(r.text("clientId"), limits.clientIdLength);
@@ -121,13 +196,15 @@ final class OAuthAuthorizationRecord {
     if (status.equals("USED")) r.horizon();
     nonce(r.text("grantId"));
     if (!OAuthServerAuthorizationAdmission.challenge(r.text("challenge"))) throw OAuthStoreFormat.invalid();
-    OAuthServerConfiguration.redirects(List.of(URI.create(r.text("redirect"))));
    } else if (kind == OAuthStoreKey.Kind.GRANT) {
     if (!status.equals("PENDING") && !status.equals("DENIED") && !status.equals("ACTIVE") && !status.equals("REVOKED")) throw OAuthStoreFormat.invalid();
-    nonce(r.text("codeId")); nonce(r.text("clientHash"));
+    nonce(r.text("originId")); nonce(r.text("clientHash"));
     OAuthServerConfiguration.text(r.text("subject"), subjectLimit);
     OAuthServerConfiguration.text(r.text("clientId"), limits.clientIdLength);
     resource(r.text("resource")); r.scopes(limits); r.refresh();
+    if (Origin.fromStored(r.text("origin")) == Origin.AUTHORIZATION_CODE) OAuthServerConfiguration.redirects(List.of(URI.create(r.text("redirect"))));
+    else if (!(payload.find("redirect").orElseThrow(OAuthStoreFormat::invalid) instanceof JsonNull) || r.refresh()
+      || status.equals("PENDING") || status.equals("DENIED")) throw OAuthStoreFormat.invalid();
     if (status.equals("ACTIVE") || status.equals("REVOKED")) {
      Instant h = r.horizon(); Duration pin = r.maximumAccessLifetime();
      try { if (h.isBefore(OAuthGrantRetention.retain(expires.plus(pin)))) throw OAuthStoreFormat.invalid(); }
@@ -141,13 +218,19 @@ final class OAuthAuthorizationRecord {
     OAuthServerConfiguration.text(r.text("subject"), subjectLimit);
     OAuthServerConfiguration.text(r.text("clientId"), limits.clientIdLength);
     resource(r.text("resource")); r.scopes(limits);
-    Instant issued = r.instant("issued"), retain = r.instant("retain");
-    if (!issued.isBefore(expires) || retain.isBefore(expires)) throw OAuthStoreFormat.invalid();
+    r.issuedBefore(expires);
    } else {
     if (!status.equals("ACTIVE") && !status.equals("USED")) throw OAuthStoreFormat.invalid(); nonce(r.text("grantId")); r.horizon();
    }
   }
   return r;
+ }
+ private void issuedBefore(@NonNull Instant expires) {
+  if (!instant("issued").isBefore(expires) || instant("retain").isBefore(expires)) throw OAuthStoreFormat.invalid();
+ }
+ /** Whether exactly this credential began the grant. A code and an assertion never stand for each other. */
+ boolean beganWith(@NonNull Origin origin, @NonNull String originId) {
+  return text("origin").equals(origin.stored) && text("originId").equals(originId);
  }
  @NonNull OAuthAuthorizationRecord consumed(@NonNull Instant horizon, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
   if (this.kind != OAuthStoreKey.Kind.CODE || !text("status").equals("UNUSED")) throw OAuthStoreFormat.invalid();
@@ -169,6 +252,7 @@ final class OAuthAuthorizationRecord {
   if (this.kind == OAuthStoreKey.Kind.GRANT && status.equals("PENDING")) next = "DENIED";
   else if (this.kind == OAuthStoreKey.Kind.GRANT && (status.equals("ACTIVE") || status.equals("REVOKED"))) next = "REVOKED";
   else if (this.kind == OAuthStoreKey.Kind.CODE && status.equals("UNUSED")) next = "CANCELLED";
+  else if (this.kind == OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN && status.equals("ISSUED")) next = "REVOKED";
   else throw OAuthStoreFormat.invalid();
   return updated(Map.of("status", JsonString.fromValue(next)), limits, subjectLimit);
  }
@@ -178,6 +262,11 @@ final class OAuthAuthorizationRecord {
   nonce(refreshId);
   if (text("refreshId").equals(refreshId)) throw OAuthStoreFormat.invalid();
   return updated(Map.of("refreshId", JsonString.fromValue(refreshId)), limits, subjectLimit);
+ }
+ /** Remembers the client as it authenticated for the latest credential, so that a weaker client cannot continue the grant. */
+ @NonNull OAuthAuthorizationRecord issuedTo(@NonNull String clientHash, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
+  if (this.kind != OAuthStoreKey.Kind.GRANT || !text("status").equals("ACTIVE")) throw OAuthStoreFormat.invalid();
+  return updated(Map.of("clientHash", JsonString.fromValue(clientHash)), limits, subjectLimit);
  }
  @NonNull OAuthAuthorizationRecord refreshUsed(@NonNull OAuthServerIngressLimits limits, int subjectLimit) {
   if (this.kind != OAuthStoreKey.Kind.REFRESH_TOKEN || !text("status").equals("ACTIVE")) throw OAuthStoreFormat.invalid();
@@ -217,7 +306,8 @@ final class OAuthAuthorizationRecord {
    .put("subjectIncarnation", grant.text("subjectIncarnation")).put("subjectEpoch", grant.number("subjectEpoch")).put("grantId", grant.text("id"));
  }
  @NonNull Instant retention() {
-  if (this.kind == OAuthStoreKey.Kind.ACCESS_TOKEN) return instant("retain");
+  if (this.kind == OAuthStoreKey.Kind.ACCESS_TOKEN || this.kind == OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN
+    || this.kind == OAuthStoreKey.Kind.CONSUMED_ASSERTION) return instant("retain");
   String status = text("status");
   return status.equals("USED") || status.equals("ACTIVE") || status.equals("REVOKED") ? horizon() : expires();
  }
@@ -252,6 +342,8 @@ final class OAuthAuthorizationRecord {
   changed.put("status", JsonString.fromValue("COMPLETED"));
   return new OAuthAuthorizationRecord(this.kind, JsonObject.fromMembers(changed));
  }
+ /** The {@code sub} of an access token: its user, or the client itself when there is no user (RFC 9068 section 2.2). */
+ @NonNull String tokenSubject() { return text(this.kind == OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN ? "clientId" : "subject"); }
  @NonNull String text(@NonNull String name) { return OAuthStoreFormat.stringMember(this.payload, name).orElseThrow(OAuthStoreFormat::invalid); }
  long number(@NonNull String name) { return OAuthStoreFormat.longMember(this.payload, name).orElseThrow(OAuthStoreFormat::invalid); }
  @NonNull Instant expires() {
@@ -303,17 +395,6 @@ final class OAuthAuthorizationRecord {
   nonce(expected); nonce(supplied);
   byte[] left = expected.getBytes(java.nio.charset.StandardCharsets.US_ASCII), right = supplied.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
   try { return ConstantTime.isEqual(left, right); } finally { Arrays.fill(left, (byte) 0); Arrays.fill(right, (byte) 0); }
- }
- /** App configurationVersion must change when verifier/key semantics change; callbacks are never serialized/invoked. */
- static @NonNull String clientFingerprint(@NonNull OAuthServerClientRegistration client) {
-  JsonObject.Builder resources = JsonObject.builder();
-  for (String resource : client.getAllowedScopesByResource().keySet().stream().sorted().toList())
-   resources.put(resource, array(requireNonNull(client.getAllowedScopesByResource().get(resource))));
-  return digest(JsonObject.builder().put("version", client.getConfigurationVersion()).put("clientId", client.getClientId())
-   .put("auth", client.getAuthentication().isConfidential() ? "client_secret_basic" : "none")
-   .put("code", client.isAuthorizationCodePermitted()).put("refresh", client.isRefreshTokenPermitted())
-   .put("redirects", JsonArray.fromElements(client.getRedirectUris().stream().map(URI::toString).sorted().map(JsonString::fromValue).toList()))
-   .put("resources", resources.build()).build().toJson());
  }
  static @NonNull String digest(@NonNull String value) {
   byte[] bytes;

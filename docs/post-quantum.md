@@ -39,12 +39,13 @@ provider (IdP) is the system it trusts for sign-in. Revetsec implements no JSON 
 | Area | Algorithms today | Recorded traffic | Future forgery | What you can do today |
 |---|---|---|---|---|
 | Outbound HTTPS from Revetsec: discovery, key sets, token, device, introspection, revocation and UserInfo | TLS key exchange configured by the runtime or the application's HTTP client | Exposed while a connection uses a classical group | Server certificates, checked by the runtime | Use a runtime that offers hybrid TLS and verify the negotiated group |
-| OAuth issuer fetching a client ID metadata document (CIMD) | The Java TLS provider's named groups on an address-pinned connection | Exposed while a connection uses a classical group | Server certificates, checked against the original hostname | Verify the negotiated group on this connection separately |
+| OAuth issuer fetching a client ID metadata document (CIMD), its key set or the keys of a customer's identity provider | The Java TLS provider's named groups on an address-pinned connection | Exposed while a connection uses a classical group | Server certificates, checked against the original hostname | Verify the negotiated group on this connection separately |
 | Inbound HTTPS to your application | The TLS of your server or edge, not Revetsec | Exposed while a connection uses a classical group | Server certificates | Enable the hybrid group where TLS terminates |
 | SAML encrypted assertions and NameIDs | RSA-OAEP key transport with AES content encryption | Exposed: a recorded encrypted assertion could be decrypted once the SP's RSA private key can be derived | Not applicable | Release only the attributes you need, and keep responses out of logs |
 | JWT and ID-token verification | RS256 by default; other RSA, ECDSA and EdDSA algorithms, and ML-DSA, when allowed | Not applicable | Exposed for classical algorithms | Allow ML-DSA when your issuer signs with it |
 | Signing with [`JwsSigner`](https://javadoc.revetsec.com/com/revetsec/jose/JwsSigner.html) | RSA, ES256, ES384, Ed25519 and ML-DSA | Not applicable | Exposed for classical algorithms | Sign with ML-DSA once every recipient accepts it |
 | OAuth client assertions (`private_key_jwt`) | RSA, ES256, ES384 and Ed25519 | Not applicable | Exposed: the private key could be derived from its registered or published public key | ML-DSA is not yet available |
+| Identity assertions (ID-JAG) that the OAuth issuer accepts | RSA, ECDSA and Ed25519 | Not applicable | Exposed: the identity provider's private key could be derived from its published public key | ML-DSA is not yet available |
 | Tokens from the OAuth issuer | RS256 | Not applicable | Exposed | ML-DSA is not yet available |
 | SAML signatures | RSA and ECDSA with SHA-2; RSA with SHA-1 only under the opt-in [`SHA1_SIGNATURES`](https://javadoc.revetsec.com/com/revetsec/saml/SamlCompatibilityMode.html#SHA1_SIGNATURES) compatibility mode | Not applicable | Exposed | Depends on SP and IdP support |
 | WebAuthn passkeys | COSE ES256, EdDSA and RS256 | Not applicable | Exposed | Depends on authenticator and browser support |
@@ -264,7 +265,10 @@ Build the header and claims as in [JWS signing](../README.md#jws-signing).
   [`KeyStore`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/security/KeyStore.html) directly.
 - **Client assertions and the OAuth issuer.** They do not use ML-DSA. Calling
   [`ClientAssertionSigningKey.withSigner(signer)`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientAssertionSigningKey.html#withSigner(com.revetsec.jose.JwsSigner))
-  with an ML-DSA signer throws `IllegalArgumentException`.
+  with an ML-DSA signer throws `IllegalArgumentException`, and so does
+  [`clientAssertionAlgorithms(...)`](https://javadoc.revetsec.com/com/revetsec/oauth/server/OAuthAuthorizationServer.Builder.html#clientAssertionAlgorithms(java.util.Set))
+  on the issuer with an ML-DSA algorithm, and so does `allowedAlgorithms(...)` of an
+  [`OAuthIdentityAssertionIssuer`](https://javadoc.revetsec.com/com/revetsec/oauth/server/OAuthIdentityAssertionIssuer.Builder.html#allowedAlgorithms(java.util.Set)).
 
 ### Publish the public key
 
@@ -317,11 +321,12 @@ issuer or your token recipients use. Before you allow ML-DSA, check:
   hints in server-side storage, or raise
   [`maximumSealedLength`](https://javadoc.revetsec.com/com/revetsec/StateSealer.Builder.html#maximumSealedLength(java.lang.Integer)),
   which accepts up to 16,384; see [OIDC logout](oidc-logout.md#retain-the-hint-explicitly).
-- **Key sets.** By default a remote key set holds at most 100 keys and 256 KiB of JSON, which is about 74 ML-DSA-87
+- **Key sets.** By default a remote key set holds at most 500 keys and 1 MiB of JSON, which is about 290 ML-DSA-87
   keys. Raise
   [`maximumResponseBytes`](https://javadoc.revetsec.com/com/revetsec/jose/RemoteJwksSource.Builder.html#maximumResponseBytes(java.lang.Integer))
   on [`RemoteJwksSource`](https://javadoc.revetsec.com/com/revetsec/jose/RemoteJwksSource.html) if an issuer
-  publishes more. A published key set has the same fixed limits.
+  publishes more. A key set that [`JwksPublisher`](https://javadoc.revetsec.com/com/revetsec/jose/JwksPublisher.html) serves holds at most 100 keys and
+  256 KiB, about 74 ML-DSA-87 keys.
 
 ## Plan for what comes next
 

@@ -21,8 +21,11 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import java.security.PublicKey;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import javax.annotation.concurrent.Immutable;
 import javax.annotation.concurrent.NotThreadSafe;
 import static java.util.Objects.requireNonNull;
@@ -32,6 +35,7 @@ import static java.util.Objects.requireNonNull;
  * always included. Identifiers must never be reused for different material. A new generation has a strictly
  * later publication instant; keep its published keys available for the configured public metadata HTTP cache max-age
  * before signing. Retirement boundaries cannot precede outstanding token expiries plus skew, deadline and cache margins.
+ * A stolen private key is the exception: {@link Builder#compromisedKeyIds(Set)} withdraws its public key at once.
  * Applications persist these obligations across nodes, restarts and restores; an initial snapshot is a trusted
  * declaration, not evidence of external distribution. At most 100 keys and 128 KiB of aggregate configuration
  * are accepted; response limits apply separately. No provider lookup or signing occurs during construction.
@@ -47,6 +51,7 @@ public final class OAuthIssuerKeySnapshot {
  private final @NonNull String generation;
  private final @NonNull Instant publishedAt;
  private final @NonNull Map<@NonNull String,@NonNull Instant> retirementNotBefore;
+ private final @NonNull Set<@NonNull String> compromisedKeyIds;
  private OAuthIssuerKeySnapshot(@NonNull Builder builder) {
   if(builder.generation==null || builder.publishedAt==null) throw new IllegalStateException("Issuer key lifecycle declarations are required.");
   this.activeKey=builder.activeKey; this.generation=builder.generation;this.publishedAt=builder.publishedAt;
@@ -54,12 +59,16 @@ public final class OAuthIssuerKeySnapshot {
   PublicKey previous=keys.put(this.activeKey.getKeyId(),this.activeKey.getPublicKey());
   if(previous!=null && !OAuthIssuerPublicKeys.material(previous).equals(OAuthIssuerPublicKeys.material(this.activeKey.getPublicKey())))
    throw OAuthStoreFormat.invalid();
-  if(keys.size()>100 || !keys.keySet().containsAll(builder.retirementNotBefore.keySet())) throw OAuthStoreFormat.invalid();
+  // A retirement boundary needs a published key, so a compromised identifier cannot have one either.
+  if(keys.size()>100 || !keys.keySet().containsAll(builder.retirementNotBefore.keySet())
+    || !Collections.disjoint(keys.keySet(),builder.compromisedKeyIds)) throw OAuthStoreFormat.invalid();
   int size=OAuthServerConfiguration.utf8Length(this.generation);
   for(Map.Entry<String,PublicKey> entry:keys.entrySet()) { size=OAuthServerConfiguration.addBytes(size,entry.getKey());
    size=OAuthServerConfiguration.addBytes(size,OAuthIssuerPublicKeys.material(entry.getValue())); }
+  for(String id:builder.compromisedKeyIds) size=OAuthServerConfiguration.addBytes(size,id);
   for(Instant retirement:builder.retirementNotBefore.values()) if(retirement.isBefore(this.publishedAt)) throw OAuthStoreFormat.invalid();
   this.verificationKeys=Map.copyOf(keys);this.retirementNotBefore=Map.copyOf(builder.retirementNotBefore);
+  this.compromisedKeyIds=builder.compromisedKeyIds;
  }
  /**
   * Starts a builder around the required active signing key.
@@ -95,6 +104,11 @@ public final class OAuthIssuerKeySnapshot {
   * @since 1.0.0
   */
  public @NonNull Map<@NonNull String,@NonNull Instant> getRetirementNotBefore() { return this.retirementNotBefore; }
+ /** Returns the identifiers of keys withdrawn because their private key may be known to someone else.
+  * @return unmodifiable compromised key identifiers, none of them published in this snapshot
+  * @since 1.2.0
+  */
+ public @NonNull Set<@NonNull String> getCompromisedKeyIds() { return this.compromisedKeyIds; }
  /** @return a description without identifiers or key material
   * @since 1.0.0
   */
@@ -112,6 +126,7 @@ public final class OAuthIssuerKeySnapshot {
   private @Nullable String generation;
   private @Nullable Instant publishedAt;
   private @NonNull Map<@NonNull String,@NonNull Instant> retirementNotBefore=Map.of();
+  private @NonNull Set<@NonNull String> compromisedKeyIds=Set.of();
   private Builder(@NonNull OAuthIssuerSigningKey activeKey) { this.activeKey=activeKey; }
   /**
    * Sets additional public keys; an equal active duplicate is allowed, different material for its ID is refused.
@@ -175,6 +190,31 @@ public final class OAuthIssuerKeySnapshot {
      if(!instant.isBefore(OAuthStoreFormat.PERMANENT) || copy.put(id,instant)!=null) throw OAuthStoreFormat.invalid();
     }
     this.retirementNotBefore=Map.copyOf(copy);
+   }
+   return this;
+  }
+  /**
+   * Declares keys whose private key may be known to someone else. A running issuer then accepts a new generation
+   * without them, ignoring their retirement boundaries and the lifetimes of the tokens they signed. Those tokens
+   * stop being valid at this issuer at once; other verifiers accept the key until their cached key set expires.
+   * <p>
+   * Leave each listed key out of {@link #verificationKeys(Map)} and {@link #retirementNotBefore(Map)}, and use
+   * another active key: {@link #build()} refuses a listed identifier that is still published. The new generation
+   * needs a later publication instant, and its active key still waits for publication before it signs. Keep the
+   * identifier listed in later generations, because a running issuer can miss one. Never publish it again.
+   * @param value at most 100 identifiers, or null to reset empty
+   * @return this builder
+   * @throws IllegalArgumentException if supplied configuration is invalid
+   * @since 1.2.0
+   */
+  @CheckReturnValue
+  public @NonNull Builder compromisedKeyIds(@Nullable Set<@NonNull String> value) {
+   if(value==null) this.compromisedKeyIds=Set.of();
+   else {
+    if(value.size()>100) throw OAuthStoreFormat.invalid();
+    Set<String> copy=new LinkedHashSet<>();
+    for(String id:value) copy.add(OAuthServerConfiguration.text(id,256));
+    this.compromisedKeyIds=Set.copyOf(copy);
    }
    return this;
   }

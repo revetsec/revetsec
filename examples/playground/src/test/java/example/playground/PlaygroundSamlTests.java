@@ -237,6 +237,30 @@ final class PlaygroundSamlTests {
         assertEquals(400, fixture.resources.samlAcs(secondReturn).getStatusCode());
     }
 
+    @Test void aNewLoginReplacesAnAbandonedOneAndItsReturnChangesNothing() throws Exception {
+        Fixture fixture = fixture();
+        BrowserSessions.Session browser = fixture.sessions.begin();
+        Response abandoned = fixture.saml.begin(browser);
+        String oldCookie = abandoned.getCookies().get(0).getName();
+        Request late = signedAuthenticationCallback(browser, abandoned);
+        Response current = fixture.saml.begin(browser);
+        assertEquals(302, current.getStatusCode());
+        assertTrue(current.getCookies().stream().anyMatch(cookie -> cookie.getName().equals(oldCookie)
+                && cookie.getMaxAge().orElseThrow().isZero()));
+        Response kept = current.copy().cookies(current.getCookies().stream()
+                .filter(cookie -> !cookie.getName().equals(oldCookie)).toList()).finish();
+        Request returned = signedAuthenticationCallback(browser, kept);
+        var active = browser.samlFlow;
+        for (Request old : List.of(late, late.copy().headers(headers ->
+                headers.put("Cookie", returned.getHeaders().get("Cookie"))).finish())) {
+            Response refused = fixture.resources.samlAcs(old);
+            assertEquals(400, refused.getStatusCode());
+            assertTrue(refused.getCookies().isEmpty());
+            assertSame(active, browser.samlFlow);
+        }
+        assertEquals(302, fixture.resources.samlAcs(returned).getStatusCode());
+    }
+
     @Test void callbackRejectsForeignOriginAndMalformedLogoutWithoutChangingSession() throws IOException {
         Fixture fixture = fixture();
         BrowserSessions.Session session = fixture.sessions.begin();

@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import java.net.URI;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import static java.util.Objects.requireNonNull;
@@ -52,15 +53,22 @@ final class KeycloakAccessTokenIT {
 		assertEquals("resource-strict", proof.getClientId().orElseThrow()); assertTrue(proof.getExpiresAt().isPresent());
 		assertTrue(proof.getScopes().contains("read")); assertFalse(proof.getScopes().contains("write"));
 	}
-	@Test void disabledAccessTokenHeaderNeedsNamedCompatibilityAndExtraClaim() {
-		TokenResponse tokens = assertInstanceOf(OAuthTokenRequestResult.Succeeded.class, client("resource-untyped", null).requestClientCredentialsResult(TokenRequestOptions.builder().scopes(Set.of("read")).build())).getTokens();
+	@Test void disabledAccessTokenHeaderNeedsNamedCompatibilityAndRequiredTypeClaim() {
+		assertUntyped(assertInstanceOf(OAuthTokenRequestResult.Succeeded.class, client("resource-untyped", null).requestClientCredentialsResult(TokenRequestOptions.builder().scopes(Set.of("read")).build())).getTokens());
+	}
+	@Test void userAccessTokenWithAuthenticationTimePassesNamedCompatibility() throws Exception {
+		VerifiedAccessToken proof = assertUntyped(provider().codeFlow(client("resource-untyped", null), false));
+		assertTrue(proof.getSubject().isPresent()); assertTrue(proof.getClaims().getMembers().containsKey("auth_time"));
+	}
+	private static @NonNull VerifiedAccessToken assertUntyped(@NonNull TokenResponse tokens) {
 		BearerToken bearer = ResourceProviderFixturesIT.bearer(tokens);
 		assertInstanceOf(AccessTokenValidationResult.Rejected.class, provider().validator().validateResult(bearer));
 		JwtAccessTokenValidator compatible = JwtAccessTokenValidator.withIssuer(provider().issuer()).expectedAudiences(Set.of(ResourceProviderFixturesIT.RESOURCE))
-				.compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(Set.of("azp"))
+				.compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaimValues(Map.of("typ", "Bearer"))
 				.httpClient(provider().httpClient()).allowInsecureLoopback(true).build();
 		VerifiedAccessToken proof = assertInstanceOf(AccessTokenValidationResult.Succeeded.class, compatible.validateResult(bearer)).getAccessToken(); assertEquals("resource-untyped", assertInstanceOf(com.revetsec.json.JsonString.class, proof.getClaims().getMembers().get("azp")).getValue());
 		assertTrue(proof.getScopes().contains("read")); assertFalse(proof.getScopes().contains("write"));
+		return proof;
 	}
 	@Test void introspectionAudienceCheckSendsFreshPostEachTime() {
 		AtomicInteger posts = new AtomicInteger(); OAuthClient oauth = client("resource-strict", counter(posts));
@@ -91,7 +99,7 @@ final class KeycloakAccessTokenIT {
 		TokenResponse tokens = assertInstanceOf(OAuthTokenRequestResult.Succeeded.class, client(clientId, null).requestClientCredentialsResult(TokenRequestOptions.builder().scopes(Set.of("read")).build())).getTokens();
 		JwtAccessTokenValidator.Builder builder = JwtAccessTokenValidator.withIssuer(provider().issuer())
 				.expectedAudiences(Set.of("https://other.example.test/mcp")).httpClient(provider().httpClient()).allowInsecureLoopback(true);
-		if (untyped) assertSame(builder, builder.compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaims(Set.of("azp")));
+		if (untyped) assertSame(builder, builder.compatibility(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS).requiredClaimValues(Map.of("typ", "Bearer")));
 		AccessTokenValidationResult.Rejected result = assertInstanceOf(AccessTokenValidationResult.Rejected.class,
 				builder.build().validateResult(ResourceProviderFixturesIT.bearer(tokens)));
 		assertEquals(AccessTokenValidationException.Reason.JWT_REJECTED, result.getReason());

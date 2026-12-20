@@ -39,16 +39,16 @@ import java.util.function.Supplier;
 import static java.util.Objects.requireNonNull;
 
 /**
- * One OAuth client authentication strategy. A supplier is consulted once per outgoing request, supporting a
- * rotating client secret; its result is never placed in a URL, exception or string rendering. Supplier
- * implementations must be thread-safe when the client is shared between threads.
+ * One OAuth client authentication strategy. A supplier or provider is consulted once per outgoing request, supporting
+ * a rotating client secret, key or platform-issued assertion; its result is never placed in a URL, exception or string
+ * rendering. Implementations must be thread-safe when the client is shared between threads.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  * @since 1.0.0
  */
 @ThreadSafe
 public final class ClientAuthentication {
-	private enum Method { NONE, BASIC, POST, PRIVATE_KEY_JWT }
+	private enum Method { NONE, BASIC, POST, PRIVATE_KEY_JWT, SUPPLIED_ASSERTION }
 	private static final ClientAuthentication NONE = new ClientAuthentication(Method.NONE, null,
 			ClientSecretBasicEncoding.FORM_URLENCODED);
 	private final @NonNull Method method;
@@ -57,6 +57,8 @@ public final class ClientAuthentication {
 	private final @Nullable ClientAssertionKeyProvider keyProvider;
 	private final @NonNull ClientAssertionAudience assertionAudience;
 	private final @NonNull Duration assertionLifetime;
+	private final @Nullable ClientAssertionProvider assertionProvider;
+	private final @Nullable String suppliedAssertionAudience;
 
 	private ClientAuthentication(@NonNull Method method, @Nullable Supplier<@NonNull String> secretSupplier,
 			@NonNull ClientSecretBasicEncoding encoding) {
@@ -66,6 +68,8 @@ public final class ClientAuthentication {
 		this.keyProvider = null;
 		this.assertionAudience = ClientAssertionAudience.ISSUER;
 		this.assertionLifetime = Limits.CLIENT_ASSERTION_LIFETIME.getDefaultDuration();
+		this.assertionProvider = null;
+		this.suppliedAssertionAudience = null;
 	}
 
 	/**
@@ -133,7 +137,21 @@ public final class ClientAuthentication {
 		this.keyProvider = builder.keyProvider;
 		this.assertionAudience = builder.audience;
 		this.assertionLifetime = builder.lifetime;
+		this.assertionProvider = null;
+		this.suppliedAssertionAudience = null;
 	}
+
+	private ClientAuthentication(@NonNull ClientAssertionProvider assertionProvider, @NonNull String audience) {
+		this.method = Method.SUPPLIED_ASSERTION;
+		this.secretSupplier = null;
+		this.encoding = ClientSecretBasicEncoding.FORM_URLENCODED;
+		this.keyProvider = null;
+		this.assertionAudience = ClientAssertionAudience.ISSUER;
+		this.assertionLifetime = Limits.CLIENT_ASSERTION_LIFETIME.getDefaultDuration();
+		this.assertionProvider = assertionProvider;
+		this.suppliedAssertionAudience = audience;
+	}
+
 	/**
 	 * Selects generated private-key assertions with the issuer audience and 60-second lifetime.
 	 * @param keyProvider thread-safe cooperative key provider
@@ -154,7 +172,42 @@ public final class ClientAuthentication {
 	public static @NonNull PrivateKeyJwtBuilder withPrivateKeyJwt(@NonNull ClientAssertionKeyProvider keyProvider) {
 		return new PrivateKeyJwtBuilder(keyProvider);
 	}
+
+	/**
+	 * Authenticates with a JWT that a platform issued to this workload, such as a Kubernetes service account token or a
+	 * GitHub Actions ID token, in place of a client secret. The authorization server must be configured to trust the
+	 * platform's issuer and this workload's subject.
+	 * <p>
+	 * The assertion is sent only to the issuer's own origin, only while it is unexpired, and only when its {@code aud}
+	 * claim is exactly {@code audience}. A token made for another service, such as a Kubernetes token for the cluster's
+	 * own API server, is never sent. Revetsec does not verify the assertion's signature, issuer or subject: the
+	 * authorization server does.
+	 * <p>
+	 * The provider is asked once for each request that authenticates the client. A refused request is not repeated with
+	 * a new assertion. HMAC-signed ID tokens cannot be used with this method, because there is no client secret.
+	 *
+	 * @param provider supplies the current assertion
+	 * @param audience the only value the assertion's {@code aud} claim may hold, compared exactly, for example
+	 *                 {@code api://AzureADTokenExchange} for Microsoft Entra
+	 * @return the strategy
+	 * @throws IllegalArgumentException if {@code audience} is empty or contains a control character
+	 * @since 1.2.0
+	 */
+	@CheckReturnValue
+	public static @NonNull ClientAuthentication fromClientAssertion(@NonNull ClientAssertionProvider provider,
+			@NonNull String audience) {
+		requireNonNull(provider);
+		if (requireNonNull(audience).isEmpty() || audience.chars().anyMatch(Character::isISOControl))
+			throw new IllegalArgumentException("A client assertion audience must not be empty or contain control characters.");
+		return new ClientAuthentication(provider, audience);
+	}
+
+	/** Whether this client signs its own assertions. Only those have a key, a lifetime and an audience mode. */
 	boolean isPrivateKeyJwt() { return this.method == Method.PRIVATE_KEY_JWT; }
+	/** Whether requests carry an assertion, signed here or supplied, in place of a client secret. */
+	boolean usesAssertion() { return isPrivateKeyJwt() || this.method == Method.SUPPLIED_ASSERTION; }
+	@NonNull ClientAssertionProvider assertionProvider() { return requireNonNull(this.assertionProvider); }
+	@NonNull String suppliedAssertionAudience() { return requireNonNull(this.suppliedAssertionAudience); }
 	@NonNull ClientAssertionKeyProvider keyProvider() { return requireNonNull(this.keyProvider); }
 	@NonNull ClientAssertionAudience assertionAudience() { return this.assertionAudience; }
 	@NonNull Duration assertionLifetime() { return this.assertionLifetime; }
@@ -204,7 +257,7 @@ public final class ClientAuthentication {
 		@Override public @NonNull String toString() { return "ClientAuthentication.PrivateKeyJwtBuilder{key=<redacted>}"; }
 	}
 
-	@NonNull String methodName() { return switch (this.method) { case NONE -> "none"; case BASIC -> "client_secret_basic"; case POST -> "client_secret_post"; case PRIVATE_KEY_JWT -> "private_key_jwt"; }; }
+	@NonNull String methodName() { return switch (this.method) { case NONE -> "none"; case BASIC -> "client_secret_basic"; case POST -> "client_secret_post"; case PRIVATE_KEY_JWT, SUPPLIED_ASSERTION -> "private_key_jwt"; }; }
 	boolean isClientSecretPost() { return this.method == Method.POST; }
 	boolean isPublicClient() { return this.method == Method.NONE; }
 	boolean isUnencodedBasic() {
@@ -213,7 +266,7 @@ public final class ClientAuthentication {
 
 	void checkHmac(@NonNull Set<@NonNull JwsAlgorithm> algorithms) {
 		if (algorithms.isEmpty()) return;
-		if (isPublicClient() || isPrivateKeyJwt()) throw new IllegalArgumentException("HMAC ID tokens require confidential client authentication.");
+		if (isPublicClient() || usesAssertion()) throw new IllegalArgumentException("HMAC ID tokens require confidential client authentication.");
 		checkHmacSecret(readSecret(), algorithms);
 	}
 	private @NonNull String readSecret() {
@@ -243,7 +296,7 @@ public final class ClientAuthentication {
 			if (!hmacAlgorithms.isEmpty()) throw new IllegalArgumentException("HMAC ID tokens require confidential client authentication.");
 			return null;
 		}
-		if (isPrivateKeyJwt()) throw new IllegalStateException("Client assertions require endpoint preparation.");
+		if (usesAssertion()) throw new IllegalStateException("Client assertions require endpoint preparation.");
 		String secret = readSecret();
 		checkHmacSecret(secret, hmacAlgorithms);
 		if (this.method == Method.POST) {

@@ -19,6 +19,7 @@ package com.revetsec.oidc;
 import com.revetsec.oauth.*;
 import com.revetsec.internal.oauth.DiscoveryAdmission;
 import com.revetsec.internal.oauth.DiscoveryBackoff;
+import com.revetsec.internal.oauth.DiscoverySnapshot;
 import com.revetsec.internal.oauth.OAuthClock;
 import com.revetsec.internal.oauth.OidcTransactionAccess;
 import java.util.function.Function;
@@ -55,7 +56,10 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import static java.util.Objects.requireNonNull;
 
-/** Lazy discovery with one in-flight OIDC document fetch, a failure backoff and a two-flight cooldown ceiling. */
+/**
+ * Lazy discovery with one in-flight OIDC document fetch, a failure backoff and a two-flight cooldown ceiling.
+ * An expired document keeps answering for a bounded time while the provider cannot be reached or answers 429 or 5xx.
+ */
 @ThreadSafe
 final class OidcProviderCache<T> {
 	private final ReentrantLock observations = new ReentrantLock();
@@ -73,9 +77,10 @@ final class OidcProviderCache<T> {
 	private final Duration defaultTtl;
 	private final Duration maximumTtl;
 	private final Duration cooldown;
+	private final Duration maximumStaleness;
 	private final Function<OidcProviderMetadata, T> validate;
 	private final LongSupplier nanoTime;
-	private @Nullable MetadataSnapshot<T> snapshot;
+	private @Nullable DiscoverySnapshot<@NonNull T> snapshot;
 	private @Nullable Instant lastClock;
 	private int waiters;
 	private final java.util.concurrent.locks.Condition waiterChanged = this.lock.newCondition();
@@ -88,13 +93,13 @@ final class OidcProviderCache<T> {
 	OidcProviderCache(@NonNull URI issuer, @NonNull HttpExchange exchange, @NonNull OutboundUriPolicy outboundPolicy,
 			boolean allowLoopback, @NonNull Duration requestTimeout, @NonNull Clock clock, @NonNull OAuthObserver observer,
 			@NonNull Duration minimumTtl, @NonNull Duration defaultTtl, @NonNull Duration maximumTtl, @NonNull Duration cooldown,
-			@NonNull Function<@NonNull OidcProviderMetadata, @NonNull T> validate, @NonNull LongSupplier nanoTime) {
-		this(issuer, exchange, outboundPolicy, allowLoopback, requestTimeout, clock, observer, minimumTtl, defaultTtl, maximumTtl, cooldown, validate, nanoTime, OidcIssuerPolicy.exactInstance());
+			@NonNull Duration maximumStaleness, @NonNull Function<@NonNull OidcProviderMetadata, @NonNull T> validate, @NonNull LongSupplier nanoTime) {
+		this(issuer, exchange, outboundPolicy, allowLoopback, requestTimeout, clock, observer, minimumTtl, defaultTtl, maximumTtl, cooldown, maximumStaleness, validate, nanoTime, OidcIssuerPolicy.exactInstance());
 	}
 	OidcProviderCache(@NonNull URI issuer, @NonNull HttpExchange exchange, @NonNull OutboundUriPolicy outboundPolicy,
 			boolean allowLoopback, @NonNull Duration requestTimeout, @NonNull Clock clock, @NonNull OAuthObserver observer,
 			@NonNull Duration minimumTtl, @NonNull Duration defaultTtl, @NonNull Duration maximumTtl, @NonNull Duration cooldown,
-			@NonNull Function<@NonNull OidcProviderMetadata, @NonNull T> validate, @NonNull LongSupplier nanoTime, @NonNull OidcIssuerPolicy issuerPolicy) {
+			@NonNull Duration maximumStaleness, @NonNull Function<@NonNull OidcProviderMetadata, @NonNull T> validate, @NonNull LongSupplier nanoTime, @NonNull OidcIssuerPolicy issuerPolicy) {
 		this.issuerPolicy = issuerPolicy;
 		this.issuer = issuer;
 		this.exchange = exchange;
@@ -106,56 +111,61 @@ final class OidcProviderCache<T> {
 		this.minimumTtl = minimumTtl;
 		this.defaultTtl = defaultTtl;
 		this.maximumTtl = maximumTtl;
-		this.cooldown = cooldown; this.validate = validate; this.nanoTime = nanoTime;
+		this.cooldown = cooldown; this.maximumStaleness = maximumStaleness; this.validate = validate; this.nanoTime = nanoTime;
 	}
 
-	@NonNull T get(@NonNull Deadline deadline) {
+	/** Returns the current document, or an expired one while refetches fail, are held back or are under way. */
+	@NonNull T get(@NonNull Deadline deadline) { return find(deadline, true); }
+
+	/** Requires a current document, so an expired one never passes a readiness check. */
+	@NonNull T warmUp(@NonNull Deadline deadline) { return find(deadline, false); }
+
+	private @NonNull T find(@NonNull Deadline deadline, boolean staleAllowed) {
 		T result;
 		do {
-			result = getOnce(deadline);
+			result = findOnce(deadline, staleAllowed);
 		} while (result == null);
 		return result;
 	}
 
 	/** A cancelled discovery flight lets a waiter compete again under its own deadline. */
-	private @Nullable T getOnce(@NonNull Deadline deadline) {
+	private @Nullable T findOnce(@NonNull Deadline deadline, boolean staleAllowed) {
 		requireActive(deadline);
 		Flight<T> mine = null;
 		Flight<T> waitFor = null;
+		DiscoverySnapshot<T> stale;
+		Duration staleRemaining = null;
 		try (DiscoveryAdmission admission = DiscoveryAdmission.enter(this.observations, this.lock, this.clock, deadline)) {
 			requireActive(deadline);
 			Instant now = admission.now();
 			long nowNanos = this.nanoTime.getAsLong();
-			boolean rollback = this.lastClock != null && now.isBefore(this.lastClock);
-			this.lastClock = now;
-			if (this.snapshot != null) {
-				if (!rollback && !now.isBefore(this.snapshot.fetchedAt) && now.isBefore(this.snapshot.expiresAt)
-						&& nowNanos - this.snapshot.expiresNanos < 0)
-					return this.snapshot.metadata;
-				// Once expired or invalidated by rollback, the old snapshot must never become fresh again.
-				this.snapshot = null;
-			}
+			DiscoverySnapshot<T> held = observe(now, nowNanos);
+			if (held != null && held.isFresh(now, nowNanos)) return held.metadata();
+			stale = staleAllowed ? held : null;
 			if (this.flight != null && nowNanos - this.flight.startedNanos > this.flight.overdueAfterNanos) {
 				this.flight.future.cancel(false);
 				this.flight = null;
 			}
 			if (this.flight != null) {
+				if (stale != null) return stale.metadata();
 				waitFor = this.flight;
 				this.waiters++; this.waiterChanged.signalAll();
 			} else {
-				if (this.lastFailure != null && nowNanos - this.lastFailureNanos < this.failureBackoffNanos)
-					throw OidcTransactionAccess.get().copyEndpointFailure(this.lastFailure, nowNanos - this.lastFailureNanos);
-				while (!this.attemptTimes.isEmpty()
-						&& nowNanos - this.attemptTimes.peekFirst() >= this.cooldown.toNanos())
-					this.attemptTimes.removeFirst();
-				if (this.attemptTimes.size() >= 2)
-					throw failure(OAuthException.Reason.ATTEMPT_LIMIT);
-				this.attemptTimes.addLast(nowNanos);
-				long leaderBudget = Math.min(Math.max(0, deadline.remainingNanos()), this.requestTimeout.toNanos());
-				mine = new Flight<>(nowNanos, leaderBudget + this.requestTimeout.toNanos());
-				this.flight = mine;
+				OAuthException heldBack = this.lastFailure != null && nowNanos - this.lastFailureNanos < this.failureBackoffNanos
+						? OidcTransactionAccess.get().copyEndpointFailure(this.lastFailure, nowNanos - this.lastFailureNanos) : chargeAttempt(nowNanos);
+				if (heldBack == null) {
+					long leaderBudget = Math.min(Math.max(0, deadline.remainingNanos()), this.requestTimeout.toNanos());
+					mine = new Flight<>(nowNanos, leaderBudget + this.requestTimeout.toNanos(), held, staleAllowed);
+					this.flight = mine;
+				} else if (stale == null) {
+					throw heldBack;
+				} else {
+					staleRemaining = stale.remainingUse(now, nowNanos);
+				}
 			}
 		}
+		if (stale != null && staleRemaining != null)
+			return serveStale(stale, staleRemaining);
 		if (waitFor != null) {
 			try { return await(waitFor.future, deadline); }
 			finally {
@@ -165,7 +175,7 @@ final class OidcProviderCache<T> {
 		}
 		Flight<T> leader = requireNonNull(mine);
 		try {
-			MetadataSnapshot<T> found = fetch(deadline, leader);
+			DiscoverySnapshot<T> found = fetch(deadline, leader);
 			requireActive(deadline);
 			boolean current;
 			this.lock.lock();
@@ -183,16 +193,21 @@ final class OidcProviderCache<T> {
 			}
 			if (!current)
 				throw failure(OAuthException.Reason.NETWORK_FAILURE);
-			leader.future.complete(found.metadata);
-			return found.metadata;
+			leader.future.complete(found.metadata());
+			return found.metadata();
 		} catch (OAuthException failure) {
 			boolean interrupted = failure.getReason() == OAuthException.Reason.INTERRUPTED || Thread.currentThread().isInterrupted();
-			boolean callerLocal = interrupted || leader.callerDeadlineTimeout || deadline.isExpired();
+			boolean clockUnavailable = failure.getReason() == OAuthException.Reason.CLOCK_UNAVAILABLE;
+			boolean documentSurvives = interrupted || clockUnavailable || DiscoverySnapshot.survives(failure);
+			// While a document is still in use, a timeout counts as a failure whichever deadline ended it. Otherwise
+			// each caller in turn would spend its own time on a provider that never answers.
+			boolean callerLocal = interrupted || (leader.held == null && (leader.callerDeadlineTimeout || deadline.isExpired()));
 			if (interrupted) Thread.currentThread().interrupt();
 			this.lock.lock();
 			try {
 				if (this.flight == leader) {
-					if (!callerLocal && failure.getReason() != OAuthException.Reason.CLOCK_UNAVAILABLE) {
+					if (!documentSurvives) this.snapshot = null;
+					if (!callerLocal && !clockUnavailable) {
 						this.lastFailure = copyFailure(failure);
 						this.lastFailureNanos = this.nanoTime.getAsLong();
 						this.consecutiveFailures = Math.min(5, this.consecutiveFailures + 1);
@@ -206,6 +221,8 @@ final class OidcProviderCache<T> {
 			if (callerLocal) leader.future.cancel(false);
 			else leader.future.completeExceptionally(copyFailure(failure));
 			if (interrupted) throw failure(OAuthException.Reason.INTERRUPTED);
+			T fallback = leader.mayAnswerStale() && DiscoverySnapshot.survives(failure) ? staleAfterFailure(deadline) : null;
+			if (fallback != null) return fallback;
 			throw failure;
 		} catch (RuntimeException failure) {
 			boolean interrupted = Thread.currentThread().isInterrupted();
@@ -215,6 +232,7 @@ final class OidcProviderCache<T> {
 			try {
 				if (this.flight == leader) {
 					this.flight = null;
+					if (!interrupted) this.snapshot = null;
 					if (!callerLocal) {
 						this.lastFailure = copyFailure(safe);
 						this.lastFailureNanos = this.nanoTime.getAsLong();
@@ -228,6 +246,49 @@ final class OidcProviderCache<T> {
 			else leader.future.completeExceptionally(failure(OAuthException.Reason.NETWORK_FAILURE));
 			throw safe;
 		}
+	}
+
+	// Called under lock. A backward clock step, or the end of its use, drops the document for good.
+	private @Nullable DiscoverySnapshot<@NonNull T> observe(@NonNull Instant now, long nowNanos) {
+		boolean rollback = this.lastClock != null && now.isBefore(this.lastClock);
+		this.lastClock = now;
+		if (this.snapshot != null && (rollback || !this.snapshot.isUsable(now, nowNanos)))
+			this.snapshot = null;
+		return this.snapshot;
+	}
+
+	// Called under lock. Charges one attempt, or refuses a third one within the cooldown.
+	private @Nullable OAuthException chargeAttempt(long nowNanos) {
+		while (!this.attemptTimes.isEmpty()
+				&& nowNanos - this.attemptTimes.peekFirst() >= this.cooldown.toNanos())
+			this.attemptTimes.removeFirst();
+		if (this.attemptTimes.size() >= 2)
+			return failure(OAuthException.Reason.ATTEMPT_LIMIT);
+		this.attemptTimes.addLast(nowNanos);
+		return null;
+	}
+
+	/** Answers the caller whose refetch failed from the document still in use, or returns null when there is none. */
+	private @Nullable T staleAfterFailure(@NonNull Deadline deadline) {
+		DiscoverySnapshot<T> held;
+		Duration remaining;
+		try (DiscoveryAdmission admission = DiscoveryAdmission.enter(this.observations, this.lock, this.clock, deadline)) {
+			long nowNanos = this.nanoTime.getAsLong();
+			held = observe(admission.now(), nowNanos);
+			if (held == null) return null;
+			if (held.isFresh(admission.now(), nowNanos)) return held.metadata();
+			remaining = held.remainingUse(admission.now(), nowNanos);
+		} catch (OAuthException unavailable) {
+			// Without time or a clock the document cannot be checked; the caller gets the refetch failure instead.
+			if (unavailable.getReason() == OAuthException.Reason.INTERRUPTED) throw unavailable;
+			return null;
+		}
+		return serveStale(held, remaining);
+	}
+
+	private @NonNull T serveStale(@NonNull DiscoverySnapshot<@NonNull T> held, @NonNull Duration remaining) {
+		ObserverDispatch.dispatch(this.observer, observer -> observer.didServeStaleMetadata(held.address(), remaining));
+		return held.metadata();
 	}
 
 	boolean awaitWaitersForTests(int expected, @NonNull Duration timeout) throws InterruptedException {
@@ -270,7 +331,7 @@ final class OidcProviderCache<T> {
 		}
 	}
 
-	private @NonNull MetadataSnapshot<@NonNull T> fetch(@NonNull Deadline deadline, @NonNull Flight<@NonNull T> leader) {
+	private @NonNull DiscoverySnapshot<@NonNull T> fetch(@NonNull Deadline deadline, @NonNull Flight<@NonNull T> leader) {
 		URI candidate = discoveryUri(this.issuer);
 		if (!UriChecks.isPermitted(candidate, this.outboundPolicy, this.allowLoopback))
 			throw failure(OAuthException.Reason.METADATA_INVALID);
@@ -280,7 +341,9 @@ final class OidcProviderCache<T> {
 		RawResponse response;
 		try {
 			response = this.exchange.execute(new HttpExchangeRequest(candidate, ResponseProfile.METADATA,
-					null, Map.of(), 256 * 1_024, 16 * 1_024, this.requestTimeout), deadline);
+					null, Map.of(), 256 * 1_024, 16 * 1_024, this.requestTimeout), leader.mayAnswerStale()
+					// A caller that can fall back to an expired document keeps half of its time for the work that needs it.
+					? deadline.boundedBy(Duration.ofNanos(Math.max(0, deadline.remainingNanos() / 2))) : deadline);
 		} catch (HttpExchangeException cause) {
 			leader.callerDeadlineTimeout = cause.isCallerDeadlineTimeout();
 			OAuthException mapped = OidcTransactionAccess.get().endpointExchangeFailure(cause);
@@ -302,7 +365,7 @@ final class OidcProviderCache<T> {
 			T checked = this.validate.apply(metadata);
 			Instant now = OAuthClock.read(this.clock);
 			Duration lifetime = CacheLifetime.timeToLive(response.headers(), now, this.minimumTtl, this.defaultTtl, this.maximumTtl);
-			return new MetadataSnapshot<>(checked, now, now.plus(lifetime), receivedNanos + lifetime.toNanos());
+			return DiscoverySnapshot.fromDocument(checked, safe, now, receivedNanos, lifetime, this.maximumStaleness);
 		} catch (EncodingException invalid) {
 			throw failure(OAuthException.Reason.DOCUMENT_MALFORMED);
 		} finally { java.util.Arrays.fill(bytes, (byte) 0); }
@@ -324,16 +387,20 @@ final class OidcProviderCache<T> {
 				+ (uri.getRawPath() == null ? "" : uri.getRawPath()));
 	}
 
-	private record MetadataSnapshot<T>(@NonNull T metadata, @NonNull Instant fetchedAt, @NonNull Instant expiresAt, long expiresNanos) { }
 	private static final class Flight<T> {
 		private final CompletableFuture<T> future = new CompletableFuture<>();
 		private final long startedNanos;
 		private final long overdueAfterNanos;
+		private final boolean staleAllowed;
+		private final @Nullable DiscoverySnapshot<@NonNull T> held;
 		// Written and read only by this flight's leader.
 		private boolean callerDeadlineTimeout;
-		private Flight(long startedNanos, long overdueAfterNanos) {
+		private Flight(long startedNanos, long overdueAfterNanos, @Nullable DiscoverySnapshot<@NonNull T> held, boolean staleAllowed) {
 			this.startedNanos = startedNanos;
 			this.overdueAfterNanos = overdueAfterNanos;
+			this.held = held;
+			this.staleAllowed = staleAllowed;
 		}
+		private boolean mayAnswerStale() { return this.staleAllowed && this.held != null; }
 	}
 }

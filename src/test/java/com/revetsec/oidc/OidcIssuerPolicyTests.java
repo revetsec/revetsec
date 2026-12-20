@@ -288,16 +288,61 @@ final class OidcIssuerPolicyTests {
 	}
 
 	@Test
-	void restoredReferenceRefreshWithoutIdTokenCreatesNoNewPredicateOrIdentityAndKeepsUserInfoAssociation() throws Exception {
+	void restoredReferenceRefreshWithoutIdTokenCreatesNoNewPredicateOrIdentityAndCannotFetchUserInfo() throws Exception {
 		try(TestHttpsServer server=TestHttpsServer.start()){
 			AtomicInteger calls=new AtomicInteger();OidcIssuerPolicy policy=OidcIssuerPolicy.fromMicrosoftEntraMultiTenant(tenant->{calls.incrementAndGet();return true;});
 			OidcClient client=client(server,policy).build();OidcAuthentication auth=login(server,client,TENANT);
 			OidcSessionReference restored=assertInstanceOf(OidcSessionReferenceParseResult.Succeeded.class, OidcSessionReference.fromSerializedFormResult(auth.getSessionReference().toSerializedForm())).getReference();
 			respond(server,"/token","application/json",response(null));OidcRefresh refreshed=assertInstanceOf(OidcRefreshResult.Succeeded.class, client.refreshResult(RefreshToken.fromValue("TEST-ONLY-refresh"),restored)).getRefresh();
 			assertTrue(refreshed.getIdToken().isEmpty());assertSame(restored,refreshed.getSessionReference());assertEquals(1,calls.get());
-			respond(server,"/userinfo","application/json","{\"sub\":\"subject\"}");assertEquals(ACTUAL,assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(auth,refreshed)).getUserInfo().getIssuer());assertEquals(2,calls.get());
+			respond(server,"/userinfo","application/json","{\"sub\":\"subject\"}");assertEquals(OidcValidationException.Reason.USERINFO_AUTHENTICATION_MISMATCH,assertInstanceOf(OidcUserInfoResult.Rejected.class, client.fetchUserInfoResult(refreshed)).getReason());assertEquals(0,server.getHitCount("/userinfo"));assertEquals(1,calls.get());
 			OidcSessionReference invalid=assertInstanceOf(OidcSessionReferenceParseResult.Succeeded.class, OidcSessionReference.fromSerializedFormResult(auth.getSessionReference().toSerializedForm().replace(ACTUAL,"https://login.microsoftonline.com/v2.0"))).getReference();
-			int posts=server.getHitCount("/token");assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(RefreshToken.fromValue("TEST-ONLY-refresh"),invalid));assertEquals(posts,server.getHitCount("/token"));assertEquals(2,calls.get());
+			int posts=server.getHitCount("/token");assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(RefreshToken.fromValue("TEST-ONLY-refresh"),invalid));assertEquals(posts,server.getHitCount("/token"));assertEquals(1,calls.get());
+		}
+	}
+
+	@Test
+	void userInfoAfterARefreshNeedsAVerifiedIdTokenTheSameClientAndACurrentTenantDecision() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			AtomicBoolean allow = new AtomicBoolean(true); AtomicInteger calls = new AtomicInteger();
+			OidcIssuerPolicy policy = OidcIssuerPolicy.fromMicrosoftEntraMultiTenant(tenant -> { calls.incrementAndGet(); return allow.get(); });
+			String stored = login(server, client(server, policy).build(), TENANT).getSessionReference().toSerializedForm();
+			OidcClient restarted = client(server, policy).build();
+			Map<String, String> claims = claims(TENANT, NONCE); claims.remove("nonce");
+			respond(server, "/token", "application/json", response(sign(claims, Algorithm.RS256, false)));
+			respond(server, "/userinfo", "application/json", "{\"sub\":\"subject\"}");
+			OidcRefresh refreshed = assertInstanceOf(OidcRefreshResult.Succeeded.class, restarted.refreshResult(RefreshToken.fromValue("TEST-ONLY-refresh"),
+					assertInstanceOf(OidcSessionReferenceParseResult.Succeeded.class, OidcSessionReference.fromSerializedFormResult(stored)).getReference())).getRefresh();
+			assertEquals(2, calls.get());
+			assertEquals(OidcValidationException.Reason.USERINFO_AUTHENTICATION_MISMATCH, assertInstanceOf(OidcUserInfoResult.Rejected.class,
+					client(server, policy).build().fetchUserInfoResult(refreshed)).getReason());
+			assertEquals(2, calls.get());
+			allow.set(false);
+			assertEquals(OidcValidationException.Reason.TENANT_NOT_ALLOWED,
+					assertInstanceOf(OidcUserInfoResult.Rejected.class, restarted.fetchUserInfoResult(refreshed)).getReason());
+			assertEquals(0, server.getHitCount("/userinfo"));
+			allow.set(true);
+			assertEquals(ACTUAL, assertInstanceOf(OidcUserInfoResult.Succeeded.class, restarted.fetchUserInfoResult(refreshed)).getUserInfo().getIssuer());
+			assertEquals(4, calls.get());
+		}
+	}
+
+	@Test
+	void aRefusedTenantEndsARefreshAndAnUnavailableTenantDecisionLeavesItUnverified() throws Exception {
+		try (TestHttpsServer server = TestHttpsServer.start()) {
+			AtomicReference<Boolean> allow = new AtomicReference<>(true);
+			OidcClient client = client(server, OidcIssuerPolicy.fromMicrosoftEntraMultiTenant(tenant -> Optional.ofNullable(allow.get()).orElseThrow())).build();
+			OidcSessionReference session = login(server, client, TENANT).getSessionReference();
+			RefreshToken sent = RefreshToken.fromValue("TEST-ONLY-refresh");
+			Map<String, String> claims = claims(TENANT, NONCE); claims.remove("nonce");
+			respond(server, "/token", "application/json", response(sign(claims, Algorithm.RS256, false)));
+			allow.set(false);
+			OidcRefreshResult.Rejected refused = assertInstanceOf(OidcRefreshResult.Rejected.class, client.refreshResult(sent, session));
+			assertEquals(OidcValidationException.Reason.TENANT_NOT_ALLOWED, refused.getReason());
+			assertTrue(refused.getRefreshTokenToRevoke().isPresent());
+			allow.set(null);
+			OidcRefreshResult.Unverified unfinished = assertInstanceOf(OidcRefreshResult.Unverified.class, client.refreshResult(sent, session));
+			assertEquals(OidcRefreshResult.UnverifiedReason.ISSUER_POLICY_UNAVAILABLE, unfinished.getReason());
 		}
 	}
 

@@ -43,7 +43,8 @@ import static java.util.Objects.requireNonNull;
  *   <li>not strict UTF-8 JSON under the protocol-document profile ({@link JsonLimits#protocolDocument(Integer)}), which
  *   rejects duplicate member names, a byte-order mark and anything past the structural limits;</li>
  *   <li>not a JSON object, or its {@code keys} member absent or not an array;</li>
- *   <li>more elements in {@code keys} than the key limit, which counts every element, usable or not;</li>
+ *   <li>more elements in {@code keys} than the key limit, which counts every element, usable or not
+ *   ({@link TooManyKeysFailure});</li>
  *   <li>an element of {@code keys} that is not a JSON object.</li>
  * </ul>
  * Other members of the document are ignored. <strong>Each key</strong> then goes through {@link JwkParser}: a key
@@ -145,7 +146,7 @@ public final class JwksParser {
 
 		List<@NonNull JsonValue> elements = keys.getElements();
 		if (elements.size() > maximumKeys)
-			throw jwksFailure();
+			throw new TooManyKeysFailure();
 
 		// Every element is checked before any key is parsed, so a document failure costs no key parsing.
 		for (JsonValue element : elements)

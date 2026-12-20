@@ -17,15 +17,19 @@
 package com.revetsec.oauth.server;
 
 import com.revetsec.internal.http.Deadline;
+import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonObject;
+import com.revetsec.json.JsonString;
 import com.revetsec.jose.Jwks;
 import com.revetsec.jose.JwksParseResult;
 import com.revetsec.jose.StaticJwksSource;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import java.security.PublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -36,6 +40,7 @@ import static java.util.Objects.requireNonNull;
 /**
  * Observed consistency guard, not a durable key history or proof of external publication. New active keys must
  * already have been published for the public metadata HTTP cache max-age. No positive token cache.
+ * A published key disappears only after its boundary and reservations, or at once when declared compromised.
  */
 final class OAuthIssuerKeyLifecycle {
  private final @NonNull OAuthIssuerKeyProvider provider;
@@ -100,12 +105,19 @@ final class OAuthIssuerKeyLifecycle {
     if(old!=null) {
      boolean same=old.getGeneration().equals(next.getGeneration());
      if(same ? !facts(old).equals(facts(next)) : !next.getPublishedAt().isAfter(old.getPublishedAt())) throw unavailable();
+     // Publishing a withdrawn identifier again would restore trust in a key someone else may hold.
+     if(!Collections.disjoint(old.getCompromisedKeyIds(),next.getVerificationKeys().keySet())) throw unavailable();
      for(String id:old.getVerificationKeys().keySet()) {
       if(next.getVerificationKeys().containsKey(id)) {
        if(!OAuthIssuerPublicKeys.material(requireNonNull(old.getVerificationKeys().get(id))).equals(
          OAuthIssuerPublicKeys.material(requireNonNull(next.getVerificationKeys().get(id))))) throw unavailable();
        Instant boundary=old.getRetirementNotBefore().get(id), replacement=next.getRetirementNotBefore().get(id);
        if(boundary!=null && replacement!=null && replacement.isBefore(boundary)) throw unavailable();
+      } else if(next.getCompromisedKeyIds().contains(id)) {
+       // Withdrawal overrides the boundary and reservations, but the stolen key must not stay published under another identifier.
+       String material=OAuthIssuerPublicKeys.material(requireNonNull(old.getVerificationKeys().get(id)));
+       for(PublicKey published:next.getVerificationKeys().values())
+        if(material.equals(OAuthIssuerPublicKeys.material(published))) throw unavailable();
       } else {
        Instant boundary=old.getRetirementNotBefore().get(id), required=history.reserved.get(id);
        if(boundary==null || now.isBefore(boundary) || (required!=null && now.isBefore(required))) throw unavailable();
@@ -150,7 +162,8 @@ final class OAuthIssuerKeyLifecycle {
    retirement.put(id,requireNonNull(snapshot.getRetirementNotBefore().get(id)).toString());
   return JsonObject.builder().put("publishedAt",snapshot.getPublishedAt().toString())
    .put("active",snapshot.getActiveKey().getKeyId()).put("keys",OAuthIssuerPublicKeys.jwks(snapshot.getVerificationKeys()))
-   .put("retirement",retirement.build()).build();
+   .put("retirement",retirement.build())
+   .put("compromised",JsonArray.fromElements(snapshot.getCompromisedKeyIds().stream().sorted().map(JsonString::fromValue).toList())).build();
  }
  @NonNull String sign(byte @NonNull [] claims,@NonNull Instant expiry,@NonNull Deadline deadline) {
   return sign(claims,expiry,deadline,this.clock::instant,this.provisional);

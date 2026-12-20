@@ -43,6 +43,17 @@ import org.jspecify.annotations.Nullable;
 @ThreadSafe
 public final class JwtAccessTokenValidator implements AccessTokenValidator {
 
+	/**
+	 * Claims that ID tokens carry: OpenID Connect Core 1.0 sections 2, 3.3.2.11 and 5.1, the registered JWT claims,
+	 * {@code sid} and {@code s_hash}, and {@code client_id}, which providers such as Cloud Foundry UAA also put in ID
+	 * tokens. Requiring one of them cannot tell an access token from an ID token.
+	 */
+	private static final Set<@NonNull String> IDENTITY_TOKEN_CLAIMS = Set.of("iss", "sub", "aud", "exp", "iat", "nbf", "jti",
+			"auth_time", "nonce", "acr", "amr", "azp", "at_hash", "c_hash", "s_hash", "sid", "client_id",
+			"name", "given_name", "family_name", "middle_name", "nickname", "preferred_username", "profile", "picture",
+			"website", "email", "email_verified", "gender", "birthdate", "zoneinfo", "locale", "phone_number",
+			"phone_number_verified", "address", "updated_at");
+
 	private final Builder settings;
 
 	private final JoseHeaderPolicy header;
@@ -62,7 +73,7 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 			this.state = stateFor(null);
 			this.cache = null;
 		} else {
-			this.cache = new ResourceServerMetadataCache<>(URI.create(settings.issuer), ResourceServerMetadata.Role.JWT, HttpExchange.fromHttpClient(settings.httpClient, settings.outboundUriPolicy, settings.allowInsecureLoopback), settings.outboundUriPolicy, settings.allowInsecureLoopback, settings.requestTimeout, settings.clock, settings.observer, settings.minimumTimeToLive, settings.defaultTimeToLive, settings.maximumTimeToLive, settings.discoveryCooldown, this::stateFor, System::nanoTime, this::publish);
+			this.cache = new ResourceServerMetadataCache<>(URI.create(settings.issuer), ResourceServerMetadata.Role.JWT, HttpExchange.fromHttpClient(settings.httpClient, settings.outboundUriPolicy, settings.allowInsecureLoopback), settings.outboundUriPolicy, settings.allowInsecureLoopback, settings.requestTimeout, settings.clock, settings.observer, settings.minimumTimeToLive, settings.defaultTimeToLive, settings.maximumTimeToLive, settings.discoveryCooldown, settings.discoveryMaximumStaleness, this::stateFor, System::nanoTime, this::publish);
 		}
 	}
 
@@ -130,14 +141,18 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 	}
 
 	/**
-	 * Warms discovery and remote signing keys using one total deadline.
+	 * Warms discovery and remote signing keys using one total deadline. It fails when only an expired discovery
+	 * document or key set is available, or when no key in the key set can verify an algorithm that this validator
+	 * allows. Static keys are not checked.
+	 * @throws com.revetsec.jose.JwksUnavailableException if the key set could not be fetched, or with
+	 * {@link com.revetsec.jose.JwksUnavailableException.Reason#NO_USABLE_KEY} if it has no key for this validator
 	 * @since 1.0.0
 	 */
 	public void warmUp() {
 		Deadline deadline = Deadline.fromNow(this.settings.totalDeadline);
-		State ready = state(deadline);
+		State ready = this.cache != null ? this.cache.warmUp(deadline) : state(deadline);
 		if (ready.source instanceof RemoteJwksSource remote)
-			JwtValidationAccess.get().warmUp(remote, deadline::remainingNanos);
+			JwtValidationAccess.get().warmUp(remote, List.of(this.settings.allowedAlgorithms), deadline::remainingNanos);
 	}
 
  /** Shared issuer transaction path; no new deadline or public proof factory. */
@@ -145,35 +160,8 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
   requireNonNull(token);requireNonNull(deadline);
   checkBudget(deadline);
 		try {
-			if (token.value().length() > this.settings.maximumTokenLength)
-				throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.MALFORMED_REQUEST);
-			PreparedJws prepared;
-			try {
-				prepared = JwtProcessor.prepare(token.value(), this.header);
-			} catch (JoseFailure failure) {
-				throw AccessTokenValidationException.fromJoseReason(failure.getReason());
-			}
-			boolean untyped = prepared.findType().map(t -> JoseHeaderPolicy.normalizeType(t).orElse("").equals("application/jwt")).orElse(true);
-			if (untyped)
-				ObserverDispatch.dispatch(this.settings.observer, o -> o.didUseCompatibilityMode(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS));
-			Jwt jwt;
-			try {
-				jwt = JwtValidationAccess.get().validatePrepared(state(deadline).validator, prepared, deadline::remainingNanos);
-			} catch (JoseException failure) {
-				throw AccessTokenValidationException.fromJoseReason(failure.getReason());
-			}
-			JsonObject claims = jwt.getClaims().toJsonObject();
-			if (untyped)
-				for (String name : Set.of("nonce", "at_hash", "c_hash", "auth_time")) if (claims.getMembers().containsKey(name))
-					throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.UNTYPED_IDENTITY_CLAIM_PRESENT);
-			String subject = AccessTokenClaims.requiredString(claims, "sub");
-			String client = claims.getMembers().containsKey("client_id") ? AccessTokenClaims.requiredString(claims, "client_id") : null;
-			if (this.settings.compatibility == null) {
-				AccessTokenClaims.requiredString(claims, "client_id");
-				AccessTokenClaims.requiredString(claims, "jti");
-			}
-			Set<String> scopes = AccessTokenClaims.scopes(claims.getMembers().get(this.settings.scopeClaimName), this.settings.scopeClaimName.equals("scp"));
-			VerifiedAccessToken result = new VerifiedAccessToken(this.settings.issuer, subject, client, scopes, jwt.getClaims().getAudiences(), jwt.getClaims().getExpiresAt().orElse(null), claims);
+			Checked checked = check(token, deadline, false);
+			VerifiedAccessToken result = new VerifiedAccessToken(this.settings.issuer, checked.subject, checked.clientId, checked.scopes, checked.claims.getAudiences(), checked.claims.getExpiresAt().orElse(null), checked.claims.toJsonObject());
    checkBudget(deadline);
 			ObserverDispatch.dispatch(this.settings.observer, AccessTokenObserver::didValidateAccessToken);
 			return result;
@@ -181,6 +169,68 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 			ObserverDispatch.dispatch(this.settings.observer, o -> o.didRejectAccessToken(rejection));
 			throw rejection;
 		}
+	}
+
+	/**
+	 * For {@link DpopAccessTokenValidator} only, which compares the returned {@code cnf} claim with the proof's key and
+	 * sends the terminal observer event. Every other check is the same as for a bearer token.
+	 */
+	@NonNull DpopBoundAccessToken validateDpopBound(@NonNull BearerToken token, @NonNull Deadline deadline) {
+		requireNonNull(token);
+		checkBudget(deadline);
+		Checked checked = check(token, deadline, true);
+		DpopBoundAccessToken result = new DpopBoundAccessToken(this.settings.issuer, checked.subject, checked.clientId, checked.scopes, checked.claims.getAudiences(), checked.claims.getExpiresAt().orElse(null), checked.claims.toJsonObject());
+		checkBudget(deadline);
+		return result;
+	}
+
+	DpopAccessTokenValidator.@NonNull Settings dpopSettings() {
+		return new DpopAccessTokenValidator.Settings(this.settings.clock, this.settings.totalDeadline, this.settings.maximumTokenLength, this.settings.observer);
+	}
+
+	private record Checked(@NonNull String subject, @Nullable String clientId, @NonNull Set<@NonNull String> scopes, @NonNull JwtClaims claims) {
+
+		@Override
+		public @NonNull String toString() {
+			return "Checked{data=<redacted>}";
+		}
+	}
+
+	private @NonNull Checked check(@NonNull BearerToken token, @NonNull Deadline deadline, boolean dpopBound) {
+		if (token.value().length() > this.settings.maximumTokenLength)
+			throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.MALFORMED_REQUEST);
+		PreparedJws prepared;
+		try {
+			prepared = JwtProcessor.prepare(token.value(), this.header);
+		} catch (JoseFailure failure) {
+			throw AccessTokenValidationException.fromJoseReason(failure.getReason());
+		}
+		boolean untyped = prepared.findType().map(t -> JoseHeaderPolicy.normalizeType(t).orElse("").equals("application/jwt")).orElse(true);
+		if (untyped)
+			ObserverDispatch.dispatch(this.settings.observer, o -> o.didUseCompatibilityMode(AccessTokenCompatibilityMode.UNTYPED_ACCESS_TOKENS));
+		Jwt jwt;
+		try {
+			JwtValidator validator = state(deadline).validator;
+			JwtValidationAccess.Operations operations = JwtValidationAccess.get();
+			jwt = dpopBound ? operations.validateDpopBound(validator, prepared, deadline::remainingNanos) : operations.validatePrepared(validator, prepared, deadline::remainingNanos);
+		} catch (JoseException failure) {
+			throw AccessTokenValidationException.fromJoseReason(failure.getReason());
+		}
+		JsonObject claims = jwt.getClaims().toJsonObject();
+		if (untyped)
+			for (String name : Set.of("nonce", "at_hash", "c_hash")) if (claims.getMembers().containsKey(name))
+				throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.UNTYPED_IDENTITY_CLAIM_PRESENT);
+		for (Map.Entry<String, String> required : this.settings.requiredClaimValues.entrySet())
+			if (!(claims.getMembers().get(required.getKey()) instanceof JsonString actual) || !actual.getValue().equals(required.getValue()))
+				throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.REQUIRED_CLAIM_MISMATCH);
+		String subject = AccessTokenClaims.requiredString(claims, "sub");
+		String client = claims.getMembers().containsKey("client_id") ? AccessTokenClaims.requiredString(claims, "client_id") : null;
+		if (this.settings.compatibility == null) {
+			AccessTokenClaims.requiredString(claims, "client_id");
+			AccessTokenClaims.requiredString(claims, "jti");
+		}
+		Set<String> scopes = AccessTokenClaims.scopes(claims.getMembers().get(this.settings.scopeClaimName), true);
+		return new Checked(subject, client, scopes, jwt.getClaims());
 	}
 
  private static void checkBudget(@NonNull Deadline deadline) {
@@ -234,6 +284,8 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 
 		private Set<@NonNull String> requiredClaims = Set.of();
 
+		private Map<@NonNull String, @NonNull String> requiredClaimValues = Map.of();
+
 		private String scopeClaimName = "scope";
 
 		@Nullable
@@ -265,6 +317,8 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 
 		private Duration discoveryCooldown = Limits.DISCOVERY_COOLDOWN.getDefaultDuration();
 
+		private Duration discoveryMaximumStaleness = Limits.DISCOVERY_MAXIMUM_STALENESS.getDefaultDuration();
+
 		private boolean allowInsecureLoopback;
 
 		private boolean acknowledgeUnpatchedRuntime;
@@ -282,6 +336,7 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 			this.expectedAudiences = original.expectedAudiences;
 			this.allowedAlgorithms = original.allowedAlgorithms;
 			this.requiredClaims = original.requiredClaims;
+			this.requiredClaimValues = original.requiredClaimValues;
 			this.scopeClaimName = original.scopeClaimName;
 			this.compatibility = original.compatibility;
 			this.maximumTokenLength = original.maximumTokenLength;
@@ -296,6 +351,7 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 			this.defaultTimeToLive = original.defaultTimeToLive;
 			this.maximumTimeToLive = original.maximumTimeToLive;
 			this.discoveryCooldown = original.discoveryCooldown;
+			this.discoveryMaximumStaleness = original.discoveryMaximumStaleness;
 			this.allowInsecureLoopback = original.allowInsecureLoopback;
 			this.acknowledgeUnpatchedRuntime = original.acknowledgeUnpatchedRuntime;
 			this.observer = original.observer;
@@ -328,7 +384,8 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 		}
 
 		/**
-		 * Sets additional required claims.
+		 * Sets additional required claims. A token must carry each one with a value other than JSON null; use
+		 * {@link #requiredClaimValues(Map)} to check the value too.
 		 * @param value setting, or null to restore its default or absence
 		 * @return this builder
 		 * @since 1.0.0
@@ -340,8 +397,30 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 		}
 
 		/**
-		 * Sets scope claim name.
-		 * @param value setting, or null to restore its default or absence
+		 * Sets claims that must be JSON strings with exactly these values, with or without a compatibility mode. Use it
+		 * when a provider marks its access tokens with a claim, such as Keycloak's {@code typ} of {@code Bearer} or
+		 * Amazon Cognito's {@code token_use} of {@code access}. A token is rejected with
+		 * {@link AccessTokenValidationException.Reason#REQUIRED_CLAIM_MISMATCH} if a claim is absent, is not a string or
+		 * has another value.
+		 * @param value required values by claim name, or null to restore the default, which requires none
+		 * @return this builder
+		 * @throws IllegalArgumentException if a claim name or a value is empty
+		 * @since 1.2.0
+		 */
+		@NonNull
+		public Builder requiredClaimValues(@Nullable Map<@NonNull String, @NonNull String> value) {
+			Map<String, String> copied = value == null ? Map.of() : Map.copyOf(value);
+			if (copied.containsKey("") || copied.containsValue(""))
+				throw new IllegalArgumentException("Required claim names and values must not be empty.");
+			this.requiredClaimValues = copied;
+			return this;
+		}
+
+		/**
+		 * Names the claim that holds the scopes: {@code scope}, the default, or {@code scp}. Either claim may be one
+		 * string of scope names separated by single spaces, or a JSON array with one name per element. A token with any
+		 * other value there is refused. A token without the claim has no scopes.
+		 * @param value {@code scope} or {@code scp}, or null to restore the default {@code scope}
 		 * @return this builder
 		 * @since 1.0.0
 		 */
@@ -354,7 +433,12 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 		}
 
 		/**
-		 * Sets explicit compatibility mode.
+		 * Sets explicit compatibility mode. {@link AccessTokenCompatibilityMode#UNTYPED_ACCESS_TOKENS} also needs a
+		 * claim, or a claim value, that the provider puts only in access tokens. Otherwise an ID token could pass as an
+		 * access token. For example, Okta's access tokens have {@code cid}, so use
+		 * {@code requiredClaims(Set.of("cid"))}; for Keycloak, use
+		 * {@code requiredClaimValues(Map.of("typ", "Bearer"))}. {@link #build()} refuses claims that ID tokens commonly
+		 * carry, but it cannot know the claims of your provider, so check both kinds of token.
 		 * @param value setting, or null to restore its default or absence
 		 * @return this builder
 		 * @since 1.0.0
@@ -512,6 +596,22 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 		}
 
 		/**
+		 * Sets how long after it expires a discovery document may still answer while refetches fail. It answers only
+		 * after the provider could not be reached in time or answered 429 or 5xx, and while the next attempt waits or is
+		 * under way. Any other failed refetch, such as a 403, a redirect or a document that fails a check, ends its use
+		 * at once, and so does a clock that is set back. An endpoint the provider moves during such an outage is
+		 * followed late, by at most this long. {@code warmUp()} never accepts an expired document.
+		 * @param value from zero, which never uses an expired document, to 24 hours; null restores the default, 12 hours
+		 * @return this builder
+		 * @since 1.2.0
+		 */
+		@NonNull
+		public Builder discoveryMaximumStaleness(@Nullable Duration value) {
+			this.discoveryMaximumStaleness = value == null ? Limits.DISCOVERY_MAXIMUM_STALENESS.getDefaultDuration() : Limits.DISCOVERY_MAXIMUM_STALENESS.require(value);
+			return this;
+		}
+
+		/**
 		 * Sets explicit local HTTP opt-in.
 		 * @param value setting, or null to restore its default or absence
 		 * @return this builder
@@ -555,7 +655,10 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 		 *                                  the Java runtime is below Revetsec's minimum for network I/O and that was
 		 *                                  not acknowledged; or if this Java runtime does not provide the parameter
 		 *                                  set of an allowed ML-DSA algorithm
-		 * @throws IllegalArgumentException if a setting is invalid
+		 * @throws IllegalArgumentException if a setting is invalid, or if untyped access tokens are enabled and neither
+		 *                                  {@link #requiredClaimValues(Map)} nor {@link #requiredClaims(Set)} names a
+		 *                                  claim other than {@code client_id} and the standard claims of OpenID Connect
+		 *                                  ID tokens
 		 * @since 1.0.0
 		 */
 		@NonNull
@@ -568,8 +671,11 @@ public final class JwtAccessTokenValidator implements AccessTokenValidator {
 				throw new IllegalStateException("Expected audiences are required.");
 			if (this.allowedAlgorithms.isEmpty() || this.allowedAlgorithms.stream().anyMatch(a -> Algorithms.familyOf(a) == Algorithms.Family.HMAC))
 				throw new IllegalArgumentException("At least one public-key algorithm is required.");
-			if (this.compatibility != null && this.requiredClaims.stream().noneMatch(n -> !Set.of("iss", "aud", "sub", "client_id", "jti", "exp", "iat", "nbf").contains(n)))
-				throw new IllegalArgumentException("Untyped access tokens require an additional required claim.");
+			if (this.compatibility != null && IDENTITY_TOKEN_CLAIMS.containsAll(this.requiredClaims)
+					&& IDENTITY_TOKEN_CLAIMS.containsAll(this.requiredClaimValues.keySet()))
+				throw new IllegalArgumentException("Untyped access tokens need a claim that tells them apart from ID tokens. "
+						+ "Set requiredClaimValues to a claim and value, or requiredClaims to a claim, that your provider puts "
+						+ "only in access tokens.");
 			Limits.requireRequestTimeoutWithinTotalDeadline(this.requestTimeout, this.totalDeadline);
 			Limits.requireDiscoveryTimeToLiveOrder(this.minimumTimeToLive, this.defaultTimeToLive, this.maximumTimeToLive, this.discoveryCooldown);
 			if (!(this.jwksSource instanceof StaticJwksSource)) {

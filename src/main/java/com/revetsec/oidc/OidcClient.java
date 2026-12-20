@@ -29,6 +29,7 @@ import com.revetsec.internal.http.Deadline;
 import com.revetsec.internal.http.UriChecks;
 import com.revetsec.internal.http.HttpExchange;
 import com.revetsec.internal.jose.AlgorithmAvailability;
+import com.revetsec.internal.jose.JwtValidationAccess;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import com.revetsec.internal.oauth.OAuthClock;
@@ -115,8 +116,15 @@ public final class OidcClient {
 			this.cache = new OidcProviderCache<>(URI.create(builder.issuer), HttpExchange.fromHttpClient(this.httpClient, this.policy,
 					this.allowInsecureLoopback), this.policy, this.allowInsecureLoopback, this.requestTimeout, this.clock,
 					this.observer, builder.minimumTimeToLive, builder.defaultTimeToLive, builder.maximumTimeToLive,
-					builder.discoveryCooldown, metadata -> {
-						try { this.issuerPolicy.checkMetadata(metadata); checkMetadata(metadata, this.algorithms, this.policy, this.allowInsecureLoopback, this.userInfoAlgorithm); return stateFor(metadata); }
+					builder.discoveryCooldown, builder.discoveryMaximumStaleness, metadata -> {
+						try {
+							this.issuerPolicy.checkMetadata(metadata);
+							if (effectiveAlgorithms(metadata, this.algorithms).isEmpty())
+								throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.ID_TOKEN_ALGORITHM_UNSUPPORTED);
+							if (!advertisesUserInfo(metadata, this.userInfoAlgorithm))
+								throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.USERINFO_ALGORITHM_UNSUPPORTED);
+							checkMetadata(metadata, this.algorithms, this.policy, this.allowInsecureLoopback, this.userInfoAlgorithm); return stateFor(metadata);
+						}
 						catch (IllegalArgumentException invalid) {
 							throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.METADATA_INVALID);
 						}
@@ -160,16 +168,21 @@ public final class OidcClient {
 		Set<JwsAlgorithm> effective = new HashSet<>();
 		for (JwsAlgorithm algorithm : configured)
 			if (metadata.getIdTokenSigningAlgValuesSupported().contains(algorithm.getWireValue())) effective.add(algorithm);
-		if (effective.isEmpty() || !metadata.getResponseTypesSupported().contains("code"))
-			throw new IllegalArgumentException("The OIDC provider does not support this client's code-flow policy.");
 		return Set.copyOf(effective);
+	}
+	/** Whether the provider may sign UserInfo as configured. The metadata field is optional, so absence is no refusal. */
+	private static boolean advertisesUserInfo(@NonNull OidcProviderMetadata metadata, @Nullable JwsAlgorithm configured) {
+		return configured == null || metadata.getUserInfoSigningAlgValuesSupported()
+				.map(supported -> supported.contains(configured.getWireValue())).orElse(true);
 	}
 	private static void checkMetadata(@NonNull OidcProviderMetadata metadata, @NonNull Set<@NonNull JwsAlgorithm> configured,
 			@NonNull OutboundUriPolicy policy, boolean loopback, @Nullable JwsAlgorithm userInfoAlgorithm) {
-		effectiveAlgorithms(metadata, configured);
-		if (userInfoAlgorithm != null) metadata.getUserInfoSigningAlgValuesSupported().ifPresent(supported -> {
-			if (!supported.contains(userInfoAlgorithm.getWireValue())) throw new IllegalArgumentException("The configured UserInfo signing algorithm is not advertised.");
-		});
+		if (effectiveAlgorithms(metadata, configured).isEmpty())
+			throw new IllegalArgumentException("The provider does not advertise any of the client's configured ID-token signing algorithms.");
+		if (!metadata.getResponseTypesSupported().contains("code"))
+			throw new IllegalArgumentException("The provider does not support the authorization code flow.");
+		if (!advertisesUserInfo(metadata, userInfoAlgorithm))
+			throw new IllegalArgumentException("The configured UserInfo signing algorithm is not advertised.");
 		for (URI endpoint : List.of(metadata.getAuthorizationEndpoint(), metadata.getTokenEndpoint(), metadata.getJwksUri()))
 			UriChecks.requirePermitted(endpoint, policy, loopback);
 		metadata.getDeviceAuthorizationEndpoint().ifPresent(uri -> UriChecks.requirePermitted(uri, policy, loopback));
@@ -195,14 +208,34 @@ public final class OidcClient {
 	public static @NonNull Builder withProviderMetadata(@NonNull OidcProviderMetadata metadata) { return new Builder(requireNonNull(metadata).getIssuer(), metadata); }
 	/**
 	 * Fetches lazy provider metadata and remote signing keys now. Explicit metadata and static keys perform no I/O.
-	 * Metadata and key lookup share the total deadline.
+	 * Metadata and key lookup share the total deadline. It fails when only an expired discovery document or key set is
+	 * available. It also fails when no key in the key set can verify an ID token with an algorithm that this client
+	 * allows and the provider advertises, or signed UserInfo when that is configured. A client that allows an HMAC
+	 * algorithm can verify ID tokens with its secret, so its ID tokens need no such key.
 	 *
+	 * @throws com.revetsec.jose.JwksUnavailableException if the key set could not be fetched, or with
+	 * {@link com.revetsec.jose.JwksUnavailableException.Reason#NO_USABLE_KEY} if it has no key for this client
 	 * @since 1.0.0
 	 */
 	public void warmUp() {
 		Deadline deadline = Deadline.fromNow(this.totalDeadline);
-		ProviderState provider = provider(deadline);
-		if ((provider.validator.needsPublicKeys() || this.userInfoAlgorithm != null) && provider.source instanceof RemoteJwksSource remote) com.revetsec.internal.jose.JwtValidationAccess.get().warmUp(remote, deadline::remainingNanos);
+		ProviderState provider = this.cache != null ? this.cache.warmUp(deadline) : provider(deadline);
+		if (!(provider.source instanceof RemoteJwksSource remote)
+				|| (!provider.validator.needsPublicKeys() && this.userInfoAlgorithm == null)) return;
+		List<Set<JwsAlgorithm>> uses = new ArrayList<>();
+		Set<JwsAlgorithm> idTokens = effectiveAlgorithms(provider.metadata, this.algorithms);
+		if (hmacAlgorithms(idTokens).isEmpty()) uses.add(idTokens);
+		if (this.userInfoAlgorithm != null) uses.add(Set.of(this.userInfoAlgorithm));
+		JwtValidationAccess.get().warmUp(remote, uses, deadline::remainingNanos);
+	}
+
+	/**
+	 * Loads the provider's signing keys when an ID token may need them and no fresh or allowed stale key set is cached.
+	 * Called before each token request, so that an unavailable key set does not cost the one-time credential in it.
+	 */
+	private static void requireSigningKeys(@NonNull ProviderState provider, @NonNull Deadline deadline) {
+		if (provider.validator.needsPublicKeys() && provider.source instanceof RemoteJwksSource remote)
+			JwtValidationAccess.get().requireKeySet(remote, deadline::remainingNanos);
 	}
 	/**
 	 * Starts authentication with the client defaults. This prepares the authorization URL.
@@ -268,7 +301,7 @@ public final class OidcClient {
 		AtomicReference<ProviderState> selected = new AtomicReference<>();
 		OidcTransactionAccess.CallbackOutcome outcome = OidcTransactionAccess.get().complete(this.oauth,
 				response, source, actualCallbackUri, budget -> {
-					ProviderState provider = provider(budget); selected.set(provider); return provider.metadata.oauthMetadata();
+					ProviderState provider = provider(budget); requireSigningKeys(provider, budget); selected.set(provider); return provider.metadata.oauthMetadata();
 				}, deadline, this.hmacAlgorithms);
 		if (outcome instanceof OidcTransactionAccess.AuthorizationError error)
 			return OidcAuthenticationResult.fromAuthorizationError(error.error(), error.applicationData());
@@ -297,10 +330,17 @@ public final class OidcClient {
 	 * Pending-store failures return a fixed failure result. Metadata, transport, malformed responses, transient
 	 * endpoint failures and invalid HMAC-secret failures remain exceptions. Clear the pending
 	 * cookie on every outcome; the original completion's atomic-consumption and observer behavior is preserved.
+	 * <p>
+	 * When ID tokens may need the provider's public keys and no usable key set is cached, the key set is loaded before the
+	 * code is sent. If it cannot be loaded, a {@link com.revetsec.jose.JwksUnavailableException} is thrown and the code is
+	 * not sent.
+	 * The same exception can also follow the response, when the ID token names a key that the cached key
+	 * set lacks and the key set cannot be refreshed.
 	 * @param response parsed callback
 	 * @param source browser-bound pending source
 	 * @param actualCallbackUri receiving route URI from trusted routing configuration
 	 * @return the authentication outcome
+	 * @throws com.revetsec.jose.JwksUnavailableException if a key set is needed and cannot be loaded
 	 * @since 1.0.0
 	 */
 	@CheckReturnValue
@@ -349,6 +389,7 @@ public final class OidcClient {
 		private @Nullable OidcAuthentication authentication;
 		@Override public @NonNull AuthorizationServerMetadata metadata(@NonNull Deadline deadline) {
 			ProviderState current = provider(deadline);
+			requireSigningKeys(current, deadline);
 			this.selected = current;
 			return current.metadata.oauthMetadata();
 		}
@@ -390,53 +431,81 @@ public final class OidcClient {
 	}
 
 	/**
-	 * Fetches UserInfo and returns checked data or a fixed local or endpoint rejection. Issuer/client binding,
-	 * subject and format checks precede release of any UserInfo. The client rechecks an advertised access-token
-	 * lifetime at HTTP submission using both wall time and elapsed time since the token request. Transport,
-	 * metadata, transient endpoint failures and invalid HMAC configuration remain exceptions. No request is automatically retried.
+	 * Fetches UserInfo with the access token of a login. Returns checked data or a fixed local or endpoint rejection.
+	 * The login must belong to this issuer and client; this is checked before any request. The returned subject must
+	 * equal the subject of the login's ID token. JSON is the default; a configured signed response cannot be replaced by
+	 * JSON. The access token is sent only in a Bearer header to a permitted endpoint. The client rechecks an advertised
+	 * access-token lifetime at HTTP submission using both wall time and elapsed time since the token request.
+	 * <p>
+	 * One deadline covers discovery, UserInfo and signing-key lookup. Transport, metadata and transient endpoint failures
+	 * remain exceptions. No request is automatically retried and no UserInfo result is cached. After a refresh, use
+	 * {@link #fetchUserInfoResult(OidcRefresh)}.
 	 * @param authentication previously validated authentication for this issuer and client
 	 * @return the UserInfo outcome
 	 * @since 1.0.0
 	 */
 	@CheckReturnValue
 	public @NonNull OidcUserInfoResult fetchUserInfoResult(@NonNull OidcAuthentication authentication) {
-		try {
-			return OidcUserInfoResult.fromUserInfo(fetchUserInfoChecked(authentication));
-		} catch (OidcValidationException failure) {
-			if (failure.getReason() == OidcValidationException.Reason.HMAC_SECRET_INVALID) throw failure;
-			return OidcUserInfoResult.fromRejection(failure);
-		} catch (OAuthErrorResponseException failure) {
-			if (!isEndpointRejection(failure)) throw failure;
-			return OidcUserInfoResult.fromEndpoint(failure);
-		}
+		return fetchUserInfo(authentication.clientId(), authentication.getIssuer(), authentication.getSubject(),
+				authentication.getTokens(), authentication.belongsTo(this.proofOwner));
 	}
 
 	/**
-	 * Fetches UserInfo using a checked refresh result and the original authenticated identity. The original
-	 * session must match before I/O. Rejection releases no UserInfo; infrastructure failures remain exceptions.
-	 * @param authentication original validated authentication
-	 * @param refreshed checked refresh result for that original session
+	 * Fetches UserInfo with the access token of a checked refresh, as {@link #fetchUserInfoResult(OidcAuthentication)}
+	 * does for a login. The login itself is not needed, so this also works after a restart or on another node. The issuer
+	 * and the expected subject come from the session reference that the refresh used. The reference must belong to this
+	 * issuer and client, and the returned subject must equal its subject, whether or not the refresh returned an ID token.
+	 * <p>
+	 * With {@link OidcIssuerPolicy#fromMicrosoftEntraMultiTenant the Microsoft Entra multi-tenant policy}, the refresh must
+	 * have returned an ID token and must come from this client instance. Without a verified ID token, the tenant would come
+	 * only from stored data.
+	 * @param refreshed checked refresh result for this issuer and client
 	 * @return the UserInfo outcome
-	 * @since 1.0.0
+	 * @since 1.2.0
 	 */
 	@CheckReturnValue
-	public @NonNull OidcUserInfoResult fetchUserInfoResult(@NonNull OidcAuthentication authentication,
-			@NonNull OidcRefresh refreshed) {
+	public @NonNull OidcUserInfoResult fetchUserInfoResult(@NonNull OidcRefresh refreshed) {
+		OidcSessionReference original = refreshed.getSessionReference();
+		return fetchUserInfo(original.clientId(), original.issuer(), original.subject(), refreshed.getTokens(),
+				refreshed.getIdToken().isPresent() && refreshed.belongsTo(this.proofOwner));
+	}
+
+	private @NonNull OidcUserInfoResult fetchUserInfo(@NonNull String clientId, @NonNull String issuer, @NonNull String subject,
+			@NonNull TokenResponse tokens, boolean verifiedByThisClient) {
+		Deadline deadline = Deadline.fromNow(this.totalDeadline);
+		UserInfoAttemptGate.requireActive(deadline);
+		OidcUserInfo result;
 		try {
-			return OidcUserInfoResult.fromUserInfo(fetchUserInfoChecked(authentication, refreshed));
+			String tenant = this.issuerPolicy.isMicrosoftEntra() ? OidcIssuerPolicy.tenantFromIssuer(issuer) : null;
+			if (!this.clientId.equals(clientId) || (this.issuerPolicy.isMicrosoftEntra()
+					? !verifiedByThisClient || tenant == null : !this.issuer.equals(issuer)))
+				throw OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_AUTHENTICATION_MISMATCH);
+			if (tenant != null) {
+				ObserverDispatch.dispatch(this.observer, OidcObserver::didUseMicrosoftEntraMultiTenant);
+				Instant before = OidcIssuerPolicy.readClock(this.clock);
+				this.issuerPolicy.checkTenant(tenant, deadline);
+				if (OidcIssuerPolicy.readClock(this.clock).isBefore(before)) throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.ISSUER_POLICY_UNAVAILABLE);
+			}
+			this.userInfo.authorization(tokens);
+			ProviderState provider = provider(deadline);
+			result = this.userInfo.fetch(provider.metadata, provider.source, tokens, issuer, subject, this.clientId, this.userInfoAlgorithm,
+					this.clockSkew, this.trustedAudiences, deadline, this.issuerPolicy);
 		} catch (OidcValidationException failure) {
-			if (failure.getReason() == OidcValidationException.Reason.HMAC_SECRET_INVALID) throw failure;
+			ObserverDispatch.dispatch(this.observer, observer -> observer.didRejectUserInfo(failure));
 			return OidcUserInfoResult.fromRejection(failure);
 		} catch (OAuthErrorResponseException failure) {
 			if (!isEndpointRejection(failure)) throw failure;
 			return OidcUserInfoResult.fromEndpoint(failure);
 		}
+		ObserverDispatch.dispatch(this.observer, observer -> observer.didFetchUserInfo(result.isSigned()));
+		UserInfoAttemptGate.requireActive(deadline);
+		return OidcUserInfoResult.fromUserInfo(result);
 	}
 
 	/**
-	 * Sends one refresh POST with default options and returns checked tokens or a fixed rejection. Persist the
+	 * Sends one refresh POST with default options and returns checked tokens, a fixed rejection or an unfinished check,
+	 * as {@link #refreshResult(RefreshToken, OidcSessionReference, TokenRequestOptions)} describes. Persist the
 	 * original session reference in trusted storage and serialize refreshes to avoid token-rotation races.
-	 * Infrastructure failures and invalid HMAC configuration remain exceptions; no request is retried.
 	 * @param refreshToken current refresh credential
 	 * @param original original session comparison reference, not proof of identity
 	 * @return the refresh outcome
@@ -449,10 +518,22 @@ public final class OidcClient {
 	}
 
 	/**
-	 * Sends one refresh POST with scope/resource options and returns checked tokens or a fixed rejection.
-	 * The caller restricts scopes to the original grant. Any returned ID token must pass original-session
-	 * continuity checks before tokens are released. Infrastructure failures and invalid HMAC configuration
-	 * remain exceptions; no request is automatically retried.
+	 * Sends one refresh POST with scope/resource options and returns checked tokens, a fixed rejection or an unfinished
+	 * check. The caller restricts scopes to the original grant. Any returned ID token must pass original-session
+	 * continuity checks before tokens are released: it must keep the original issuer, subject, audience and authorized
+	 * party. A nonce must match the original. An {@code auth_time} must not be earlier than the original or appear where
+	 * the original had none. The issue time must not be earlier than the original. The saved ACR acceptance set of the
+	 * original flow applies, not this client's login defaults, and the age limits for a login do not apply.
+	 * No request is automatically retried.
+	 * <p>
+	 * When ID tokens may need the provider's public keys and no usable key set is cached, the key set is loaded before the
+	 * refresh token is sent, so an unavailable key set does not cost the token. Once the provider has returned tokens,
+	 * this method no longer throws for a local failure, because the refresh token that was sent may be spent. It returns
+	 * {@link OidcRefreshResult.Rejected} when a check refused the response, and {@link OidcRefreshResult.Unverified} when
+	 * the ID token could not be checked. Every {@link com.revetsec.jose.JwksUnavailableException} that this method throws
+	 * therefore means that the refresh token was not sent. A client secret that is unavailable, or too short for an
+	 * allowed HMAC algorithm, causes an {@link IllegalArgumentException}, also before the refresh token is sent. Other
+	 * exceptions, such as a timeout or a malformed token response, can follow the request.
 	 * @param refreshToken current refresh credential
 	 * @param original original session comparison reference
 	 * @param options per-request scope and resources
@@ -462,110 +543,76 @@ public final class OidcClient {
 	@CheckReturnValue
 	public @NonNull OidcRefreshResult refreshResult(@NonNull RefreshToken refreshToken,
 			@NonNull OidcSessionReference original, @NonNull TokenRequestOptions options) {
+		requireNonNull(refreshToken); requireNonNull(original); requireNonNull(options);
+		Deadline deadline = Deadline.fromNow(this.totalDeadline);
 		try {
-			return OidcRefreshResult.fromRefresh(refreshChecked(refreshToken, original, options));
+			if (this.issuerPolicy.isMicrosoftEntra()) original.checkMicrosoftEntraClient(this.clientId);
+			else original.checkClient(this.issuer, this.clientId);
 		} catch (OidcValidationException failure) {
-			if (failure.getReason() == OidcValidationException.Reason.HMAC_SECRET_INVALID) throw failure;
-			return OidcRefreshResult.fromRejection(failure);
+			return rejectedRefresh(failure, null);
+		}
+		ProviderState provider;
+		OidcTransactionAccess.RefreshCompletion completion;
+		try {
+			provider = provider(deadline);
+			requireSigningKeys(provider, deadline);
+			completion = OidcTransactionAccess.get().refresh(this.oauth, refreshToken, options, provider.metadata.oauthMetadata(), deadline, this.hmacAlgorithms);
 		} catch (OAuthErrorResponseException failure) {
 			if (!isEndpointRejection(failure)) throw failure;
 			return OidcRefreshResult.fromEndpoint(failure);
 		}
+		// The provider has answered, so the refresh token that was sent may be spent. Every failure from here on returns
+		// the latest refresh token and nothing else from the response.
+		TokenResponse tokens = completion.releaseTokens();
+		RefreshToken latest = tokens.getRefreshToken().orElse(refreshToken);
+		@Nullable IdToken verified;
+		try {
+			verified = checkRefresh(provider, completion, original, deadline);
+		} catch (OidcValidationException failure) {
+			return hadNoKeyForSignature(failure) ? OidcRefreshResult.fromUnverified(latest, OidcRefreshResult.UnverifiedReason.SIGNING_KEY_UNAVAILABLE)
+					: rejectedRefresh(failure, latest);
+		} catch (VirtualMachineError fatal) {
+			throw fatal;
+		} catch (RuntimeException | Error failure) {
+			return OidcRefreshResult.fromUnverified(latest, unverifiedReason(failure));
+		}
+		OidcRefresh result = new OidcRefresh(tokens, verified, refreshToken, original, this.proofOwner);
+		ObserverDispatch.dispatch(this.observer, observer -> observer.didRefreshTokens(verified != null, tokens.getRefreshToken().isPresent()));
+		return OidcRefreshResult.fromRefresh(result);
+	}
+
+	private static @Nullable IdToken checkRefresh(@NonNull ProviderState provider, OidcTransactionAccess.@NonNull RefreshCompletion completion,
+			@NonNull OidcSessionReference original, @NonNull Deadline deadline) {
+		if (!completion.tokenType().equalsIgnoreCase("Bearer")) throw OidcValidationException.fromReason(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED);
+		String compact = completion.idToken();
+		if (completion.idTokenPresent() && compact == null) throw OidcValidationException.fromReason(OidcValidationException.Reason.ID_TOKEN_MALFORMED);
+		return compact == null ? null : provider.validator.validateRefresh(compact, original, completion.accessToken(), original.getRequiredAcrValues(), deadline, completion.clientSecret());
+	}
+
+	/**
+	 * Whether the client had nothing to check the signature with. The key source also answers "unknown key" while it may
+	 * not ask the provider for its keys again yet, so that answer does not say that the provider refuses the key.
+	 */
+	private static boolean hadNoKeyForSignature(@NonNull OidcValidationException failure) {
+		return failure.getReason() == OidcValidationException.Reason.HMAC_SECRET_INVALID
+				|| failure.getJoseReason().filter(JoseException.Reason.UNKNOWN_KEY::equals).isPresent();
+	}
+
+	private @NonNull OidcRefreshResult rejectedRefresh(@NonNull OidcValidationException failure, @Nullable RefreshToken latest) {
+		ObserverDispatch.dispatch(this.observer, observer -> observer.didRejectRefresh(failure));
+		return OidcRefreshResult.fromRejection(failure, latest);
+	}
+
+	private static OidcRefreshResult.@NonNull UnverifiedReason unverifiedReason(@NonNull Throwable failure) {
+		if (failure instanceof JwksUnavailableException keys && keys.getReason() != JwksUnavailableException.Reason.INTERRUPTED)
+			return OidcRefreshResult.UnverifiedReason.SIGNING_KEY_UNAVAILABLE;
+		return failure instanceof OAuthException policy && policy.getReason() == OAuthException.Reason.ISSUER_POLICY_UNAVAILABLE
+				? OidcRefreshResult.UnverifiedReason.ISSUER_POLICY_UNAVAILABLE : OidcRefreshResult.UnverifiedReason.CHECK_INCOMPLETE;
 	}
 
 	private static boolean isEndpointRejection(@NonNull OAuthErrorResponseException failure) {
 		return OidcTransactionAccess.get().isEndpointRejection(failure);
 	}
-
-	/**
-	 * Fetches UserInfo for this client's validated authentication. The access token is sent only in a Bearer header
-	 * to a permitted endpoint; issuer/client binding and safe token form are checked before discovery or UserInfo I/O.
-	 * The returned subject must exactly match the ID token. JSON is the default; a configured signed response cannot
-	 * be replaced by JSON. The call shares one deadline across discovery, UserInfo and signing-key lookup. Transient
-	 * endpoint failures have bounded backoff; no request is automatically retried and no UserInfo result is cached.
-	 * @param authentication previously validated authentication for this issuer and client
-	 * @return checked UserInfo
-	 * @since 1.0.0
-	 */
-	private @NonNull OidcUserInfo fetchUserInfoChecked(@NonNull OidcAuthentication authentication) {
-		requireNonNull(authentication); Deadline deadline = Deadline.fromNow(this.totalDeadline);
-		UserInfoAttemptGate.requireActive(deadline);
-		OidcUserInfo result;
-		try {
-			if (!this.clientId.equals(authentication.clientId()) || (this.issuerPolicy.isMicrosoftEntra()
-					? !authentication.belongsTo(this.proofOwner) || OidcIssuerPolicy.tenantFromIssuer(authentication.getIssuer()) == null
-					: !this.issuer.equals(authentication.getIssuer())))
-				throw OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_AUTHENTICATION_MISMATCH);
-			if (this.issuerPolicy.isMicrosoftEntra()) {
-				ObserverDispatch.dispatch(this.observer, OidcObserver::didUseMicrosoftEntraMultiTenant);
-				Instant before = OidcIssuerPolicy.readClock(this.clock);
-				this.issuerPolicy.checkTenant(requireNonNull(OidcIssuerPolicy.tenantFromIssuer(authentication.getIssuer())), deadline);
-				if (OidcIssuerPolicy.readClock(this.clock).isBefore(before)) throw OidcTransactionAccess.get().endpointFailure(OAuthException.Reason.ISSUER_POLICY_UNAVAILABLE);
-			}
-			this.userInfo.authorization(authentication.getTokens());
-			ProviderState provider = provider(deadline);
-			result = this.userInfo.fetch(provider.metadata, provider.source, authentication, this.clientId, this.userInfoAlgorithm,
-					this.clockSkew, this.trustedAudiences, deadline, this.issuerPolicy);
-		} catch (OidcValidationException failure) {
-			ObserverDispatch.dispatch(this.observer, observer -> observer.didRejectUserInfo(failure)); throw failure;
-		}
-		ObserverDispatch.dispatch(this.observer, observer -> observer.didFetchUserInfo(result.isSigned()));
-		UserInfoAttemptGate.requireActive(deadline);
-		return result;
-	}
-	/**
-	 * Fetches UserInfo using a checked refresh result's access token and the original authenticated identity.
-	 * The result must retain the same original session reference. A parsed session reference alone cannot supply
-	 * identity. All ordinary UserInfo issuer/client, subject, format, lifetime and network checks still apply.
-	 * @param authentication original validated authentication
-	 * @param refreshed checked refresh result for that original session
-	 * @return checked UserInfo
-	 * @since 1.0.0
-	 */
-	private @NonNull OidcUserInfo fetchUserInfoChecked(@NonNull OidcAuthentication authentication, @NonNull OidcRefresh refreshed) {
-		requireNonNull(authentication); requireNonNull(refreshed);
-		if (!authentication.getSessionReference().matchesOriginalReference(refreshed.getSessionReference())) {
-			OidcValidationException failure = OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_AUTHENTICATION_MISMATCH);
-			ObserverDispatch.dispatch(this.observer, observer -> observer.didRejectUserInfo(failure)); throw failure;
-		}
-		return fetchUserInfoChecked(authentication.withTokens(refreshed.getTokens()));
-	}
-	/**
-	 * Sends one refresh POST with scope/resource options. No scope option means no scope field is sent; the caller
-	 * restricts scope requests to the original grant. A returned ID token must preserve original issuer, subject,
-	 * audience and authorized party. Present auth_time and nonce must match the original. Issued-at cannot precede
-	 * the original token; refresh does not apply the login token-age or authentication-age window. A present code
-	 * hash cannot be verified during refresh and is rejected. The original flow's saved ACR acceptance set applies to every returned ID token, separately from this client's login defaults. Tokens remain private until validation completes.
-	 * @param refreshToken current refresh credential
-	 * @param original original session comparison reference
-	 * @param options per-request options
-	 * @return tokens, retained/replacement refresh credential and optional verified ID token
-	 * @since 1.0.0
-	 */
-	private @NonNull OidcRefresh refreshChecked(@NonNull RefreshToken refreshToken, @NonNull OidcSessionReference original,
-			@NonNull TokenRequestOptions options) {
-		requireNonNull(refreshToken); requireNonNull(original); requireNonNull(options);
-		Deadline deadline = Deadline.fromNow(this.totalDeadline);
-		@Nullable IdToken verified;
-		OidcTransactionAccess.RefreshCompletion completion;
-		try {
-			if (this.issuerPolicy.isMicrosoftEntra()) original.checkMicrosoftEntraClient(this.clientId);
-			else original.checkClient(this.issuer, this.clientId);
-			ProviderState provider = provider(deadline);
-			completion = OidcTransactionAccess.get().refresh(this.oauth, refreshToken, options, provider.metadata.oauthMetadata(), deadline, this.hmacAlgorithms);
-			if (!completion.tokenType().equalsIgnoreCase("Bearer")) throw OidcValidationException.fromReason(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED);
-			String compact = completion.idToken();
-			if (completion.idTokenPresent() && compact == null) throw OidcValidationException.fromReason(OidcValidationException.Reason.ID_TOKEN_MALFORMED);
-			verified = compact == null ? null : provider.validator.validateRefresh(compact, original, completion.accessToken(), original.getRequiredAcrValues(), deadline, completion.clientSecret());
-		} catch (OidcValidationException failure) {
-			ObserverDispatch.dispatch(this.observer, observer -> observer.didRejectRefresh(failure)); throw failure;
-		}
-		TokenResponse tokens = completion.releaseTokens();
-		OidcRefresh result = new OidcRefresh(tokens, verified, refreshToken, original, this.proofOwner);
-		ObserverDispatch.dispatch(this.observer, observer -> observer.didRefreshTokens(result.getIdToken().isPresent(), tokens.getRefreshToken().isPresent()));
-		return result;
-	}
-
 
 	/**
 	 * Checks a provider's signed back-channel logout request for this exact issuer and client.
@@ -822,6 +869,7 @@ public final class OidcClient {
 		private Duration defaultTimeToLive = Limits.DISCOVERY_DEFAULT_TIME_TO_LIVE.getDefaultDuration();
 		private Duration maximumTimeToLive = Limits.DISCOVERY_MAXIMUM_TIME_TO_LIVE.getDefaultDuration();
 		private Duration discoveryCooldown = Limits.DISCOVERY_COOLDOWN.getDefaultDuration();
+		private Duration discoveryMaximumStaleness = Limits.DISCOVERY_MAXIMUM_STALENESS.getDefaultDuration();
 		private Builder(@NonNull String issuer, @Nullable OidcProviderMetadata metadata) { this.issuer = requireNonNull(issuer); this.metadata = metadata; }
 		/**
 		 * Sets the registered nonempty client identifier.
@@ -907,7 +955,10 @@ public final class OidcClient {
 		 */
 		public @NonNull Builder trustedAuthorizedParties(@Nullable Set<@NonNull String> value) { this.trustedAuthorizedParties = value == null ? Set.of() : Set.copyOf(value); return this; }
 		/**
-		 * Sets the complete ID-token algorithm allowlist; default RS256. ML-DSA is never in the default. Allowing it
+		 * Sets the complete ID-token algorithm allowlist; default RS256. Set it to the algorithm that the provider uses
+		 * for this client. The provider's metadata must advertise at least one allowed algorithm: {@link #build()} fails
+		 * otherwise for explicit metadata, and after discovery the operation fails with
+		 * {@link OAuthException.Reason#ID_TOKEN_ALGORITHM_UNSUPPORTED}. ML-DSA is never in the default. Allowing it
 		 * requires a Java runtime that provides each allowed parameter set and SHAKE256, which ML-DSA {@code at_hash}
 		 * and {@code c_hash} values use: the left 32 bytes of a 64-byte SHAKE256 output, as the OpenID Foundation's
 		 * draft Token Hash Algorithm Implementer's Guide describes. {@link #build()} fails otherwise. Back-channel
@@ -933,7 +984,9 @@ public final class OidcClient {
 		}
 		/**
 		 * Sets the exact registered signed-UserInfo algorithm. Null restores JSON responses. This allowlist is separate
-		 * from the ID-token allowlist; an advertised UserInfo capability set must include it. HMAC compatibility is not
+		 * from the ID-token allowlist. If the provider's metadata advertises UserInfo signing algorithms, they must
+		 * include it: {@link #build()} fails otherwise for explicit metadata, and after discovery the operation fails
+		 * with {@link OAuthException.Reason#USERINFO_ALGORITHM_UNSUPPORTED}. HMAC compatibility is not
 		 * enabled. JSON cannot replace a configured signed response. An ML-DSA algorithm requires a Java runtime that
 		 * provides its parameter set; {@link #build()} fails otherwise.
 		 * @param value registered signing algorithm, or null for JSON
@@ -1120,6 +1173,17 @@ public final class OidcClient {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder discoveryCooldown(@Nullable Duration value) { this.discoveryCooldown = value == null ? Limits.DISCOVERY_COOLDOWN.getDefaultDuration() : Limits.DISCOVERY_COOLDOWN.require(value); return this; }
+		/**
+		 * Sets how long after it expires a discovery document may still answer while refetches fail. It answers only
+		 * after the provider could not be reached in time or answered 429 or 5xx, and while the next attempt waits or is
+		 * under way. Any other failed refetch, such as a 403, a redirect or a document that fails a check, ends its use
+		 * at once, and so does a clock that is set back. An endpoint the provider moves during such an outage is
+		 * followed late, by at most this long. {@code warmUp()} never accepts an expired document.
+		 * @param value from zero, which never uses an expired document, to 24 hours; null restores the default, 12 hours
+		 * @return this builder
+		 * @since 1.2.0
+		 */
+		public @NonNull Builder discoveryMaximumStaleness(@Nullable Duration value) { this.discoveryMaximumStaleness = value == null ? Limits.DISCOVERY_MAXIMUM_STALENESS.getDefaultDuration() : Limits.DISCOVERY_MAXIMUM_STALENESS.require(value); return this; }
 		/** Enables OIDC device authentication for a client registered by its provider for that flow.
 		 * A device-only client can omit the browser redirect URI. This setting defaults to false.
 		 * @param value true to enable device authentication

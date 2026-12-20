@@ -60,7 +60,7 @@ final class WebAuthnExtensionPolicyTests {
                 "{\"credProps\":{\"rk\":true},\"largeBlob\":{\"supported\":true}}",
                 "{\"prf\":{\"enabled\":false}}", "{\"largeBlob\":[]}", "{\"appid\":true}", "{\"future\":null}");
         return extensionCases("accepted registration results", accepted, results -> assertDoesNotThrow(
-                () -> decoder().parseRegistration(registrationWithResults(results), CHALLENGE)));
+                () -> decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, registrationWithResults(results), CHALLENGE)));
     }
 
     @TestFactory @NonNull Stream<@NonNull DynamicTest> registrationRejectsNonDiscoverableAndMistypedResults() {
@@ -75,7 +75,7 @@ final class WebAuthnExtensionPolicyTests {
                 "{\"future\":[" + "0,".repeat(512) + "0]}", "{\"future\":\"" + "x".repeat(65_536) + "\"}");
         return extensionCases("rejected registration results", rejected, results -> assertThrows(
                 WebAuthnResponseException.class,
-                () -> decoder().parseRegistration(registrationWithResults(results), CHALLENGE)));
+                () -> decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, registrationWithResults(results), CHALLENGE)));
     }
 
     @TestFactory @NonNull Stream<@NonNull DynamicTest> authenticationIgnoresUnrequestedResultsAndUnusedAppId() {
@@ -83,7 +83,7 @@ final class WebAuthnExtensionPolicyTests {
                 "{\"credProps\":{\"rk\":true}}", "{\"appid\":false,\"prf\":{\"results\":{\"first\":\"AQID\"}}}",
                 "{\"authenticatorDisplayName\":\"synthetic\"}", "{\"largeBlob\":{}}", "{\"future\":null}");
         return extensionCases("accepted authentication results", accepted, results -> assertDoesNotThrow(
-                () -> decoder().parseAssertion(assertionWithResults(results), CHALLENGE)));
+                () -> decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, assertionWithResults(results), CHALLENGE)));
     }
 
     @TestFactory @NonNull Stream<@NonNull DynamicTest> authenticationRejectsUsedOrMistypedAppIdAndMistypedResults() {
@@ -94,7 +94,7 @@ final class WebAuthnExtensionPolicyTests {
                 "{\"future\":[" + "0,".repeat(512) + "0]}", "{\"future\":\"" + "x".repeat(65_536) + "\"}");
         return extensionCases("rejected authentication results", rejected, results -> assertThrows(
                 WebAuthnResponseException.class,
-                () -> decoder().parseAssertion(assertionWithResults(results), CHALLENGE)));
+                () -> decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, assertionWithResults(results), CHALLENGE)));
     }
 
     @TestFactory @NonNull Stream<@NonNull DynamicTest> appIdRelyingPartyHashIsRejectedWhateverTheAppIdResultSays()
@@ -105,7 +105,7 @@ final class WebAuthnExtensionPolicyTests {
         String body = assertionJson(CREDENTIAL_ID, legacy, new byte[] {1}, USER_HANDLE);
         return extensionCases("AppID relying-party hash", List.of(ABSENT, "{}", "{\"appid\":false}", "{\"appid\":true}"),
                 results -> assertThrows(WebAuthnResponseException.class,
-                        () -> decoder().parseAssertion(withResults(body, results), CHALLENGE)));
+                        () -> decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, withResults(body, results), CHALLENGE)));
     }
 
     private static @NonNull Stream<@NonNull DynamicTest> extensionCases(@NonNull String name,
@@ -144,17 +144,17 @@ final class WebAuthnExtensionPolicyTests {
         return java.util.stream.IntStream.range(0,values.size()).mapToObj(i->DynamicTest.dynamicTest("authenticator extension "+i,()->{
             byte[] auth=registrationData(CREDENTIAL_ID);auth[32]|=(byte)0x80;byte[] combined=Arrays.copyOf(auth,auth.length+values.get(i).length);System.arraycopy(values.get(i),0,combined,auth.length,values.get(i).length);
             byte[] body=json(registrationJson(CREDENTIAL_ID,combined,attestation(combined)));
-            if(i<3)assertDoesNotThrow(()->decoder().parseRegistration(body,CHALLENGE));
-            else assertThrows(WebAuthnResponseException.class,()->decoder().parseRegistration(body,CHALLENGE));
+            if(i<3)assertDoesNotThrow(()->decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, body,CHALLENGE));
+            else assertThrows(WebAuthnResponseException.class,()->decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, body,CHALLENGE));
         }));
     }
     @Test void residentKeyOutputCannotReplaceUserVerificationAndBounds() {
         byte[] auth=registrationData(CREDENTIAL_ID);auth[32]&=(byte)~4;
-        assertThrows(WebAuthnResponseException.class,()->decoder().parseRegistration(json(registrationJson(CREDENTIAL_ID,auth,attestation(auth))),CHALLENGE));
+        assertThrows(WebAuthnResponseException.class,()->decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, json(registrationJson(CREDENTIAL_ID,auth,attestation(auth))),CHALLENGE));
         byte[] assertion=assertionData();assertion[32]|=(byte)0x80;byte[] extended=Arrays.copyOf(assertion,assertion.length+1);extended[extended.length-1]=(byte)0xa0;
-        assertThrows(WebAuthnResponseException.class,()->decoder().parseAssertion(json(assertionJson(CREDENTIAL_ID,extended,new byte[]{1},USER_HANDLE)),CHALLENGE));
+        assertThrows(WebAuthnResponseException.class,()->decoder().parseAssertion(WebAuthnCeremonyState.Kind.DISCOVERABLE_AUTHENTICATION, json(assertionJson(CREDENTIAL_ID,extended,new byte[]{1},USER_HANDLE)),CHALLENGE));
         byte[] normal=registrationData(CREDENTIAL_ID);String base=registrationJson(CREDENTIAL_ID,normal,attestation(normal));String large=base.replace("{\"credProps\":{\"rk\":true}}","{\"credProps\":{\"rk\":true},\"future\":\""+"x".repeat(65536)+"\"}");
-        assertThrows(WebAuthnResponseException.class,()->decoder().parseRegistration(json(large),CHALLENGE));
+        assertThrows(WebAuthnResponseException.class,()->decoder().parseRegistration(WebAuthnCeremonyState.Kind.REGISTRATION, json(large),CHALLENGE));
     }
     private static byte @NonNull [] extension(@NonNull String name,int value){ByteArrayOutputStream out=new ByteArrayOutputStream();out.write(0xa1);text(out,name);out.write(value);return out.toByteArray();}
     private static @NonNull WebAuthnResponseJson decoder() {

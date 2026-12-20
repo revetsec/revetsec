@@ -1,0 +1,22 @@
+{
+  "preset": "entra",
+  "resourceType": "User",
+  "request": "patch",
+  "stored": {
+    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+    "id": "u1",
+    "userName": "sample@example.com",
+    "active": true
+  },
+  "body": {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [
+      {"op": "Add", "path": "phoneNumbers[type eq \"mobile\"].value", "value": "+1 555 0100"},
+      {"op": "Add", "path": "addresses[type eq \"work\"].locality", "value": "Springfield"}
+    ]
+  },
+  "resource": {
+    "phoneNumbers": [{"type": "mobile", "value": "+1 555 0100"}],
+    "addresses": [{"type": "work", "locality": "Springfield"}]
+  }
+}

@@ -112,6 +112,8 @@ final class ScimResourceValidation {
         }
         for (Map.Entry<String,JsonValue> member : source.entrySet()) if (!recognized.contains(member.getKey())) {
             if (!scan(member.getValue())) return null;
+            if (ignoredExtensionNull(member)) { usedFeatures.add(ScimCompatibilityFeature.TOP_LEVEL_EXTENSION_NULLS_IGNORED); continue; }
+            if (failed()) return null;
             if (!enabled(ScimCompatibilityFeature.IGNORE_UNKNOWN_ATTRIBUTES)) { error = ScimError.invalidValueInstance(); return null; }
             usedFeatures.add(ScimCompatibilityFeature.IGNORE_UNKNOWN_ATTRIBUTES);
         }
@@ -176,6 +178,7 @@ final class ScimResourceValidation {
         }
         for (Map.Entry<String,JsonValue> member : source.entrySet()) if (!recognized.contains(member.getKey())) {
             if (!scan(member.getValue())) return null;
+            if (ignoredRoleDisplayName(prefix,member,normalized)) { usedFeatures.add(ScimCompatibilityFeature.ROLE_DISPLAY_NAME_IGNORED); continue; }
             if (!enabled(ScimCompatibilityFeature.IGNORE_UNKNOWN_ATTRIBUTES)) { error = ScimError.invalidValueInstance(); return null; }
             usedFeatures.add(ScimCompatibilityFeature.IGNORE_UNKNOWN_ATTRIBUTES);
         }
@@ -188,6 +191,26 @@ final class ScimResourceValidation {
         if (!nullNames.isEmpty()) explicitNulls.computeIfAbsent(result,ignored -> new LinkedHashMap<>()).put(prefix,Set.copyOf(nullNames));
         return !enforceRequired || required(definitions, result) ? result : null;
     }
+    /** Whether an undeclared top-level member can be dropped because it only says that an extension attribute has no
+     * value. Any other value there stays refused: the body names no schema for it, so it could be meant for another
+     * attribute than the one that would be written. False also when the work budget is spent; see {@link #failed()}. */
+    private boolean ignoredExtensionNull(Map.@NonNull Entry<@NonNull String,@NonNull JsonValue> member) {
+        if (!(member.getValue() instanceof JsonNull) || !enabled(ScimCompatibilityFeature.TOP_LEVEL_EXTENSION_NULLS_IGNORED)) return false;
+        for (ScimSchemaExtension extension : type.getSchemaExtensions()) {
+            if (!spend(extension.getSchema().getAttributes().size())) return false;
+            if (ScimSchemas.attribute(extension.getSchema(),member.getKey()).isPresent()) return true;
+        }
+        return false;
+    }
+    /** Whether a role's undeclared displayName can be dropped. The role must be named by its own value: without one,
+     * the display name could be all that says which role was meant, so the entry stays refused. */
+    private boolean ignoredRoleDisplayName(@NonNull String prefix, Map.@NonNull Entry<@NonNull String,@NonNull JsonValue> member,
+            @NonNull Map<@NonNull String,@NonNull JsonValue> role) {
+        return prefix.equals("roles.") && member.getKey().equals("displayname") && type.hasStandardUserSchema()
+                && enabled(ScimCompatibilityFeature.ROLE_DISPLAY_NAME_IGNORED)
+                && (member.getValue() instanceof JsonString || member.getValue() instanceof JsonNull)
+                && assigned(role.get("value"));
+    }
     /** Normalizes one partial PATCH attribute, preserving explicit-null instructions and wire-number evidence. */
     @Nullable JsonValue patchValue(@NonNull ScimAttributeDefinition definition, @NonNull JsonValue input,
             @NonNull String path, boolean scalarElement) {
@@ -196,9 +219,12 @@ final class ScimResourceValidation {
         if (input instanceof JsonNull) { record(path); return input; }
         return scalarElement ? scalar(definition,input,path,false) : value(definition,input,path,false);
     }
-    private @Nullable JsonValue value(@NonNull ScimAttributeDefinition definition, @NonNull JsonValue input,
+    private @Nullable JsonValue value(@NonNull ScimAttributeDefinition definition, @NonNull JsonValue raw,
             @NonNull String path, boolean enforceRequired) {
         if (!spend(1)) return null;
+        JsonValue input = type.isStandardEnterpriseManagerPath(path) && enabled(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES)
+                ? manager(definition,raw) : raw;
+        if (failed()) return null;
         if (input instanceof JsonNull) { record(path); return preservePatchNulls ? input : null; }
         if (definition.isMultiValued()) {
             if (!(input instanceof JsonArray array)) { error = ScimError.invalidValueInstance(); return null; }
@@ -229,18 +255,35 @@ final class ScimResourceValidation {
         if (input instanceof JsonArray) { error = ScimError.invalidValueInstance(); return null; }
         return scalar(definition, input, path, enforceRequired);
     }
+    /** Reads the ENTERPRISE_MANAGER_SHAPES of the standard Enterprise manager as the ordinary object, or as null when
+     * they remove the manager. Every other value comes back unchanged, for the ordinary rules. */
+    @SuppressWarnings("ReferenceEquality") // Identity shows whether one of the shapes was converted.
+    private @NonNull JsonValue manager(@NonNull ScimAttributeDefinition definition, @NonNull JsonValue raw) {
+        JsonValue value = raw;
+        if (value instanceof JsonArray array && array.getElements().size() == 1
+                && array.getElements().get(0) instanceof JsonObject only) value = only;
+        if (value instanceof JsonString id) value = id.getValue().isEmpty() ? JsonNull.defaultInstance()
+                : JsonObject.builder().put("value",id).build();
+        else if (value instanceof JsonObject object && namesNoManager(definition,object)) value = JsonNull.defaultInstance();
+        if (value != raw) usedFeatures.add(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES);
+        return value;
+    }
+    /** Whether the manager's value is an empty string and no other member says anything: a reference or a name beside
+     * an empty value is contradictory and stays refused. */
+    private boolean namesNoManager(@NonNull ScimAttributeDefinition definition, @NonNull JsonObject object) {
+        Map<String,JsonValue> members = folded(object);
+        if (members == null || !(members.get("value") instanceof JsonString)) return false;
+        for (Map.Entry<String,JsonValue> member : members.entrySet())
+            if (ScimSchemas.attribute(definition.getSubAttributes(),member.getKey()).isEmpty()
+                    || !(member.getValue() instanceof JsonNull || (member.getValue() instanceof JsonString string && string.getValue().isEmpty())))
+                return false;
+        return true;
+    }
     private @Nullable JsonValue scalar(@NonNull ScimAttributeDefinition definition, @NonNull JsonValue input,
             @NonNull String path, boolean enforceRequired) {
         if (!spend(1)) return null;
         if (definition.getType() == ScimAttributeType.COMPLEX) {
-            JsonValue complex = input;
-            if (input instanceof JsonString string && type.isStandardEnterpriseManagerPath(path)
-                    && enabled(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR))
-                {
-                usedFeatures.add(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR);
-                complex = JsonObject.builder().put("value", string).build();
-            }
-            if (!(complex instanceof JsonObject object)) { error = ScimError.invalidValueInstance(); return null; }
+            if (!(input instanceof JsonObject object)) { error = ScimError.invalidValueInstance(); return null; }
             if (object.getMembers().isEmpty()) record(path);
             return object(definition.getSubAttributes(), object, path + ".", enforceRequired);
         }

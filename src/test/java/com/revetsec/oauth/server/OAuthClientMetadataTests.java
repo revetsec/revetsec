@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class OAuthClientMetadataTests {
  private static final @NonNull String ID = "https://client.example.com/metadata";
  private static final @NonNull String BASE = "{\"client_id\":\""+ID+"\",\"client_name\":\"Display\",\"redirect_uris\":[\"https://client.example.com/callback\"],\"token_endpoint_auth_method\":\"none\"}";
- private static final @NonNull OAuthClientMetadataAddressResolver RESOLVER = (host, budget) -> { throw new AssertionError("No resolution during configuration or parsing"); };
+ private static final @NonNull OAuthServerAddressResolver RESOLVER = (host, budget) -> { throw new AssertionError("No resolution during configuration or parsing"); };
  private static @NonNull OAuthClientMetadataPolicy policy() { return OAuthClientMetadataPolicy.fromAddressResolverAndCache(RESOLVER, InMemoryOAuthClientMetadataCache.fromMaximumEntries(128)); }
  private static @NonNull OAuthClientMetadataDocument parse(@NonNull String json) { return parse(json, false, false); }
  private static @NonNull OAuthClientMetadataDocument parse(@NonNull String json, boolean nativeLoopback, boolean localhost) {
@@ -57,7 +57,7 @@ final class OAuthClientMetadataTests {
   return result.build().toJson();
  }
  @Test void pureConstructionAndDefaultsHaveNoResolverCalls() {
-  AtomicInteger calls = new AtomicInteger(); OAuthClientMetadataAddressResolver resolver = (host,budget) -> { calls.incrementAndGet(); return List.of(); };
+  AtomicInteger calls = new AtomicInteger(); OAuthServerAddressResolver resolver = (host,budget) -> { calls.incrementAndGet(); return List.of(); };
   var a=OAuthClientMetadataPolicy.withAddressResolver(resolver).cache(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128)).build(); var b=OAuthClientMetadataPolicy.fromAddressResolverAndCache(resolver, InMemoryOAuthClientMetadataCache.fromMaximumEntries(128));
   assertEquals(0,calls.get()); assertEquals(resolver,a.getAddressResolver().orElseThrow()); assertEquals(resolver,b.getAddressResolver().orElseThrow());
   assertTrue(a.getEnabled()); assertTrue(a.getAllowedOrigins().isEmpty()); assertEquals(5120,a.getMaximumDocumentBytes()); assertEquals(128,assertInstanceOf(InMemoryOAuthClientMetadataCache.class,a.getCache().orElseThrow()).getMaximumEntries());

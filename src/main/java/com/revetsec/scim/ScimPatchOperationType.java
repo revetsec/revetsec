@@ -27,6 +27,9 @@ public enum ScimPatchOperationType {
     ADD,
     /** Removes the selected attribute or values. */
     REMOVE,
-    /** Replaces the selected value, retaining omitted complex children. */
+    /** Replaces the targeted value. A complex attribute keeps the sub-attributes that the supplied object omits. A
+     * path that ends at a value filter, such as {@code addresses[type eq "work"]}, replaces each matching value as a
+     * whole. Of the old value, only these stay: read-only and immutable sub-attributes, and an omitted sub-attribute
+     * that the filter fixes by equality, here {@code type}. */
     REPLACE
 }

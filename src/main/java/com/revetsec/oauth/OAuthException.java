@@ -103,6 +103,18 @@ public abstract sealed class OAuthException extends RevetsecException permits Au
 		METADATA_ENDPOINT_DRIFT(ErrorCategory.VALIDATION_FAILURE, "The authorization server endpoints changed."),
 		/** An authorization server does not advertise required PKCE S256 support. */
 		PKCE_UNSUPPORTED(ErrorCategory.VALIDATION_FAILURE, "The authorization server does not advertise PKCE S256."),
+		/** The provider advertises none of the ID-token signing algorithms configured on the client.
+		 * @since 1.2.0
+		 */
+		ID_TOKEN_ALGORITHM_UNSUPPORTED(ErrorCategory.VALIDATION_FAILURE, "The provider does not advertise any of the client's configured ID-token signing algorithms."),
+		/** The provider's metadata lists UserInfo signing algorithms without the one configured on the client.
+		 * @since 1.2.0
+		 */
+		USERINFO_ALGORITHM_UNSUPPORTED(ErrorCategory.VALIDATION_FAILURE, "The provider does not advertise the client's configured UserInfo signing algorithm."),
+		/** A token exchange issued another type of token than the request asked for.
+		 * @since 1.2.0
+		 */
+		ISSUED_TOKEN_TYPE_MISMATCH(ErrorCategory.VALIDATION_FAILURE, "The issued token type does not match the request."),
 		/** A token cannot be returned because its lifetime has already ended. */
 		TOKEN_EXPIRED(ErrorCategory.VALIDATION_FAILURE, "The token has expired."),
 		/** The in-memory store has reached a configured live capacity. */
@@ -142,8 +154,32 @@ public abstract sealed class OAuthException extends RevetsecException permits Au
 		CLIENT_ASSERTION_KEY_PAIR_MISMATCH(ErrorCategory.CONFIGURATION, "The client assertion key pair does not match."),
 		/** The asserted endpoint or its authentication metadata does not match the configured trust. */
 		CLIENT_ASSERTION_ENDPOINT_MISMATCH(ErrorCategory.CONFIGURATION, "The client assertion endpoint configuration does not match."),
+		/** The client assertion provider threw or returned null, or its file is unreadable or empty.
+		 * @since 1.2.0
+		 */
+		CLIENT_ASSERTION_UNAVAILABLE(ErrorCategory.CONFIGURATION, "The client assertion is unavailable."),
+		/** The supplied client assertion is not a signed JWT with an expiration time, or is too large.
+		 * @since 1.2.0
+		 */
+		CLIENT_ASSERTION_MALFORMED(ErrorCategory.CONFIGURATION, "The supplied client assertion is malformed."),
+		/** The supplied client assertion is not addressed to exactly the configured audience.
+		 * @since 1.2.0
+		 */
+		CLIENT_ASSERTION_AUDIENCE_MISMATCH(ErrorCategory.CONFIGURATION, "The supplied client assertion has another audience."),
+		/** The supplied client assertion has expired.
+		 * @since 1.2.0
+		 */
+		CLIENT_ASSERTION_EXPIRED(ErrorCategory.CONFIGURATION, "The supplied client assertion has expired."),
 		/** The application issuer policy is unavailable. */
-		ISSUER_POLICY_UNAVAILABLE(ErrorCategory.CONFIGURATION, "The issuer policy is unavailable.");
+		ISSUER_POLICY_UNAVAILABLE(ErrorCategory.CONFIGURATION, "The issuer policy is unavailable."),
+		/** The DPoP replay cache could not record a proof, or cannot say whether it did.
+		 * @since 1.2.0
+		 */
+		DPOP_REPLAY_CACHE_UNAVAILABLE(ErrorCategory.CONFIGURATION, "The DPoP replay cache is unavailable."),
+		/** The DPoP replay cache has no room for another live proof.
+		 * @since 1.2.0
+		 */
+		DPOP_REPLAY_CACHE_FULL(ErrorCategory.CONFIGURATION, "The DPoP replay cache is full.");
 
 		private final @NonNull ErrorCategory category;
 		private final @NonNull String message;

@@ -63,9 +63,17 @@ final class ScimPatchEngine {
             @NonNull Set<@NonNull ScimCompatibilityFeature> usedFeatures) {
         ScimPatchEngine engine=new ScimPatchEngine(current.getResourceType(),compatibility,matching,work,usedFeatures);
         JsonObject draft=current.getDocument();
-        for (ScimPatchOperation operation : request.getOperations()) {
-            if (!engine.spend(1)) break;
-            JsonObject next=engine.operation(draft,operation);
+        List<ScimPatchOperation> operations=request.getOperations();
+        for (int index=0; index<operations.size();) {
+            List<String> removed=engine.memberRemovals(operations,index);
+            JsonObject next;
+            if (removed.isEmpty()) {
+                if (!engine.spend(1)) break;
+                next=engine.operation(draft,operations.get(index++));
+            } else {
+                next=engine.removeMembers(draft,removed);
+                index+=removed.size();
+            }
             if (next == null) break;
             draft=next;
         }
@@ -87,6 +95,34 @@ final class ScimPatchEngine {
         if (work.spend(units)) return true;
         error=ScimError.requestTooLargeInstance(); return false;
     }
+    /** Returns the IDs named by the run of {@code remove members[value eq "id"]} operations that begins at
+     * {@code start}, one per operation; empty when that operation is anything else. */
+    private @NonNull List<@NonNull String> memberRemovals(@NonNull List<@NonNull ScimPatchOperation> operations,int start) {
+        List<String> ids=new ArrayList<>();
+        for (int index=start; index<operations.size(); index++) {
+            ScimPatchOperation operation=operations.get(index);
+            ScimAttributePath path=operation.getAttributePath().orElse(null);
+            String id=path != null && groupMembers(path) ? ScimMembershipReduction.removedId(operation) : null;
+            if (id == null) break;
+            ids.add(id);
+        }
+        return ids;
+    }
+
+    /** Removes every named member in one pass over the group. These operations only drop the elements that hold an
+     * exact ID, so applying them one by one gives the same array for any order, repeated ID or ID without a member. */
+    private @Nullable JsonObject removeMembers(@NonNull JsonObject root,@NonNull List<@NonNull String> ids) {
+        JsonValue old=root.getMembers().get("members");
+        if (!ScimResourceValidation.assigned(old)) return spend(ids.size()) ? root : null;
+        ScimMemberIndex index=ScimMemberIndex.fromIds(ids,work);
+        if (index == null) { error=ScimError.requestTooLargeInstance(); return null; }
+        JsonValue next=indexedRemoval(old,index);
+        if (next == null || !spend(root.getMembers().size()+1L)) return null;
+        LinkedHashMap<String,JsonValue> members=new LinkedHashMap<>(root.getMembers());
+        members.put("members",next);
+        return JsonObject.fromMembers(members);
+    }
+
     private @Nullable JsonObject operation(@NonNull JsonObject root,@NonNull ScimPatchOperation operation) {
         String extensionId=operation.getExtensionSchemaId().orElse(null);
         if (extensionId != null) {
@@ -289,8 +325,10 @@ final class ScimPatchEngine {
                 continue;
             }
             JsonValue next;
-            if (suffix == null) next=merge(definition,object,(JsonObject)java.util.Objects.requireNonNull(incoming),top);
-            else next=elementChild(definition,object,suffix,kind,incoming,top);
+            if (suffix == null) {
+                JsonObject value=(JsonObject)java.util.Objects.requireNonNull(incoming);
+                next=kind == ScimPatchOperationType.REPLACE ? replacement(definition,object,value,filter,top) : merge(definition,object,value,top);
+            } else next=elementChild(definition,object,suffix,kind,incoming,top);
             if (error != null) return null;
             if (next != null) {
                 if (suppliedPrimary(definition,incoming,suffix)) preferred=output.size();
@@ -305,6 +343,34 @@ final class ScimPatchEngine {
         }
         if (!found && old == null && kind == ScimPatchOperationType.REMOVE) return null;
         return protectParent(definition,old,primary(definition,output,preferred));
+    }
+
+    /** Replaces one selected element (RFC 7644 section 3.5.2.3). Of the old element, only read-only and immutable
+     * sub-attributes stay, and those that the filter fixes by equality when the new value omits them, so that the
+     * element still matches its own selector. */
+    private @Nullable JsonObject replacement(@NonNull ScimAttributeDefinition definition,@NonNull JsonObject old,
+            @NonNull JsonObject value,@NonNull ScimFilter filter,@NonNull ScimAttributePath top) {
+        LinkedHashMap<String,JsonValue> kept=new LinkedHashMap<>();
+        for (ScimAttributeDefinition child : definition.getSubAttributes()) {
+            if (!spend(1)) return null;
+            JsonValue current=old.getMembers().get(child.getName());
+            if (current != null && (child.getMutability() == ScimMutability.READ_ONLY || child.getMutability() == ScimMutability.IMMUTABLE
+                    || (!value.getMembers().containsKey(child.getName()) && fixes(filter,child)))) kept.put(child.getName(),current);
+        }
+        if (error != null) return null;
+        // An immutable parent is checked against the whole old array by the caller, not against the kept part here.
+        return supplied(definition,JsonObject.fromMembers(kept),value,top,false);
+    }
+
+    /** Whether every match of the filter holds the one value that it names for this sub-attribute. */
+    private boolean fixes(@NonNull ScimFilter filter,@NonNull ScimAttributeDefinition child) {
+        if (!spend(1)) return false;
+        if (filter instanceof ScimFilter.And and) {
+            for (ScimFilter operand : and.getOperands()) if (fixes(operand,child)) return true;
+            return false;
+        }
+        return filter instanceof ScimFilter.Comparison comparison && comparison.getOperator() == ScimComparisonOperator.EQ
+                && !child.isMultiValued() && comparison.getAttributePath().getAttributeName().equals(child.getName());
     }
 
     /** Creates the one value that a "type eq" path names when no element matched; null keeps noTarget. Later
@@ -366,6 +432,12 @@ final class ScimPatchEngine {
     }
     private @Nullable JsonValue merge(@NonNull ScimAttributeDefinition definition,@NonNull JsonObject old,
             @NonNull JsonObject object,@NonNull ScimAttributePath target,boolean duplicateAdd) {
+        JsonObject result=supplied(definition,old,object,target,duplicateAdd);
+        return result == null ? null : protectParent(definition,old,result);
+    }
+    /** Writes the supplied sub-attributes over the old ones, each under its own mutability rule. */
+    private @Nullable JsonObject supplied(@NonNull ScimAttributeDefinition definition,@NonNull JsonObject old,
+            @NonNull JsonObject object,@NonNull ScimAttributePath target,boolean duplicateAdd) {
         if (!spend(old.getMembers().size()+object.getMembers().size()+1L)) return null;
         LinkedHashMap<String,JsonValue> output=new LinkedHashMap<>(old.getMembers());
         noteManagerReference(target,object.getMembers().containsKey("$ref"));
@@ -397,8 +469,7 @@ final class ScimPatchEngine {
             if (error != null) return null;
             if (value == null) output.remove(child.getName()); else output.put(child.getName(),value);
         }
-        JsonObject result=JsonObject.fromMembers(output);
-        return protectParent(definition,old,result);
+        return JsonObject.fromMembers(output);
     }
 
     private void noteManagerReference(@NonNull ScimAttributePath target, boolean supplied) {

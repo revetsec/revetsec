@@ -30,6 +30,7 @@ import com.revetsec.internal.StoreTimeRules;
 import com.revetsec.internal.issuer.IssuerStoreTransactionAccess;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -111,6 +112,31 @@ public abstract class OAuthStoreConformanceTests {
   assertEquals(OAuthStoreCommitStatus.COMMITTED, store.commit(replaceAndRemove, BUDGET).getStatus());
   assertStoredEntry(store, replacement);
   assertTrue(available(store, CODE).getEntry().isEmpty());
+ }
+
+ /** Every record kind is an ordinary row. A backend that lists the kinds, such as a column constraint, must list them all.
+  * @since 1.2.0
+  */
+ @Test protected final void everyRecordKindIsInsertedReadAndRemovedInOneFullTransaction() {
+  OAuthAuthorizationServerStore store = initialized();
+  List<OAuthStoreKey> keys = new ArrayList<>();
+  for (OAuthStoreKey.Kind kind : OAuthStoreKey.Kind.values()) if (kind != OAuthStoreKey.Kind.ISSUER_STATE) keys.add(key(kind, 20 + keys.size()));
+  // The contract allows eight mutations in one transaction.
+  assertEquals(8, keys.size());
+  List<OAuthStoreEntry> entries = keys.stream().map(key -> entry(key, 2)).toList();
+  List<OAuthStoreTransaction.Condition> free = new ArrayList<>(List.of(present(ROOT, 1)));
+  keys.forEach(key -> free.add(absent(key)));
+  assertEquals(OAuthStoreCommitStatus.COMMITTED, store.commit(timed(healthy(store), free,
+    entries.stream().map(OAuthStoreConformanceTests::put).toList()), BUDGET).getStatus());
+  entries.forEach(entry -> assertStoredEntry(store, entry));
+  assertEquals(OAuthStoreCommitStatus.CONFLICT, store.commit(timed(healthy(store), free,
+    entries.stream().map(OAuthStoreConformanceTests::put).toList()), BUDGET).getStatus());
+
+  List<OAuthStoreTransaction.Condition> taken = new ArrayList<>(List.of(present(ROOT, 1)));
+  keys.forEach(key -> taken.add(present(key, 2)));
+  assertEquals(OAuthStoreCommitStatus.COMMITTED, store.commit(timed(healthy(store), taken,
+    keys.stream().map(key -> IssuerStoreTransactionAccess.get().remove(key)).toList()), BUDGET).getStatus());
+  keys.forEach(key -> assertTrue(available(store, key).getEntry().isEmpty()));
  }
 
  private static void assertStoredEntry(@NonNull OAuthAuthorizationServerStore store, @NonNull OAuthStoreEntry expected) {
@@ -245,6 +271,30 @@ public abstract class OAuthStoreConformanceTests {
   }finally{workers.shutdownNow();assertTrue(workers.awaitTermination(3,TimeUnit.SECONDS));}
   String version=available(store,ROOT).getEntry().orElseThrow().getVersion();
   assertTrue(version.equals(nonce(7))||version.equals(nonce(8)));
+ }
+
+ /** Two requests that carry the same one-use assertion race to insert the same row, each with a change of its own. Exactly one of
+  * them may take effect, and nothing that the other one wanted to write may remain.
+  * @since 1.2.0
+  */
+ @Test protected final void simultaneousInsertionOfAConsumedAssertionHasOneWinner()throws Exception{
+  OAuthAuthorizationServerStore store=initialized();StoreTimeObservation.Healthy time=healthy(store);
+  OAuthStoreKey used=key(OAuthStoreKey.Kind.CONSUMED_ASSERTION,30);
+  OAuthStoreKey firstToken=key(OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN,31),secondToken=key(OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN,32);
+  OAuthStoreTransaction one=timed(time,List.of(present(ROOT,1),absent(used),absent(firstToken)),List.of(put(entry(used,7)),put(entry(firstToken,7))));
+  OAuthStoreTransaction two=timed(time,List.of(present(ROOT,1),absent(used),absent(secondToken)),List.of(put(entry(used,8)),put(entry(secondToken,8))));
+  CountDownLatch start=new CountDownLatch(1);var workers=Executors.newFixedThreadPool(2);
+  try{
+   var first=workers.submit(()->{start.await();return store.commit(one,BUDGET).getStatus();});
+   var second=workers.submit(()->{start.await();return store.commit(two,BUDGET).getStatus();});
+   start.countDown();
+   List<OAuthStoreCommitStatus> results=List.of(first.get(8,TimeUnit.SECONDS),second.get(8,TimeUnit.SECONDS));
+   assertEquals(1,results.stream().filter(value->value==OAuthStoreCommitStatus.COMMITTED).count());
+   assertEquals(1,results.stream().filter(value->value==OAuthStoreCommitStatus.CONFLICT).count());
+  }finally{workers.shutdownNow();assertTrue(workers.awaitTermination(3,TimeUnit.SECONDS));}
+  boolean firstWon=available(store,used).getEntry().orElseThrow().getVersion().equals(nonce(7));
+  assertEquals(firstWon,available(store,firstToken).getEntry().isPresent());
+  assertEquals(!firstWon,available(store,secondToken).getEntry().isPresent());
  }
 
  private @NonNull OAuthAuthorizationServerStore initialized(){

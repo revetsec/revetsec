@@ -94,6 +94,22 @@ final class OAuthStoreRecordCodecV2 {
 		}
 	}
 
+	/** Refuses a new grant that could not be stored in every form that it takes later. */
+	void requireGrantCapacity(@NonNull OAuthAuthorizationRecord created) {
+		requireCapacity(OAuthStoreKey.Kind.GRANT, created.longestForm(this.ingress, this.subjectLimit));
+	}
+
+	/** Refuses a new access token of a client that could not be stored after its revocation as well. */
+	void requireClientTokenCapacity(@NonNull OAuthAuthorizationRecord issued) {
+		requireCapacity(OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN, issued.terminated(this.ingress, this.subjectLimit));
+	}
+
+	private void requireCapacity(OAuthStoreKey.@NonNull Kind kind, @NonNull OAuthAuthorizationRecord longest) {
+		byte[] bytes = boundedUtf8(envelope(key(kind, longest.text("id")), "A".repeat(43), longest.retention(),
+				longest.expires().minusNanos(1), longest.toPayload()), this.maximumPlaintextBytes);
+		Arrays.fill(bytes, (byte) 0);
+	}
+
 	@NonNull OAuthStoreEntry seal(@NonNull OAuthStoreKey key, @NonNull Instant retainUntil,
 			@NonNull Instant floor, @NonNull String payloadJson) {
 		return sealVersion(key, freshVersion(), retainUntil, floor, payloadJson);
@@ -185,7 +201,7 @@ final class OAuthStoreRecordCodecV2 {
 			OAuthAuthorizationRecord record = OAuthAuthorizationRecord.decode(key.getKind(), identifier(key), payload,
 					this.ingress, this.subjectLimit);
 			if (!record.retention().equals(retainUntil)) throw OAuthStoreFormat.invalid();
-			if (key.getKind() == OAuthStoreKey.Kind.ACCESS_TOKEN
+			if ((key.getKind() == OAuthStoreKey.Kind.ACCESS_TOKEN || key.getKind() == OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN)
 					&& floor.isBefore(Instant.ofEpochSecond(record.number("issued")))) throw OAuthStoreFormat.invalid();
 		}
 	}

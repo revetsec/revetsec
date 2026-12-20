@@ -16,11 +16,28 @@
 
 package com.revetsec.internal.webauthn;
 
-/** Fixed rejection of a browser WebAuthn JSON response. Internal only. */
+import com.revetsec.webauthn.WebAuthnRejectionReason;
+import org.jspecify.annotations.NonNull;
+
+import static java.util.Objects.requireNonNull;
+
+/** Fixed rejection of a browser WebAuthn JSON response or of the ceremony it answers. Internal only. */
 final class WebAuthnResponseException extends Exception {
     private static final long serialVersionUID = 1L;
 
+    private final @NonNull WebAuthnRejectionReason reason;
+
+    /** Malformed input, the reason for most failures. */
     WebAuthnResponseException() {
+        this(WebAuthnRejectionReason.MALFORMED_RESPONSE);
+    }
+
+    WebAuthnResponseException(@NonNull WebAuthnRejectionReason reason) {
         super("WebAuthn response rejected.", null, false, false);
+        this.reason = requireNonNull(reason);
+    }
+
+    @NonNull WebAuthnRejectionReason reason() {
+        return this.reason;
     }
 }

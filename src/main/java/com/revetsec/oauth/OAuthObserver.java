@@ -72,7 +72,8 @@ public interface OAuthObserver extends JoseObserver {
 			@NonNull Integer status, @NonNull Duration elapsed) { }
 
 	/**
-	 * Called when an endpoint request fails. The exception is the same instance the caller receives.
+	 * Called when an endpoint request fails. The exception is the same instance the caller receives, unless a failed
+	 * discovery request leaves the caller with an expired document ({@link #didServeStaleMetadata}).
 	 *
 	 * @param endpoint endpoint kind
 	 * @param uri its reduced URI
@@ -82,6 +83,17 @@ public interface OAuthObserver extends JoseObserver {
 	 */
 	default void didFailEndpoint(@NonNull OAuthEndpoint endpoint, @NonNull URI uri,
 			@NonNull OAuthException exception, @NonNull Duration elapsed) { }
+
+	/**
+	 * Called when a discovery document past its lifetime answers a call, because the refetch that call made failed or
+	 * because a recent failure or the attempt limit holds the next refetch back. It is called for each such call, but
+	 * not for a call that only finds another caller's refetch under way.
+	 *
+	 * @param uri the reduced URI that served the document
+	 * @param remaining how long the document may still answer if no refetch succeeds
+	 * @since 1.2.0
+	 */
+	default void didServeStaleMetadata(@NonNull URI uri, @NonNull Duration remaining) { }
 
 	/**
 	 * Called when a callback fails a local validation check.

@@ -133,7 +133,7 @@ final class SamlLogoutRequestTests {
                 Map.entry("stale issue instant", xml.replace("2026-10-09T00:01:00Z",
                         "2026-10-08T00:01:00Z")),
                 Map.entry("expired logout request", xml.replace("Version='2.0'",
-                        "Version='2.0' NotOnOrAfter='2026-10-09T00:00:00Z'")),
+                        "Version='2.0' NotOnOrAfter='2026-10-08T23:58:00Z'")),
                 Map.entry("malformed expiry", xml.replace("Version='2.0'",
                         "Version='2.0' NotOnOrAfter='not-a-time'")),
                 Map.entry("wrong IdP issuer", xml.replace(issuer,

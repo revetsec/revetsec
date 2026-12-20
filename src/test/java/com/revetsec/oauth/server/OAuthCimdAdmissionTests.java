@@ -58,7 +58,7 @@ import java.util.stream.Stream;
 import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Local credential admission precedes optional network work; fresh authentication and final store facts remain mandatory. */
+/** Local credential admission precedes the network work of a token request; final store facts remain mandatory. Revocation does no network work. */
 final class OAuthCimdAdmissionTests {
  private static final @NonNull String ID="https://client.example.com/metadata", ISSUER="https://issuer.example.com/tenant",
   RESOURCE="https://resource.example.com/mcp", REDIRECT="https://client.example.com/callback", BROWSER="A".repeat(43),
@@ -168,7 +168,7 @@ final class OAuthCimdAdmissionTests {
   return OAuthServerRequest.parse(OAuthServerRequest.Endpoint.REVOCATION,"POST",null,text.getBytes(StandardCharsets.UTF_8),headers,LIMITS);
  }
  private @NonNull OAuthStatusResponse revoke(@NonNull String credential,@NonNull Map<@NonNull String,@NonNull String> overrides) {
-  return this.revocations().revoke(revocation(credential,overrides,null),this.dynamic,resources(),keys(),deadline());
+  return this.revocations().revoke(revocation(credential,overrides,null),this.dynamic,keys(),null,deadline());
  }
  private static void ordinary(@NonNull Supplier<@NonNull OAuthStatusResponse> action) {
   OAuthStatusResponse response=assertDoesNotThrow(action::get);assertArrayEquals(new byte[0],response.body());
@@ -239,7 +239,7 @@ final class OAuthCimdAdmissionTests {
   return Stream.of(false,true).flatMap(used->Stream.of("code_verifier","resource","redirect_uri").map(binding->DynamicTest.dynamicTest(used+binding,()->{
    var t=new OAuthCimdAdmissionTests();String value=t.code();if(used)t.redeem(value);int before=t.fetches.get();int commits=t.store.commits;
    String other=binding.equals("code_verifier")?"x".repeat(43):"https://other.example.com/value";t.transportFailure=true;
-   invalid(()->t.codes.redeem(token(value,false,Map.of(binding,other),null),t.dynamic,resources(),t.allow(),deadline()));
+   failure(binding.equals("code_verifier")?OAuthServerAdmissionFailure.Reason.PKCE_MISMATCH:OAuthServerAdmissionFailure.Reason.INVALID_GRANT,()->t.codes.redeem(token(value,false,Map.of(binding,other),null),t.dynamic,resources(),t.allow(),deadline()));
    assertEquals(before,t.fetches.get());assertEquals(commits,t.store.commits);
   })));
  }
@@ -260,7 +260,8 @@ final class OAuthCimdAdmissionTests {
   return Stream.of(false,true).map(refresh->DynamicTest.dynamicTest("refresh="+refresh,()->{
    var t=new OAuthCimdAdmissionTests();String value=refresh?refreshValue(t.redeem(t.code())):t.code();
    if(refresh)t.rotate(value);else t.redeem(value);int before=t.fetches.get();
-   invalid(()->{if(refresh)t.rotate(value);else t.redeem(value);});assertEquals(before+1,t.fetches.get());assertEquals("REVOKED",t.grantStatus());
+   failure(refresh?OAuthServerAdmissionFailure.Reason.REFRESH_REUSE:OAuthServerAdmissionFailure.Reason.INVALID_GRANT,()->{if(refresh)t.rotate(value);else t.redeem(value);});assertEquals(before+1,t.fetches.get());assertEquals("REVOKED",t.grantStatus());
+   // The grant has ended, so the client is no longer authenticated and the answer carries no reuse reason.
    t.transportFailure=true;invalid(()->{if(refresh)t.rotate(value);else t.redeem(value);});assertEquals(before+1,t.fetches.get());
   }));
  }
@@ -275,18 +276,17 @@ final class OAuthCimdAdmissionTests {
   return Stream.of(false,true).map(refresh->DynamicTest.dynamicTest("refresh="+refresh,()->{
    var t=new OAuthCimdAdmissionTests();var issued=t.redeem(t.code());String value=refresh?refreshValue(issued):access(issued);int before=t.fetches.get();
    t.store.authorityNow=NOW.plus(refresh?Duration.ofDays(2):Duration.ofMinutes(6));
-   ordinary(()->t.revoke(value,Map.of()));assertEquals(before+1,t.fetches.get());assertEquals("REVOKED",t.grantStatus());
+   ordinary(()->t.revoke(value,Map.of()));assertEquals(before,t.fetches.get());assertEquals("REVOKED",t.grantStatus());
   }));
  }
- @Test void liveRevocationRequiresFreshMetadataAndRechecksAfterTheFetch() {
-  var issued=redeem(code());String value=refreshValue(issued);int before=this.fetches.get();int commits=this.store.commits;this.transportFailure=true;
-  failure(OAuthServerAdmissionFailure.Reason.INFRASTRUCTURE,()->revoke(value,Map.of()));assertEquals(before+1,this.fetches.get());assertEquals(commits,this.store.commits);assertEquals("ACTIVE",grantStatus());
-  this.transportFailure=false;this.fetchHook=()->this.coordinator.revokeSubject("subject",deadline());ordinary(()->revoke(value,Map.of()));assertEquals("ACTIVE",grantStatus());
+ @Test void liveRevocationNeedsOneCommitAndNoMetadata() {
+  String value=refreshValue(redeem(code()));int before=this.fetches.get(),cached=this.cacheReads.get(),commits=this.store.commits;this.transportFailure=true;
+  ordinary(()->revoke(value,Map.of()));assertEquals(before,this.fetches.get());assertEquals(cached,this.cacheReads.get());assertEquals(commits+1,this.store.commits);assertEquals("REVOKED",grantStatus());
  }
- @Test void registeredConfidentialAndBasicAuthenticationCannotUseTheMetadataNoop() {
+ @Test void registeredConfidentialAndBasicAuthenticationCannotActAsAPublicMetadataClient() {
   var registered=selection((id,budget)->Optional.of(registered(true)));int before=this.fetches.get();
-  failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->revocations().revoke(revocation("garbage",Map.of(),null),registered,resources(),keys(),deadline()));
-  failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->revocations().revoke(revocation("garbage",Map.of(),basic()),this.dynamic,resources(),keys(),deadline()));
+  failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT,()->revocations().revoke(revocation("garbage",Map.of(),null),registered,keys(),null,deadline()));
+  failure(OAuthServerAdmissionFailure.Reason.UNKNOWN_CLIENT,()->revocations().revoke(revocation("garbage",Map.of(),basic()),this.dynamic,keys(),null,deadline()));
   assertEquals(before,this.fetches.get());
  }
  private void replaceField(OAuthStoreKey.@NonNull Kind kind,@NonNull String name,@NonNull JsonValue value) {
@@ -322,7 +322,7 @@ final class OAuthCimdAdmissionTests {
   assertEquals(before,this.fetches.get());assertEquals("ACTIVE",grantStatus());
   assertEquals(Optional.of(expiry),requireNonNull(boundary.get()).getTemporalCondition().orElseThrow().getValidBeforeExclusive());
  }
- @TestFactory @NonNull Stream<@NonNull DynamicTest> metadataPreReadsRetryMixedRefreshHeadWithoutFalseCorruption() {
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> mixedRefreshHeadReadsAreRetriedWithoutFalseCorruption() {
   return Stream.of(false,true).flatMap(revocation->Stream.of(false,true).map(terminal->DynamicTest.dynamicTest("revocation="+revocation+"/terminal="+terminal,()->{
    var t=new OAuthCimdAdmissionTests();String value=refreshValue(t.redeem(t.code()));int before=t.fetches.get();
    AtomicInteger reads=new AtomicInteger();AtomicReference<Runnable> hook=new AtomicReference<>();
@@ -332,8 +332,9 @@ final class OAuthCimdAdmissionTests {
      if(terminal)t.revocations().revokeGrant(((JsonString)t.row(OAuthStoreKey.Kind.GRANT).find("id").orElseThrow()).getValue(),deadline());
     }else t.store.beforeRead=hook.get();
    });t.store.beforeRead=hook.get();
-   if(revocation)ordinary(()->t.revoke(value,Map.of()));else invalid(()->t.rotate(value));
-   assertEquals(before+(terminal?1:2),t.fetches.get());assertEquals("REVOKED",t.grantStatus());
+   if(revocation)ordinary(()->t.revoke(value,Map.of()));else failure(terminal?OAuthServerAdmissionFailure.Reason.INVALID_GRANT:OAuthServerAdmissionFailure.Reason.REFRESH_REUSE,()->t.rotate(value));
+   // One fetch belongs to the rotation in the hook.
+   assertEquals(before+(terminal||revocation?1:2),t.fetches.get());assertEquals("REVOKED",t.grantStatus());
   })));
  }
  @Test void unknownCredentialNoopStillConfirmsAbsenceAndBoundsConflicts() {

@@ -23,26 +23,27 @@ import com.revetsec.StateSealer;
 import com.revetsec.internal.encoding.Base64Url;
 import com.revetsec.internal.encoding.EncodingException;
 import com.revetsec.internal.webauthn.WebAuthnEngine;
+import com.revetsec.internal.webauthn.WebAuthnOrigins;
+import com.revetsec.internal.webauthn.WebAuthnSignInSealer;
 import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonNumber;
 import com.revetsec.json.JsonObject;
+import com.revetsec.json.JsonString;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.concurrent.NotThreadSafe;
 import javax.annotation.concurrent.ThreadSafe;
-import java.net.URI;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
 import static java.util.Objects.requireNonNull;
 
 /**
- * Immutable WebAuthn relying party for discoverable, user-verified passkeys and security keys.
+ * Immutable WebAuthn relying party for discoverable, user-verified passkeys, and for security keys as a second factor.
  * The app owns account approval, sessions, CSRF, durable storage, and the external recovery
  * barrier. Only confirmed, admitted store transitions can produce a browser request or proof.
  * Construction performs no application callback or storage I/O.
@@ -50,12 +51,18 @@ import static java.util.Objects.requireNonNull;
  * Submit the browser's unmodified {@code PublicKeyCredential.toJSON()} output. Registration asks for
  * a discoverable credential and for the {@code credProps} result that reports whether one was
  * created. Safari and browsers on iPhone and iPad do not return that report, and others can omit it,
- * so {@code clientExtensionResults}, {@code credProps} and {@code rk} may each be absent. A
+ * so {@code clientExtensionResults}, {@code credProps} and {@code rk} may each be absent. A passkey
  * registration with {@code rk: false} is rejected, because sign-in sends no credential list and could
  * never use that credential. A successful registration therefore does not say that the credential is
  * discoverable; a completed sign-in shows that it can be used without a credential list.
  * <p>
- * Sign-in and reauthentication request no client extensions. They reject an {@code appid} result
+ * Each completion method accepts only the ceremony that its own begin method started, for the same
+ * account and action where there is one. Anything else is rejected before the response is read, and
+ * that ceremony stays pending. {@link WebAuthnRegistrationMode} describes the three registrations.
+ * Every use of a registered credential requires user presence. Only a second factor is accepted without
+ * user verification.
+ * <p>
+ * Sign-in, reauthentication and second factor request no client extensions. They reject an {@code appid} result
  * other than {@code false}, which Safari can add for a hardware security key. Any other extension
  * result that was not requested is ignored in every ceremony; extension results are unsigned and are
  * never evidence. The signed RP ID hash must always match the RP ID.
@@ -72,6 +79,7 @@ public final class WebAuthnRelyingParty {
     private final @NonNull String credentialNamespace;
     private final @NonNull WebAuthnSettings settings;
     private final @NonNull WebAuthnEngine engine;
+    private final @NonNull WebAuthnSignInSealer signInSealer;
 
     private WebAuthnRelyingParty(@NonNull Builder builder) {
         this.relyingPartyId = builder.relyingPartyId;
@@ -79,27 +87,47 @@ public final class WebAuthnRelyingParty {
         this.credentialNamespace = requireNonNull(builder.credentialNamespace, "credentialNamespace");
         this.settings = builder.settings == null ? DEFAULT_SETTINGS : builder.settings;
         Set<String> origins = requireNonNull(builder.allowedOrigins, "allowedOrigins");
+        StateSealer sealer = requireNonNull(builder.stateSealer, "stateSealer");
         this.engine = new WebAuthnEngine(this.credentialNamespace, this.relyingPartyId,
-                origins, requireNonNull(builder.store, "store"),
-                requireNonNull(builder.stateSealer, "stateSealer"),
+                origins, requireNonNull(builder.store, "store"), sealer,
                 requireNonNull(builder.recoveryGate, "recoveryGate"), builder.clock,
                 this.settings);
+        this.signInSealer = new WebAuthnSignInSealer(this.credentialNamespace, this.relyingPartyId, sealer,
+                builder.clock);
     }
 
     /** Starts trusted RP configuration. The ID must be canonical lower-case DNS with at least
-     * two labels. The application must select a registrable domain it controls.
+     * two labels. The application must select a registrable domain it controls. For development on
+     * this computer use {@link #withLocalhostForDevelopment()}.
      * @param relyingPartyId trusted RP ID
      * @return builder
      * @since 1.0.0 */
     @CheckReturnValue public static @NonNull Builder withRelyingPartyId(@NonNull String relyingPartyId) {
-        WebAuthnStoreKey.forNamespaceClock("main", requireNonNull(relyingPartyId));
+        if (WebAuthnOrigins.LOCALHOST.equals(requireNonNull(relyingPartyId)))
+            throw new IllegalArgumentException("Use withLocalhostForDevelopment for localhost");
+        WebAuthnStoreKey.forNamespaceClock("main", relyingPartyId);
         return new Builder(relyingPartyId);
+    }
+
+    /** Starts configuration for development on this computer, with the RP ID {@code localhost}.
+     * {@link Builder#allowedOrigins} then accepts {@code http://localhost} with or without a port, for example
+     * {@code http://localhost:8080}, and the same host over HTTPS. It accepts no subdomain of localhost, no
+     * loopback address and no other host, so this relying party cannot serve a real site. Every ceremony
+     * check stays the same. Open the page at {@code localhost}, not at {@code 127.0.0.1}. A passkey
+     * created here belongs to {@code localhost} and never works for a real RP ID; its records have other
+     * store addresses than those of any real RP ID.
+     * @return builder
+     * @since 1.2.0 */
+    @CheckReturnValue public static @NonNull Builder withLocalhostForDevelopment() {
+        return new Builder(WebAuthnOrigins.LOCALHOST);
     }
 
     /** Creates and commits account-approved enrollment options in an expiring ceremony.
      * An absent account fence remains absent until the first credential completion atomically
-     * establishes its active fence and index. An existing disabled fence remains disabled.
-     * @param options approved account display data and handle
+     * establishes its active fence and index. An existing disabled fence remains disabled. An account
+     * that already has as many credentials as the settings allow is rejected with
+     * {@link WebAuthnRejectionReason#CREDENTIAL_LIMIT_REACHED}.
+     * @param options approved account display data and handle, and the registration mode
      * @param browserBinding application-held random browser-session binding
      * @return a committed browser request or fixed failure
      * @since 1.0.0 */
@@ -111,15 +139,16 @@ public final class WebAuthnRelyingParty {
             @NonNull WebAuthnRegistrationOptions options, @NonNull String browserBinding) {
         requireNonNull(options);
         byte[] binding = parseBinding(browserBinding);
-        WebAuthnEngine.Start start = this.engine.beginRegistration(options.getUserHandle(), binding);
+        WebAuthnEngine.Start start = this.engine.beginRegistration(
+                options.getMode(), options.getUserHandle(), binding);
         return switch (start.status()) {
             case PREPARED -> WebAuthnRegistrationRequestResult.prepared(
                     registrationRequest(requireNonNull(start.request()), options));
-            case REJECTED -> WebAuthnRegistrationRequestResult.rejected();
+            case REJECTED -> WebAuthnRegistrationRequestResult.rejected(requireNonNull(start.reason()));
             case UNAVAILABLE -> WebAuthnRegistrationRequestResult.unavailable();
             case INDETERMINATE -> WebAuthnRegistrationRequestResult.indeterminate();
             case RECONCILIATION_REQUIRED -> WebAuthnRegistrationRequestResult.reconciliationRequired();
-            case SUCCEEDED, COUNTER_RISK -> throw new IllegalStateException("Invalid begin outcome");
+            case SUCCEEDED -> throw new IllegalStateException("Invalid begin outcome");
         };
     }
 
@@ -134,7 +163,7 @@ public final class WebAuthnRelyingParty {
     @CheckReturnValue @NonNull WebAuthnAuthenticationRequestResult beginAuthenticationResult(
             @NonNull String browserBinding) {
         WebAuthnEngine.Start start = this.engine.beginAuthentication(parseBinding(browserBinding));
-        return authenticationRequestResult(start);
+        return authenticationRequestResult(start, false);
     }
 
     /** Creates account-pinned reauthentication options for a specific sensitive action.
@@ -157,10 +186,87 @@ public final class WebAuthnRelyingParty {
         validateActionPurpose(actionPurpose);
         byte[] binding = parseBinding(browserBinding);
         return authenticationRequestResult(this.engine.beginReauthentication(
-                expectedUserHandle.clone(), actionPurpose, binding));
+                expectedUserHandle.clone(), actionPurpose, binding), false);
     }
 
-    /** Consumes a raw browser registration response under its single-use ceremony.
+    /** Creates options for a second factor of an account whose first factor the application has just verified. The
+     * request names every credential of the account, so call this only after a correct password, never to
+     * answer whether an account exists. An account without a credential is rejected with
+     * {@link WebAuthnRejectionReason#CREDENTIAL_UNKNOWN}. A credential of any
+     * {@link WebAuthnRegistrationMode} can be the second factor. The response needs user presence but not
+     * user verification.
+     * <p>
+     * If the first factor was a passkey, use {@link #beginSecondFactorResult(String, OperationBinding)} instead.
+     * This method cannot know which passkey that was and would accept it a second time.
+     * @param verifiedUserHandle handle of the account whose first factor was verified
+     * @param browserBinding application-held random browser-session binding
+     * @return a committed browser request or fixed failure
+     * @since 1.2.0 */
+    @CheckReturnValue public @NonNull WebAuthnAuthenticationRequestResult beginSecondFactorResult(
+            byte @NonNull [] verifiedUserHandle, @NonNull OperationBinding browserBinding) {
+        WebAuthnEngine.Start start = this.engine.beginSecondFactor(requireNonNull(verifiedUserHandle).clone(),
+                null, parseBinding(requireNonNull(browserBinding).toSecretString()));
+        return authenticationRequestResult(start, true);
+    }
+
+    /** Seals a passkey sign-in that waits for another factor, so that the application can keep it until a later
+     * request, on any node. Use it when {@link WebAuthnAuthentication#isUserVerificationEstablished()} is
+     * {@code false}, or when the application itself asks for another factor.
+     * <p>
+     * Store the value, the browser binding and the account in the application's own pending sign-in, where the browser
+     * can neither read nor change them: in session storage on the server, or together in one cookie that the
+     * application seals with {@link StateSealer#seal}. A plain {@code HttpOnly} cookie may hold the value, but never the
+     * binding or the account, because the user can edit it.
+     * <p>
+     * The value is not a signed-in session, and nothing turns it back into a {@link WebAuthnAuthentication}. It only
+     * finishes this sign-in, through {@link #establishUserVerificationResult},
+     * {@link #beginSecondFactorResult(String, OperationBinding)} and
+     * {@link #completeSecondFactorResult(String, String, byte[], OperationBinding)}. They reject it with
+     * {@link WebAuthnRejectionReason#SIGN_IN_NOT_PENDING} ten minutes after the sign-in, however often it was sealed,
+     * and with another browser binding, namespace, RP ID or sealing key. Nodes whose clocks differ can change that time
+     * by up to six seconds, including rounding.
+     * <p>
+     * Until then the value can be used again, so those methods also check the account and the passkey in the
+     * store. If the application replaces its browser session after the passkey step, pass the binding of the new
+     * session. Keep the value and the binding out of logs, and delete both when the sign-in ends.
+     * @param signIn the sign-in that this relying party returned
+     * @param browserBinding application-held random browser-session binding, unchanged until the sign-in ends
+     * @return the sealed sign-in, in base64url
+     * @throws IllegalArgumentException if the sign-in belongs to another namespace or RP ID, or if its long credential
+     * ID does not fit a {@link StateSealer} with a small maximum sealed length
+     * @since 1.2.0 */
+    @CheckReturnValue public @NonNull String toSealedSignIn(@NonNull WebAuthnAuthentication signIn,
+            @NonNull OperationBinding browserBinding) {
+        if (!requireNonNull(signIn).getCredentialNamespace().equals(this.credentialNamespace)
+                || !signIn.getRelyingPartyId().equals(this.relyingPartyId))
+            throw new IllegalArgumentException("The sign-in belongs to another relying party");
+        return this.signInSealer.seal(signIn.signedInAt(), signIn.getUserHandle(), signIn.getCredentialId(),
+                parseBinding(requireNonNull(browserBinding).toSecretString()));
+    }
+
+    /** Creates options for a second factor after a passkey sign-in, for example a security key when
+     * {@link WebAuthnAuthentication#isUserVerificationEstablished()} is {@code false}. The request names every
+     * credential of the account except the passkey of that sign-in. An account without another credential is
+     * rejected with {@link WebAuthnRejectionReason#CREDENTIAL_UNKNOWN}; ask for a password or a TOTP code then.
+     * If the passkey was removed after the sign-in, the result is {@link WebAuthnRejectionReason#CREDENTIAL_REMOVED}.
+     * The response needs user presence but not user verification.
+     * @param sealedSignIn the value of {@link #toSealedSignIn}
+     * @param browserBinding the binding that sealed it
+     * @return a committed browser request or fixed failure
+     * @since 1.2.0 */
+    @CheckReturnValue public @NonNull WebAuthnAuthenticationRequestResult beginSecondFactorResult(
+            @NonNull String sealedSignIn, @NonNull OperationBinding browserBinding) {
+        byte[] binding = parseBinding(requireNonNull(browserBinding).toSecretString());
+        WebAuthnSignInSealer.SignIn signIn = this.signInSealer.open(requireNonNull(sealedSignIn), binding);
+        if (signIn == null)
+            return WebAuthnAuthenticationRequestResult.rejected(WebAuthnRejectionReason.SIGN_IN_NOT_PENDING);
+        return authenticationRequestResult(this.engine.beginSecondFactor(
+                signIn.userHandle(), signIn.credentialId(), binding), true);
+    }
+
+    /** Consumes a raw browser registration response under its single-use ceremony. Every
+     * {@link WebAuthnRegistrationMode} completes here; {@link WebAuthnRegistration#getMode()} returns the one
+     * that the application chose.
      * @param ceremonyId opaque request handle
      * @param responseBody browser {@code PublicKeyCredential.toJSON()} bytes
      * @param browserBinding application-held browser-session binding
@@ -179,22 +285,20 @@ public final class WebAuthnRelyingParty {
         requireNonNull(responseBody);
         byte[] binding = parseBinding(browserBinding);
         byte[] id = parseCeremonyId(ceremonyId);
-        if (id == null || responseBody.length == 0
-                || responseBody.length > this.settings.getMaximumResponseBodyBytes())
-            return WebAuthnRegistrationResult.rejected(WebAuthnRejectionReason.REJECTED);
+        if (id == null) return WebAuthnRegistrationResult.rejected(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
+        if (responseBody.length == 0 || responseBody.length > this.settings.getMaximumResponseBodyBytes())
+            return WebAuthnRegistrationResult.rejected(WebAuthnRejectionReason.MALFORMED_RESPONSE);
         WebAuthnEngine.Finish finished = this.engine.completeRegistration(id, binding, responseBody);
         return switch (finished.status()) {
             case SUCCEEDED -> {
                 WebAuthnEngine.Verified verified = requireNonNull(finished.verified());
-                if (verified.kind() != WebAuthnEngine.Kind.REGISTRATION)
-                    throw new IllegalStateException("Invalid registration fact");
                 yield WebAuthnRegistrationResult.succeeded(new WebAuthnRegistration(
-                        this.credentialNamespace, this.relyingPartyId,
+                        requireNonNull(verified.mode()), this.credentialNamespace, this.relyingPartyId,
                         verified.userHandle(), verified.credentialId(), requireNonNull(verified.aaguid()),
                         verified.backupEligible(), verified.backedUp(),
-                        verified.userVerifiedAtRegistration()));
+                        verified.userVerified()));
             }
-            case REJECTED, COUNTER_RISK -> WebAuthnRegistrationResult.rejected(WebAuthnRejectionReason.REJECTED);
+            case REJECTED -> WebAuthnRegistrationResult.rejected(requireNonNull(finished.reason()));
             case UNAVAILABLE -> WebAuthnRegistrationResult.unavailable();
             case INDETERMINATE -> WebAuthnRegistrationResult.indeterminate();
             case RECONCILIATION_REQUIRED -> WebAuthnRegistrationResult.reconciliationRequired();
@@ -202,10 +306,9 @@ public final class WebAuthnRelyingParty {
         };
     }
 
-    /** Consumes a raw browser sign-in or account-pinned reauthentication response. Applications
-     * using this general result for a sensitive action must check the proof's kind, account
-     * handle and action purpose. The checked reauthentication completion method
-     * enforces those checks before returning a successful result.
+    /** Consumes a raw browser sign-in response. It accepts only a ceremony that
+     * {@link #beginAuthenticationResult} started, and requires user presence and user verification. Check
+     * {@link WebAuthnAuthentication#isUserVerificationEstablished()} before creating a full session.
      * @param ceremonyId opaque request handle
      * @param responseBody browser {@code PublicKeyCredential.toJSON()} bytes
      * @param browserBinding application-held browser-session binding
@@ -224,25 +327,19 @@ public final class WebAuthnRelyingParty {
         requireNonNull(responseBody);
         byte[] binding = parseBinding(browserBinding);
         byte[] id = parseCeremonyId(ceremonyId);
-        if (id == null || responseBody.length == 0
-                || responseBody.length > this.settings.getMaximumResponseBodyBytes())
-            return WebAuthnAuthenticationResult.rejected(WebAuthnRejectionReason.REJECTED);
+        if (id == null) return WebAuthnAuthenticationResult.rejected(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
+        if (responseBody.length == 0 || responseBody.length > this.settings.getMaximumResponseBodyBytes())
+            return WebAuthnAuthenticationResult.rejected(WebAuthnRejectionReason.MALFORMED_RESPONSE);
         WebAuthnEngine.Finish finished = this.engine.completeAuthentication(id, binding, responseBody);
         return switch (finished.status()) {
             case SUCCEEDED -> {
                 WebAuthnEngine.Verified verified = requireNonNull(finished.verified());
-                WebAuthnAuthentication.Kind kind = switch (verified.kind()) {
-                    case AUTHENTICATION -> WebAuthnAuthentication.Kind.SIGN_IN;
-                    case REAUTHENTICATION -> WebAuthnAuthentication.Kind.REAUTHENTICATION;
-                    case REGISTRATION -> throw new IllegalStateException("Invalid authentication fact");
-                };
                 yield WebAuthnAuthenticationResult.succeeded(new WebAuthnAuthentication(
                         this.credentialNamespace, this.relyingPartyId, verified.userHandle(),
                         verified.credentialId(), verified.backupEligible(), verified.backedUp(),
-                        kind, verified.purpose()));
+                        verified.userVerificationEstablished(), verified.committedAt()));
             }
-            case REJECTED -> WebAuthnAuthenticationResult.rejected(WebAuthnRejectionReason.REJECTED);
-            case COUNTER_RISK -> WebAuthnAuthenticationResult.rejected(WebAuthnRejectionReason.COUNTER_RISK);
+            case REJECTED -> WebAuthnAuthenticationResult.rejected(requireNonNull(finished.reason()));
             case UNAVAILABLE -> WebAuthnAuthenticationResult.unavailable();
             case INDETERMINATE -> WebAuthnAuthenticationResult.indeterminate();
             case RECONCILIATION_REQUIRED -> WebAuthnAuthenticationResult.reconciliationRequired();
@@ -251,12 +348,12 @@ public final class WebAuthnRelyingParty {
     }
 
     /** Completes a sensitive action only for the expected account and action purpose. A
-     * discoverable sign-in ceremony, or a reauthentication for another account or purpose,
-     * cannot return a successful result here. The application still authorizes the current
-     * browser session and consumes its own one-use action before applying the operation.
-     * The exact completed ceremony ID is included in the restricted proof so the application
-     * can match its original pending action. A rejected checked context may follow a known
-     * committed ceremony consumption; it does not imply that completion had no effects.
+     * sign-in or second-factor ceremony, or a reauthentication for another account or purpose,
+     * is rejected and stays pending. A passkey whose user verification is not established is
+     * rejected with {@link WebAuthnRejectionReason#USER_VERIFICATION_NOT_ESTABLISHED}. The
+     * application still authorizes the current browser session and consumes its own one-use
+     * action before applying the operation. The exact completed ceremony ID is included in the
+     * restricted proof so the application can match its original pending action.
      * @param expectedUserHandle app-approved current account handle
      * @param actionPurpose app-approved action label used when beginning reauthentication
      * @param ceremonyId opaque request handle
@@ -277,33 +374,178 @@ public final class WebAuthnRelyingParty {
             @NonNull String browserBinding) {
         WebAuthnStoreKey.forAccountFence(this.credentialNamespace, this.relyingPartyId,
                 requireNonNull(expectedUserHandle));
-        byte[] expectedHandle = expectedUserHandle.clone();
-        try {
-            validateActionPurpose(actionPurpose);
-            WebAuthnAuthenticationResult result = completeAuthenticationResult(ceremonyId, responseBody, browserBinding);
-            if (result instanceof WebAuthnAuthenticationResult.Succeeded succeeded) {
-                WebAuthnAuthentication proof = succeeded.getAuthentication();
-                if (proof.getKind() != WebAuthnAuthentication.Kind.REAUTHENTICATION
-                        || !MessageDigest.isEqual(proof.getUserHandle(), expectedHandle)
-                        || !proof.getActionPurpose().filter(actionPurpose::equals).isPresent())
-                    return WebAuthnReauthenticationResult.rejected(WebAuthnRejectionReason.REJECTED);
-                return WebAuthnReauthenticationResult.succeeded(new WebAuthnReauthentication(
-                        this.credentialNamespace, this.relyingPartyId, proof.getUserHandle(),
-                        proof.getCredentialId(), proof.isBackupEligible().booleanValue(),
-                        proof.isBackedUp().booleanValue(), actionPurpose, ceremonyId));
+        validateActionPurpose(actionPurpose);
+        requireNonNull(ceremonyId);
+        requireNonNull(responseBody);
+        byte[] binding = parseBinding(browserBinding);
+        byte[] id = parseCeremonyId(ceremonyId);
+        if (id == null) return WebAuthnReauthenticationResult.rejected(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
+        if (responseBody.length == 0 || responseBody.length > this.settings.getMaximumResponseBodyBytes())
+            return WebAuthnReauthenticationResult.rejected(WebAuthnRejectionReason.MALFORMED_RESPONSE);
+        WebAuthnEngine.Finish finished = this.engine.completeReauthentication(
+                expectedUserHandle.clone(), actionPurpose, id, binding, responseBody);
+        return switch (finished.status()) {
+            case SUCCEEDED -> {
+                WebAuthnEngine.Verified verified = requireNonNull(finished.verified());
+                yield WebAuthnReauthenticationResult.succeeded(new WebAuthnReauthentication(
+                        this.credentialNamespace, this.relyingPartyId, verified.userHandle(),
+                        verified.credentialId(), verified.backupEligible(), verified.backedUp(),
+                        actionPurpose, ceremonyId));
             }
-            if (result instanceof WebAuthnAuthenticationResult.Rejected rejected)
-                return WebAuthnReauthenticationResult.rejected(rejected.getReason());
-            if (result instanceof WebAuthnAuthenticationResult.Unavailable)
-                return WebAuthnReauthenticationResult.unavailable();
-            if (result instanceof WebAuthnAuthenticationResult.Indeterminate)
-                return WebAuthnReauthenticationResult.indeterminate();
-            if (result instanceof WebAuthnAuthenticationResult.ReconciliationRequired)
-                return WebAuthnReauthenticationResult.reconciliationRequired();
-            throw new IllegalStateException("Invalid checked reauthentication outcome");
-        } finally {
-            Arrays.fill(expectedHandle, (byte) 0);
-        }
+            case REJECTED -> WebAuthnReauthenticationResult.rejected(requireNonNull(finished.reason()));
+            case UNAVAILABLE -> WebAuthnReauthenticationResult.unavailable();
+            case INDETERMINATE -> WebAuthnReauthenticationResult.indeterminate();
+            case RECONCILIATION_REQUIRED -> WebAuthnReauthenticationResult.reconciliationRequired();
+            case PREPARED -> throw new IllegalStateException("Invalid completion outcome");
+        };
+    }
+
+    /** Completes a second factor for the account whose first factor the application verified. It accepts only a
+     * ceremony that {@link #beginSecondFactorResult(byte[], OperationBinding)} started for the same account. Any other
+     * ceremony is rejected and stays pending.
+     * @param verifiedUserHandle the handle that started this ceremony, from the application's own pending sign-in
+     * @param ceremonyId opaque request handle
+     * @param responseBody browser {@code PublicKeyCredential.toJSON()} bytes
+     * @param browserBinding application-held browser-session binding
+     * @return a verified second factor only after a confirmed admitted write
+     * @since 1.2.0 */
+    @CheckReturnValue public @NonNull WebAuthnSecondFactorResult completeSecondFactorResult(
+            byte @NonNull [] verifiedUserHandle, @NonNull String ceremonyId, byte @NonNull [] responseBody,
+            @NonNull OperationBinding browserBinding) {
+        WebAuthnStoreKey.forAccountFence(this.credentialNamespace, this.relyingPartyId,
+                requireNonNull(verifiedUserHandle));
+        requireNonNull(ceremonyId);
+        requireNonNull(responseBody);
+        return completeSecondFactor(verifiedUserHandle.clone(), null, ceremonyId, responseBody,
+                parseBinding(requireNonNull(browserBinding).toSecretString()));
+    }
+
+    /** Completes a second factor after a passkey sign-in. It accepts only a ceremony that
+     * {@link #beginSecondFactorResult(String, OperationBinding)} started for the same account. The passkey of that
+     * sign-in is rejected with {@link WebAuthnRejectionReason#CREDENTIAL_IS_FIRST_FACTOR}. Another passkey whose own
+     * user verification is not established is rejected with
+     * {@link WebAuthnRejectionReason#USER_VERIFICATION_NOT_ESTABLISHED}. If the passkey of the sign-in was removed,
+     * the result is {@link WebAuthnRejectionReason#CREDENTIAL_REMOVED}. In each case the ceremony stays pending.
+     * After a success call {@link #establishUserVerificationResult} with the same value.
+     * @param sealedSignIn the value that started this ceremony
+     * @param ceremonyId opaque request handle
+     * @param responseBody browser {@code PublicKeyCredential.toJSON()} bytes
+     * @param browserBinding the binding that sealed the sign-in
+     * @return a verified second factor only after a confirmed admitted write
+     * @since 1.2.0 */
+    @CheckReturnValue public @NonNull WebAuthnSecondFactorResult completeSecondFactorResult(
+            @NonNull String sealedSignIn, @NonNull String ceremonyId, byte @NonNull [] responseBody,
+            @NonNull OperationBinding browserBinding) {
+        requireNonNull(ceremonyId);
+        requireNonNull(responseBody);
+        byte[] binding = parseBinding(requireNonNull(browserBinding).toSecretString());
+        WebAuthnSignInSealer.SignIn signIn = this.signInSealer.open(requireNonNull(sealedSignIn), binding);
+        if (signIn == null)
+            return WebAuthnSecondFactorResult.rejected(WebAuthnRejectionReason.SIGN_IN_NOT_PENDING);
+        return completeSecondFactor(signIn.userHandle(), signIn.credentialId(), ceremonyId, responseBody, binding);
+    }
+
+    private @NonNull WebAuthnSecondFactorResult completeSecondFactor(byte @NonNull [] userHandle,
+            byte @Nullable [] firstFactorId, @NonNull String ceremonyId, byte @NonNull [] responseBody,
+            byte @NonNull [] binding) {
+        byte[] id = parseCeremonyId(ceremonyId);
+        if (id == null) return WebAuthnSecondFactorResult.rejected(WebAuthnRejectionReason.CEREMONY_NOT_PENDING);
+        if (responseBody.length == 0 || responseBody.length > this.settings.getMaximumResponseBodyBytes())
+            return WebAuthnSecondFactorResult.rejected(WebAuthnRejectionReason.MALFORMED_RESPONSE);
+        WebAuthnEngine.Finish finished = this.engine.completeSecondFactor(
+                userHandle, firstFactorId, id, binding, responseBody);
+        return switch (finished.status()) {
+            case SUCCEEDED -> {
+                WebAuthnEngine.Verified verified = requireNonNull(finished.verified());
+                yield WebAuthnSecondFactorResult.succeeded(new WebAuthnSecondFactor(
+                        this.credentialNamespace, this.relyingPartyId, verified.userHandle(),
+                        verified.credentialId(), ceremonyId, verified.userVerified(),
+                        verified.backupEligible(), verified.backedUp()));
+            }
+            case REJECTED -> WebAuthnSecondFactorResult.rejected(requireNonNull(finished.reason()));
+            case UNAVAILABLE -> WebAuthnSecondFactorResult.unavailable();
+            case INDETERMINATE -> WebAuthnSecondFactorResult.indeterminate();
+            case RECONCILIATION_REQUIRED -> WebAuthnSecondFactorResult.reconciliationRequired();
+            case PREPARED -> throw new IllegalStateException("Invalid completion outcome");
+        };
+    }
+
+    /** Finishes a passkey sign-in that waited for another factor, and records that user verification is established for
+     * that passkey. Call it only after the application verified another factor of the account in the same sign-in, for
+     * example its password or a TOTP code; Revetsec cannot check that. Sign the user in only if the result is
+     * {@link WebAuthnUserVerificationResult.Established}, and then to the account of {@code verifiedUserHandle} and no
+     * other. The result names no account, so it confirms nothing about one that the application remembered elsewhere.
+     * <p>
+     * A security key counts only through
+     * {@link #completeSecondFactorResult(String, String, byte[], OperationBinding)}, which refuses this passkey
+     * itself. The method that takes a user handle accepts every credential of the account, so never use its result
+     * here.
+     * <p>
+     * Later sign-ins report {@link WebAuthnAuthentication#isUserVerificationEstablished()} as {@code true}, and the
+     * passkey can complete a reauthentication. If that was so already, the call changes nothing and only confirms that
+     * the passkey and its account are still active.
+     * @param sealedSignIn the value of {@link #toSealedSignIn}
+     * @param verifiedUserHandle handle of the account whose other factor was verified. The sign-in of another account
+     * is rejected with {@link WebAuthnRejectionReason#ACCOUNT_MISMATCH}
+     * @param browserBinding the binding that sealed the sign-in
+     * @return confirmed state or fixed failure
+     * @since 1.2.0 */
+    @CheckReturnValue public @NonNull WebAuthnUserVerificationResult establishUserVerificationResult(
+            @NonNull String sealedSignIn, byte @NonNull [] verifiedUserHandle,
+            @NonNull OperationBinding browserBinding) {
+        requireNonNull(verifiedUserHandle);
+        WebAuthnSignInSealer.SignIn signIn = this.signInSealer.open(requireNonNull(sealedSignIn),
+                parseBinding(requireNonNull(browserBinding).toSecretString()));
+        if (signIn == null)
+            return WebAuthnUserVerificationResult.rejected(WebAuthnRejectionReason.SIGN_IN_NOT_PENDING);
+        if (!MessageDigest.isEqual(signIn.userHandle(), verifiedUserHandle))
+            return WebAuthnUserVerificationResult.rejected(WebAuthnRejectionReason.ACCOUNT_MISMATCH);
+        WebAuthnEngine.Management result = this.engine.establishUserVerification(
+                signIn.userHandle(), signIn.credentialId());
+        return switch (result.status()) {
+            case ESTABLISHED -> WebAuthnUserVerificationResult.established();
+            case REJECTED -> WebAuthnUserVerificationResult.rejected(requireNonNull(result.reason()));
+            case UNAVAILABLE -> WebAuthnUserVerificationResult.unavailable();
+            case INDETERMINATE -> WebAuthnUserVerificationResult.indeterminate();
+            case RECONCILIATION_REQUIRED -> WebAuthnUserVerificationResult.reconciliationRequired();
+            case LISTED, REMOVED, ABSENT, DISABLED, IMPORTED, ALREADY_PRESENT ->
+                    throw new IllegalStateException("Invalid user-verification outcome");
+        };
+    }
+
+    /** Registers one credential that another WebAuthn library created for this RP ID, so that its user keeps it. Call it
+     * only from a job that an operator runs, with values from the application's own credential table, and never from a
+     * request handler: the caller alone decides which account the key belongs to.
+     * <p>
+     * An import only adds. The same credential for the same account is
+     * {@link WebAuthnCredentialImportResult.AlreadyPresent} and changes nothing, so the whole job can run again. These
+     * are rejected:
+     * <ul>
+     *   <li>a credential ID of another account, or of this account with another key or use:
+     *   {@link WebAuthnRejectionReason#CREDENTIAL_ALREADY_REGISTERED}</li>
+     *   <li>a credential ID that was removed here: {@link WebAuthnRejectionReason#CREDENTIAL_REMOVED}</li>
+     *   <li>a disabled account: {@link WebAuthnRejectionReason#ACCOUNT_DISABLED}</li>
+     *   <li>an account that has as many credentials as the settings allow:
+     *   {@link WebAuthnRejectionReason#CREDENTIAL_LIMIT_REACHED}</li>
+     *   <li>a public key of another kind: {@link WebAuthnRejectionReason#PUBLIC_KEY_NOT_SUPPORTED}</li>
+     * </ul>
+     * A credential that was registered for another RP ID is stored, but its user can never sign in with it.
+     * @param credential one row of the old credential table
+     * @return whether the credential is registered, and never a proof that its user holds the key
+     * @since 1.2.0 */
+    @CheckReturnValue public @NonNull WebAuthnCredentialImportResult importCredentialResult(
+            @NonNull WebAuthnCredentialImport credential) {
+        WebAuthnEngine.Management result = this.engine.importCredential(requireNonNull(credential));
+        return switch (result.status()) {
+            case IMPORTED -> WebAuthnCredentialImportResult.imported();
+            case ALREADY_PRESENT -> WebAuthnCredentialImportResult.alreadyPresent();
+            case REJECTED -> WebAuthnCredentialImportResult.rejected(requireNonNull(result.reason()));
+            case UNAVAILABLE -> WebAuthnCredentialImportResult.unavailable();
+            case INDETERMINATE -> WebAuthnCredentialImportResult.indeterminate();
+            case RECONCILIATION_REQUIRED -> WebAuthnCredentialImportResult.reconciliationRequired();
+            case LISTED, REMOVED, ABSENT, DISABLED, ESTABLISHED ->
+                    throw new IllegalStateException("Invalid import outcome");
+        };
     }
 
     /** Lists active credential IDs for an app-approved account. The application must authorize
@@ -318,7 +560,8 @@ public final class WebAuthnRelyingParty {
         return switch (result.status()) {
             case LISTED -> WebAuthnCredentialListResult.listed(result.credentialIds());
             case UNAVAILABLE -> WebAuthnCredentialListResult.unavailable();
-            case REMOVED, ABSENT, DISABLED, INDETERMINATE, RECONCILIATION_REQUIRED ->
+            case REMOVED, ABSENT, DISABLED, ESTABLISHED, IMPORTED, ALREADY_PRESENT, REJECTED, INDETERMINATE,
+                    RECONCILIATION_REQUIRED ->
                     throw new IllegalStateException("Invalid listing outcome");
         };
     }
@@ -340,7 +583,8 @@ public final class WebAuthnRelyingParty {
             case UNAVAILABLE -> WebAuthnCredentialRemovalResult.unavailable();
             case INDETERMINATE -> WebAuthnCredentialRemovalResult.indeterminate();
             case RECONCILIATION_REQUIRED -> WebAuthnCredentialRemovalResult.reconciliationRequired();
-            case LISTED, DISABLED -> throw new IllegalStateException("Invalid removal outcome");
+            case LISTED, DISABLED, ESTABLISHED, IMPORTED, ALREADY_PRESENT, REJECTED ->
+                    throw new IllegalStateException("Invalid removal outcome");
         };
     }
 
@@ -365,7 +609,8 @@ public final class WebAuthnRelyingParty {
             case UNAVAILABLE -> WebAuthnAccountDisableResult.unavailable();
             case INDETERMINATE -> WebAuthnAccountDisableResult.indeterminate();
             case RECONCILIATION_REQUIRED -> WebAuthnAccountDisableResult.reconciliationRequired();
-            case LISTED, REMOVED, ABSENT -> throw new IllegalStateException("Invalid disable outcome");
+            case LISTED, REMOVED, ABSENT, ESTABLISHED, IMPORTED, ALREADY_PRESENT, REJECTED ->
+                    throw new IllegalStateException("Invalid disable outcome");
         };
     }
 
@@ -389,15 +634,15 @@ public final class WebAuthnRelyingParty {
     }
 
     private @NonNull WebAuthnAuthenticationRequestResult authenticationRequestResult(
-            WebAuthnEngine.@NonNull Start start) {
+            WebAuthnEngine.@NonNull Start start, boolean secondFactor) {
         return switch (start.status()) {
             case PREPARED -> WebAuthnAuthenticationRequestResult.prepared(
-                    authenticationRequest(requireNonNull(start.request())));
-            case REJECTED -> WebAuthnAuthenticationRequestResult.rejected();
+                    authenticationRequest(requireNonNull(start.request()), secondFactor));
+            case REJECTED -> WebAuthnAuthenticationRequestResult.rejected(requireNonNull(start.reason()));
             case UNAVAILABLE -> WebAuthnAuthenticationRequestResult.unavailable();
             case INDETERMINATE -> WebAuthnAuthenticationRequestResult.indeterminate();
             case RECONCILIATION_REQUIRED -> WebAuthnAuthenticationRequestResult.reconciliationRequired();
-            case SUCCEEDED, COUNTER_RISK -> throw new IllegalStateException("Invalid begin outcome");
+            case SUCCEEDED -> throw new IllegalStateException("Invalid begin outcome");
         };
     }
 
@@ -410,29 +655,51 @@ public final class WebAuthnRelyingParty {
         JsonArray parameters = JsonArray.fromElements(List.of(
                 algorithm(-7), algorithm(-8), algorithm(-257)));
         List<JsonObject> exclusions = new ArrayList<>();
-        for (byte[] id : request.excludedIds()) exclusions.add(JsonObject.builder()
-                .put("type", "public-key").put("id", Base64Url.encode(id)).build());
-        JsonObject selection = JsonObject.builder().put("residentKey", "required")
-                .put("requireResidentKey", true).put("userVerification", "required").build();
-        JsonObject publicKey = JsonObject.builder().put("rp", rp).put("user", user)
+        for (WebAuthnEngine.Credential credential : request.credentials()) exclusions.add(JsonObject.builder()
+                .put("type", "public-key").put("id", Base64Url.encode(credential.id())).build());
+        WebAuthnRegistrationMode mode = options.getMode();
+        JsonObject selection = switch (mode) {
+            case PASSKEY -> JsonObject.builder().put("residentKey", "required")
+                    .put("requireResidentKey", true).put("userVerification", "required").build();
+            case PASSKEY_UPGRADE -> JsonObject.builder().put("residentKey", "required")
+                    .put("requireResidentKey", true).put("userVerification", "preferred").build();
+            case SECURITY_KEY -> JsonObject.builder().put("authenticatorAttachment", "cross-platform")
+                    .put("residentKey", "discouraged")
+                    .put("requireResidentKey", false).put("userVerification", "discouraged").build();
+        };
+        JsonObject.Builder publicKey = JsonObject.builder().put("rp", rp).put("user", user)
                 .put("challenge", Base64Url.encode(request.challenge()))
                 .put("pubKeyCredParams", parameters)
                 .put("timeout", Long.valueOf(this.settings.getCeremonyLifetime().toMillis()))
                 .put("excludeCredentials", JsonArray.fromElements(exclusions))
                 .put("authenticatorSelection", selection)
                 .put("attestation", "none")
-                .put("extensions", JsonObject.builder().put("credProps", true).build())
-                .build();
-        return new WebAuthnBrowserRequest(Base64Url.encode(request.ceremonyId()), publicKey);
+                .put("extensions", JsonObject.builder().put("credProps", true).build());
+        if (mode == WebAuthnRegistrationMode.SECURITY_KEY)
+            publicKey.put("hints", JsonArray.fromElements(List.of(JsonString.fromValue("security-key"))));
+        return new WebAuthnBrowserRequest(Base64Url.encode(request.ceremonyId()), publicKey.build(),
+                mode == WebAuthnRegistrationMode.PASSKEY_UPGRADE);
     }
 
-    private @NonNull WebAuthnBrowserRequest authenticationRequest(WebAuthnEngine.@NonNull Request request) {
-        JsonObject publicKey = JsonObject.builder()
+    /** Only a second factor names credentials: the other ceremonies work without revealing an account's credentials. */
+    private @NonNull WebAuthnBrowserRequest authenticationRequest(WebAuthnEngine.@NonNull Request request,
+            boolean secondFactor) {
+        JsonObject.Builder publicKey = JsonObject.builder()
                 .put("challenge", Base64Url.encode(request.challenge()))
                 .put("rpId", this.relyingPartyId)
                 .put("timeout", Long.valueOf(this.settings.getCeremonyLifetime().toMillis()))
-                .put("userVerification", "required").build();
-        return new WebAuthnBrowserRequest(Base64Url.encode(request.ceremonyId()), publicKey);
+                .put("userVerification", secondFactor ? "discouraged" : "required");
+        if (secondFactor) publicKey.put("allowCredentials", JsonArray.fromElements(
+                request.credentials().stream().map(WebAuthnRelyingParty::allowed).toList()));
+        return new WebAuthnBrowserRequest(Base64Url.encode(request.ceremonyId()), publicKey.build(), false);
+    }
+
+    private static @NonNull JsonObject allowed(WebAuthnEngine.@NonNull Credential credential) {
+        JsonObject.Builder descriptor = JsonObject.builder().put("type", "public-key")
+                .put("id", Base64Url.encode(credential.id()));
+        if (!credential.transports().isEmpty()) descriptor.put("transports", JsonArray.fromElements(
+                credential.transports().stream().map(JsonString::fromValue).toList()));
+        return descriptor.build();
     }
 
     private static @NonNull JsonObject algorithm(int identifier) {
@@ -499,9 +766,10 @@ public final class WebAuthnRelyingParty {
             this.relyingPartyName = name == null ? null : displayName(name); return this;
         }
         /** Sets exact trusted HTTPS origins on the configured RP ID or its dot-delimited
-         * canonical subdomains. Eligibility is not a wildcard allowlist: each origin and port
+         * canonical subdomains. {@link WebAuthnRelyingParty#withLocalhostForDevelopment()} also allows
+         * {@code http://localhost}, but no subdomain. Eligibility is not a wildcard allowlist: each origin and port
          * must be explicitly configured and is snapshotted into prepared ceremonies.
-         * Use canonical lowercase DNS names; omit the default HTTPS port.
+         * Use canonical lowercase DNS names; omit the default port of the scheme.
          * @param origins one to eight canonical origins, or null to clear the required set
          * @return this builder
          * @since 1.0.0 */
@@ -513,7 +781,9 @@ public final class WebAuthnRelyingParty {
             if (origins.isEmpty() || origins.size() > 8)
                 throw new IllegalArgumentException("Invalid WebAuthn origin count");
             Set<String> copy = Set.copyOf(origins);
-            for (String origin : copy) validOrigin(origin, this.relyingPartyId);
+            for (String origin : copy)
+                if (!WebAuthnOrigins.isAllowed(origin, this.relyingPartyId))
+                    throw new IllegalArgumentException("Invalid WebAuthn origin");
             this.allowedOrigins = copy; return this;
         }
         /** Sets the app-controlled credential namespace.
@@ -595,26 +865,5 @@ public final class WebAuthnRelyingParty {
             offset += Character.charCount(point);
         }
         return name;
-    }
-
-    private static void validOrigin(@NonNull String value, @NonNull String relyingPartyId) {
-        requireNonNull(value);
-        if (value.length() > 267) throw new IllegalArgumentException("Invalid WebAuthn origin");
-        URI uri;
-        try { uri = URI.create(value); }
-        catch (IllegalArgumentException failure) { throw new IllegalArgumentException("Invalid WebAuthn origin"); }
-        int port = uri.getPort();
-        String host = uri.getHost();
-        if (host == null) throw new IllegalArgumentException("Invalid WebAuthn origin");
-        // Reuse the same bounded canonical DNS validation as the configured RP ID.
-        WebAuthnStoreKey.forNamespaceClock("origin", host);
-        String expected = "https://" + host + (port == -1 ? "" : ":" + port);
-        if (!"https".equals(uri.getScheme())
-                || !(relyingPartyId.equals(host) || host.endsWith("." + relyingPartyId))
-                || uri.getRawUserInfo() != null || uri.getRawQuery() != null
-                || uri.getRawFragment() != null || port == 0 || port == 443 || port > 65_535
-                || (uri.getRawPath() != null && !uri.getRawPath().isEmpty())
-                || !value.equals(expected))
-            throw new IllegalArgumentException("Invalid WebAuthn origin");
     }
 }

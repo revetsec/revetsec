@@ -283,7 +283,7 @@ final class RemoteJwksSourceBuilderTests {
 		URI withQuery = URI.create("https://jwks.example.com:8443/tenant/keys?appid=secret-looking");
 		String expected = "RemoteJwksSource{uri=https://jwks.example.com:8443/tenant/keys, requestTimeout=PT10S, "
 				+ "minimumTimeToLive=PT1M, defaultTimeToLive=PT10M, maximumTimeToLive=PT6H, "
-				+ "unknownKeyRefreshCooldown=PT30S, maximumStaleness=PT12H, maximumResponseBytes=262144, maximumKeys=100, "
+				+ "unknownKeyRefreshCooldown=PT30S, maximumStaleness=PT12H, maximumResponseBytes=1048576, maximumKeys=500, "
 				+ "clock=SystemClock[Z]}";
 		RemoteJwksSource defaults = RemoteJwksSource.withUri(withQuery).build();
 		Assertions.assertEquals(expected, defaults.toString());

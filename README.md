@@ -11,14 +11,27 @@ Framework adapters for [Soklet](https://www.soklet.com) and the Servlet API are 
 The [runnable examples](examples/README.md) demonstrate OIDC sessions, protected
 MCP resources, OAuth issuance, passkeys, TOTP and durable storage. Each project
 documents its configuration and local HTTPS setup.
-Build the example projects with `mvn -f examples/pom.xml verify`, then launch
+To run the example projects from source, install core and the test kit, build the examples with `mvn -f examples/pom.xml verify`, and launch
 the applications with `java -jar`; see the
 [setup instructions](examples/README.md#build-with-maven). Python is only needed
 for optional verification fixtures.
 
-### What's new in 1.1
+### What's new in 1.2
 
-Version 1.1.1 fixes passkey registration in Safari and on iPhone and iPad, disabling users from Microsoft Entra ID over SCIM, and sign-in with several providers, including GitHub Apps. It is recommended for everyone on 1.0 or 1.1.0.
+Version 1.2.0 fixes passkey registration in Safari and on iPhone and iPad, disabling users from Microsoft Entra ID over SCIM, and sign-in with several providers, including GitHub Apps. It is recommended for everyone on 1.0 or 1.1. It also adds:
+
+- Sign-in and token validation [keep working](docs/oauth-client.md) while a provider's discovery address is briefly unavailable.
+- Applications can test sign-in, API authorization and passkeys without an identity provider or a browser, with the [test kit](testkit/README.md).
+- The OAuth issuer can give [access tokens to machine clients](docs/scim-client-credentials.md), such as a provisioning service that calls your SCIM API.
+- The OAuth issuer can accept [a company's own identity provider](docs/enterprise-managed-authorization.md) in place of a login and consent page (ID-JAG, an IETF draft), and clients can [authenticate with a key](docs/oauth-server-application-contracts.md#authenticate-clients-with-their-own-key) instead of a secret.
+- Passkeys run at [`http://localhost`](examples/passkeys-soklet/README.md) during development, can be [added after a password sign-in](https://www.revetsec.com/docs/webauthn-passkeys) without a prompt, and a security key can be a second factor.
+- A client can authenticate with [its platform's own identity token](docs/oauth-client.md#use-a-platform-issued-identity), such as a Kubernetes or GitHub Actions token, and can [call another API for the user](docs/oauth-client.md#call-another-api-for-the-user).
+- APIs can accept [DPoP-bound access tokens](https://www.revetsec.com/docs/protect-an-api#accept-dpop-bound-tokens), which are useless to a thief without the client's private key.
+- You can [move existing passkeys and authenticator apps](https://www.revetsec.com/docs/move-passkeys-and-authenticators) from another library.
+- Refused passkey operations and refused SAML metadata now say why.
+- The OAuth issuer can [withdraw a compromised signing key](docs/oauth-server-key-lifecycle.md#replace-a-compromised-signing-key) at once, and you can edit a client without its users having to authorize again.
+
+### What's new in 1.1
 
 Version 1.1.0 added:
 
@@ -59,6 +72,7 @@ Operations with several expected outcomes expose one immutable sealed result API
 | Access-token validation | [`AccessTokenValidator`](https://javadoc.revetsec.com/com/revetsec/oauth/AccessTokenValidator.html)`.validateResult` | `Succeeded` with [`VerifiedAccessToken`](https://javadoc.revetsec.com/com/revetsec/oauth/VerifiedAccessToken.html), credential `Rejected` with fixed reasons, or introspection `RejectedEndpoint` |
 | JWT validation | [`JwtValidator`](https://javadoc.revetsec.com/com/revetsec/jose/JwtValidator.html)`.validateResult` | `Succeeded` with a checked [`Jwt`](https://javadoc.revetsec.com/com/revetsec/jose/Jwt.html), or `Rejected` with a fixed JOSE reason |
 | Bearer header parsing | [`BearerToken`](https://javadoc.revetsec.com/com/revetsec/oauth/BearerToken.html)`.fromAuthorizationHeaderValuesResult` | `Absent`, `Present` with an unverified credential, or `Malformed` |
+| DPoP-bound access token | [`DpopAccessTokenValidator`](https://javadoc.revetsec.com/com/revetsec/oauth/DpopAccessTokenValidator.html)`.validateResult` | `Succeeded` with [`VerifiedAccessToken`](https://javadoc.revetsec.com/com/revetsec/oauth/VerifiedAccessToken.html), `NotPresented`, `Rejected` with a fixed reason and [`DpopError`](https://javadoc.revetsec.com/com/revetsec/oauth/DpopError.html), or introspection `RejectedEndpoint` |
 | Sealed application state | [`StateSealer`](https://javadoc.revetsec.com/com/revetsec/StateSealer.html)`.unsealResult` | `Succeeded` with authenticated plaintext, or an opaque `Rejected` |
 | New password hash | [`PasswordHasher`](https://javadoc.revetsec.com/com/revetsec/password/PasswordHasher.html)`.hashResult` | `Succeeded` with a stored verifier, `Rejected`, or `Unavailable` |
 | Password verification | [`PasswordHasher`](https://javadoc.revetsec.com/com/revetsec/password/PasswordHasher.html)`.verifyResult` | `Matched` with rehash advice, `NotMatched`, `Rejected`, or `Unavailable` |
@@ -68,10 +82,11 @@ Operations with several expected outcomes expose one immutable sealed result API
 | Callback parsing | [`AuthorizationResponse`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationResponse.html)`.fromQueryStringResult` / `fromFormBodyResult` | `Succeeded` with an untrusted callback, or fixed `Rejected` |
 | Public-key document parsing | [`Jwks`](https://javadoc.revetsec.com/com/revetsec/jose/Jwks.html)`.fromJsonResult` | `Succeeded` with usable keys, or fixed structural `Rejected` |
 | Metadata parsing | [`AuthorizationServerMetadata`](https://javadoc.revetsec.com/com/revetsec/oauth/AuthorizationServerMetadata.html)`.fromJsonResult` / [`OidcProviderMetadata`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcProviderMetadata.html)`.fromJsonResult` | `Succeeded` with checked metadata, or fixed `Rejected` |
+| Call for a user or token exchange | [`OAuthClient`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthClient.html)`.requestJwtBearerResult` / `requestTokenExchangeResult` | `Succeeded` or `AccessTokenIssued` with tokens, `SecurityTokenIssued` with a token of another type, or fixed endpoint `Rejected` |
 | Direct service token or OAuth refresh | [`OAuthClient`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthClient.html)`.requestClientCredentialsResult` / `refreshResult` | [`OAuthTokenRequestResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthTokenRequestResult.Succeeded.html) or fixed endpoint `Rejected` |
 | Cached service token | [`ClientCredentialsTokenSource`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientCredentialsTokenSource.html)`.getAccessTokenResult` | [`AccessTokenAcquisitionResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oauth/AccessTokenAcquisitionResult.Succeeded.html) or fixed endpoint `Rejected` |
 | Revocation | [`OAuthClient`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthClient.html)`.revokeResult` | [`OAuthRevocationResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthRevocationResult.Succeeded.html) or fixed endpoint `Rejected` |
-| OIDC refresh | [`OidcClient`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcClient.html)`.refreshResult` | [`OidcRefreshResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcRefreshResult.Succeeded.html), local `Rejected`, or `RejectedEndpoint` |
+| OIDC refresh | [`OidcClient`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcClient.html)`.refreshResult` | [`OidcRefreshResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcRefreshResult.Succeeded.html), `Unverified` with the refresh token to keep, local `Rejected`, or `RejectedEndpoint` |
 | UserInfo | [`OidcClient`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcClient.html)`.fetchUserInfoResult` | [`OidcUserInfoResult.Succeeded`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcUserInfoResult.Succeeded.html), local `Rejected`, or `RejectedEndpoint` |
 | Restored session reference | [`OidcSessionReference`](https://javadoc.revetsec.com/com/revetsec/oidc/OidcSessionReference.html)`.fromSerializedFormResult` / [`SamlSessionReference`](https://javadoc.revetsec.com/com/revetsec/saml/SamlSessionReference.html)`.fromSerializedFormResult`, or their sealed-form counterparts | A structural/session reference or a fixed rejection; no authenticated identity |
 
@@ -123,7 +138,7 @@ Attributions are kept in [`NOTICE`](NOTICE).
 
 Revetsec is a single JAR. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3. ML-DSA signing and verification need a Java runtime that provides it; everything else, including publishing ML-DSA public keys, keeps the Java 17.0.3 floor. See the [post-quantum guide](docs/post-quantum.md#sign-and-verify-jwts-with-ml-dsa).
 
-The examples below use `com.revetsec:revetsec:1.1.1`. See the [available versions on Maven Central](https://central.sonatype.com/artifact/com.revetsec/revetsec/versions).
+The examples below use `com.revetsec:revetsec:1.2.0`. See the [available versions on Maven Central](https://central.sonatype.com/artifact/com.revetsec/revetsec/versions).
 
 #### Maven
 
@@ -131,7 +146,7 @@ The examples below use `com.revetsec:revetsec:1.1.1`. See the [available version
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec</artifactId>
-  <version>1.1.1</version>
+  <version>1.2.0</version>
 </dependency>
 ```
 
@@ -143,7 +158,7 @@ repositories {
 }
 
 dependencies {
-  implementation 'com.revetsec:revetsec:1.1.1'
+  implementation 'com.revetsec:revetsec:1.2.0'
 }
 ```
 
@@ -174,7 +189,7 @@ The sections below link API usage to runnable application source and detailed co
 
 ### TOTP and recovery codes
 
-`TotpAuthenticator` provides confirmed enrollment, factor replacement/removal, replay-protected TOTP verification and one-use recovery-code batches. The application supplies durable opaque-record storage and an independent deployment recovery gate; accounts, authorization, primary authentication and sessions remain application-owned. Core stays at Java 17. See the [TOTP and recovery guide](docs/totp-recovery.md), [complete Soklet 4 integration](examples/totp-soklet/README.md), and [PostgreSQL storage recipe](examples/postgresql-pending-store/README.md#durable-totp-fixture).
+`TotpAuthenticator` provides confirmed enrollment, factor replacement/removal, replay-protected TOTP verification and one-use recovery-code batches. `importFactorResult` takes over the TOTP secrets of another system, so users keep their authenticator app; see [Move existing passkeys and authenticator apps](https://www.revetsec.com/docs/move-passkeys-and-authenticators). The application supplies durable opaque-record storage and an independent deployment recovery gate; accounts, authorization, primary authentication and sessions remain application-owned. Core stays at Java 17. See the [TOTP and recovery guide](docs/totp-recovery.md), [complete Soklet 4 integration](examples/totp-soklet/README.md), and [PostgreSQL storage recipe](examples/postgresql-pending-store/README.md#durable-totp-fixture).
 
 ### Password hashing
 
@@ -209,11 +224,11 @@ if (result instanceof JwtValidationResult.Succeeded success) {
 }
 ```
 
-Only the success variant releases the checked JWT. A rejection carries a fixed reason; remote key-source unavailability remains a [`JwksUnavailableException`](https://javadoc.revetsec.com/com/revetsec/jose/JwksUnavailableException.html) for the application error handler. Share one validator, and one key source, across threads. By default a token must be signed with RS256 and carry `iss`, `exp` and an expected audience, and its times are checked with 60 seconds of clock skew. `allowedAlgorithms` widens the algorithms (see [supported algorithms](docs/supported-algorithms.md)). ML-DSA is never a default, and `build()` throws `IllegalStateException` on a runtime that does not provide an allowed ML-DSA algorithm. A [`JoseObserver`](https://javadoc.revetsec.com/com/revetsec/jose/JoseObserver.html) receives each validation, key-set fetch and skipped key. When key-set URLs come from your tenants, see "JSON Web Key Sets" in [SECURITY.md](SECURITY.md).
+Only the success variant releases the checked JWT. A rejection carries a fixed reason; remote key-source unavailability remains a [`JwksUnavailableException`](https://javadoc.revetsec.com/com/revetsec/jose/JwksUnavailableException.html) for the application error handler, and its `getReason()` says what went wrong. Share one validator, and one key source, across threads. By default a token must be signed with RS256 and carry `iss`, `exp` and an expected audience, and its times are checked with 60 seconds of clock skew. `allowedAlgorithms` widens the algorithms (see [supported algorithms](docs/supported-algorithms.md)). ML-DSA is never a default, and `build()` throws `IllegalStateException` on a runtime that does not provide an allowed ML-DSA algorithm. A [`JoseObserver`](https://javadoc.revetsec.com/com/revetsec/jose/JoseObserver.html) receives each validation, key-set fetch and skipped key. When key-set URLs come from your tenants, see "JSON Web Key Sets" in [SECURITY.md](SECURITY.md).
 
 ### OAuth client
 
-The [`OAuthClient`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthClient.html) API supports authorization code with PKCE S256, client credentials, refresh, revocation and generated private-key assertions. It accepts static metadata or discovers an authorization server lazily. Browser completion checks the pending browser binding, state, callback route and issuer before token exchange. The [OAuth client guide](docs/oauth-client.md) covers cookie and store setup, concurrent replay, return destinations and the raw-token boundary.
+The [`OAuthClient`](https://javadoc.revetsec.com/com/revetsec/oauth/OAuthClient.html) API supports authorization code with PKCE S256, client credentials, refresh, revocation, the JWT bearer grant, token exchange, and client authentication with a generated private-key assertion or a platform-issued token. It accepts static metadata or discovers an authorization server lazily. Browser completion checks the pending browser binding, state, callback route and issuer before token exchange. The [OAuth client guide](docs/oauth-client.md) covers cookie and store setup, concurrent replay, return destinations and the raw-token boundary.
 
 Application-owned key files can use the [bounded import guide](docs/key-imports.md) and [Java 17 key-import example](examples/key-import/README.md). Imports and pair checks do not establish certificate trust or authorize key use.
 
@@ -236,7 +251,7 @@ Start with the [barebones OIDC application](examples/barebones-oidc/README.md), 
 
 ### OAuth authorization server
 
-The `com.revetsec.oauth.server` package implements authorization, token issuance, refresh, revocation, introspection, metadata and JWKS operations. The application supplies registered clients, subject authentication, consent, grant policy, a durable atomic store, signing keys and the browser session. See the [application-contract guide](docs/oauth-server-application-contracts.md) and the [self-issued runnable example](examples/self-issued/README.md).
+The `com.revetsec.oauth.server` package implements authorization, token issuance, refresh, revocation, introspection, metadata and JWKS operations. The application supplies registered clients, subject authentication, consent, grant policy, a durable atomic store, signing keys and the browser session. An issuer can also give [tokens to machine clients](docs/scim-client-credentials.md), such as a provisioning service that calls your SCIM API; one that serves only machine clients needs no browser sign-in. With [enterprise-managed authorization](docs/enterprise-managed-authorization.md), a customer's identity provider can vouch for a user, and the client gets a token without a browser. See the [application-contract guide](docs/oauth-server-application-contracts.md) and the [self-issued runnable example](examples/self-issued/README.md).
 
 ### WebAuthn passkeys
 
@@ -254,7 +269,15 @@ var passkeys = WebAuthnRelyingParty.withRelyingPartyId("app.example.com")
   .build();
 ```
 
-Begin account-approved enrollment with `beginRegistrationResult`, or discoverable sign-in with `beginAuthenticationResult`. Bind each ceremony to the browser session and return options only from `Prepared`. Complete using the saved ceremony ID, raw browser credential JSON and the same binding. Only successful completion releases proof; uncertain or reconciliation outcomes require deliberate recovery handling. For a sensitive action, call `completeReauthenticationResult` with the application-approved account handle and exact action purpose. Only its `Succeeded` leaf carries the restricted `WebAuthnReauthentication` proof; match its ceremony ID to the original one-use pending action, recheck the current session/account/scope, and atomically consume that action before applying it. A checked-context rejection can follow a known ceremony commitment, so it does not by itself authorize a blind retry. The general authentication result remains appropriate for sign-in, not sensitive-action authorization. Keep recovery admission through the application's session/action transition. The application owns enrollment approval, credential-management authorization, CSRF and sessions.
+Begin account-approved enrollment with `beginRegistrationResult`, or discoverable sign-in with `beginAuthenticationResult`. Bind each ceremony to the browser session and return options only from `Prepared`. Complete using the saved ceremony ID, raw browser credential JSON and the same binding. Only successful completion releases proof; uncertain or reconciliation outcomes require deliberate recovery handling. For a sensitive action, call `completeReauthenticationResult` with the application-approved account handle and exact action purpose. Only its `Succeeded` leaf carries the restricted `WebAuthnReauthentication` proof; match its ceremony ID to the original one-use pending action, recheck the current session/account/scope, and atomically consume that action before applying it. `completeAuthenticationResult` accepts only sign-in ceremonies. Keep recovery admission through the application's session/action transition. The application owns enrollment approval, credential-management authorization, CSRF and sessions.
+
+Three registration modes cover common rollouts:
+
+- `PASSKEY`, the default, creates a passkey that signs in alone and approves sensitive actions.
+- `PASSKEY_UPGRADE` lets a supporting browser save a passkey after a password sign-in without a prompt. Until `isUserVerificationEstablished()` is `true`, ask for another factor after a sign-in with it. Keep the sign-in until then with `toSealedSignIn`, and finish it with `establishUserVerificationResult`. The same passkey is not another factor: for a security key, pass the sealed sign-in to `beginSecondFactorResult`.
+- `SECURITY_KEY` registers a key that works only as a second factor after a password, through `beginSecondFactorResult` and `completeSecondFactorResult`.
+
+For local development, `WebAuthnRelyingParty.withLocalhostForDevelopment()` accepts `http://localhost` without a certificate. To keep the passkeys that users registered with another library, call `importCredentialResult`; the [migration guide](https://www.revetsec.com/docs/move-passkeys-and-authenticators) describes the whole change.
 
 Registration also releases display-only AAGUID and backup metadata; successful sign-in and reauthentication release
 the committed backup flags. Keep these in the application's credential-management rows. Under none attestation the
@@ -325,13 +348,15 @@ The [`AuthorizationResponse`](https://javadoc.revetsec.com/com/revetsec/oauth/Au
 
 ### Resource-server validation
 
-The [`JwtAccessTokenValidator`](https://javadoc.revetsec.com/com/revetsec/oauth/JwtAccessTokenValidator.html)`.withIssuer(issuer).expectedAudiences(`[`Set`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Set.html)`.of(resource)).build()` validates strict RFC 9068 JWT access tokens. It requires an access-token type, exact issuer, intended audience, valid signature, `exp`, `iat`, and nonempty `sub`, `client_id` and `jti`. Its public-key algorithm default is RS256. A supplied key source bypasses discovery; static keys perform no network I/O. Explicit untyped compatibility requires an additional claim and rejects identity-token claims; it does not grant permissions.
+The [`JwtAccessTokenValidator`](https://javadoc.revetsec.com/com/revetsec/oauth/JwtAccessTokenValidator.html)`.withIssuer(issuer).expectedAudiences(`[`Set`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Set.html)`.of(resource)).build()` validates strict RFC 9068 JWT access tokens. It requires an access-token type, exact issuer, intended audience, valid signature, `exp`, `iat`, and nonempty `sub`, `client_id` and `jti`. Its public-key algorithm default is RS256. A supplied key source bypasses discovery; static keys perform no network I/O. For a provider that does not mark access tokens with that type, the explicit `UNTYPED_ACCESS_TOKENS` mode needs a required claim or claim value that the provider puts only in access tokens, such as `requiredClaimValues(Map.of("typ", "Bearer"))` for Keycloak; see [compatibility modes](docs/compatibility-modes.md). The mode does not grant permissions. [Provider samples](docs/provider-samples.md) lists the settings that the covered providers need.
 
 The [`TokenIntrospectionClient`](https://javadoc.revetsec.com/com/revetsec/oauth/TokenIntrospectionClient.html)`.withOAuthClient(confidentialClient).expectedAudiences(`[`Set`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Set.html)`.of(resource)).build()` inherits the OAuth client's authentication, issuer, HTTP policy, clock and deadlines. Each validation sends one authenticated JSON introspection request. Active and inactive results are uncached; the response must identify the intended audience. Non-transient endpoint client errors return [`AccessTokenValidationResult.RejectedEndpoint`](https://javadoc.revetsec.com/com/revetsec/oauth/AccessTokenValidationResult.RejectedEndpoint.html), which carries no Bearer invalid-token error. Outages and malformed provider responses remain exceptions. Endpoint-wide backoff opens immediately for 401/429 or after any three transport/5xx failures within one cooldown window, then admits one recovery probe.
 
 Both implement [`AccessTokenValidator`](https://javadoc.revetsec.com/com/revetsec/oauth/AccessTokenValidator.html) with one `validateResult` operation for sealed outcomes. Only `Succeeded.getAccessToken()` releases checked proof. [`VerifiedAccessToken`](https://javadoc.revetsec.com/com/revetsec/oauth/VerifiedAccessToken.html) contains checked claims, optional subject/client ID/expiry, audiences and scopes; it has no incoming-credential getter. Claims are sensitive explicit access. Empty scopes grant no permission, and application code still decides operation, tenant and object authorization.
 
-Role-specific discovery needs only issuer/JWKS for JWT or issuer/introspection endpoint for introspection. OAuth clients require a token endpoint. Each authorization flow also requires its own browser or device endpoint when started. `warmUp()` performs discovery/key loading without validating a credential. Builds perform no I/O and start no threads.
+An API whose clients use DPoP wraps either validator in [`DpopAccessTokenValidator`](https://javadoc.revetsec.com/com/revetsec/oauth/DpopAccessTokenValidator.html), which checks the proof, the key that the token is bound to, and that each proof is used once. See [Accept DPoP-bound tokens](https://www.revetsec.com/docs/protect-an-api#accept-dpop-bound-tokens).
+
+Role-specific discovery needs only issuer/JWKS for JWT or issuer/introspection endpoint for introspection. OAuth clients require a token endpoint. Each authorization flow also requires its own browser or device endpoint when started. `warmUp()` performs discovery/key loading without validating a credential, and fails when no loaded key fits an allowed algorithm. Builds perform no I/O and start no threads.
 
 Generated OAuth `private_key_jwt` authentication uses [`ClientAssertionSigningKey`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientAssertionSigningKey.html) and a caller-thread [`ClientAssertionKeyProvider`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientAssertionKeyProvider.html). See [the OAuth client guide](docs/oauth-client.md#private-key-client-assertions) for role metadata, audience compatibility and deadline rules.
 

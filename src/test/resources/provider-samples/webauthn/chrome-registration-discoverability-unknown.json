@@ -1,0 +1,6 @@
+{
+  "ceremony": "registration",
+  "authenticatorAttachment": "platform",
+  "transports": ["internal", "hybrid"],
+  "clientExtensionResults": {"credProps": {}}
+}

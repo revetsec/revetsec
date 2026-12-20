@@ -204,7 +204,8 @@ public abstract sealed class OidcAuthenticationResult permits OidcAuthentication
 		public @NonNull OAuthEndpointError getError() { return this.error; }
 	}
 	/**
-	 * The endpoint returned a non-transient client error. No response body or credential is retained.
+	 * The token endpoint returned a non-transient client error, or an OAuth error with HTTP 200. No response body or
+	 * credential is retained.
 	 * @author <a href="https://www.revetkn.com">Mark Allen</a>
 	 * @since 1.0.0
 	 */
@@ -222,7 +223,8 @@ public abstract sealed class OidcAuthenticationResult permits OidcAuthentication
 		 */
 		public @NonNull OAuthEndpointError getError() { return this.error; }
 		/**
-		 * Returns the endpoint's HTTP status.
+		 * Returns the endpoint's HTTP status. It is 200 when the provider sends its errors with that status, as GitHub
+		 * and Slack do.
 		 * @return endpoint status
 		 * @since 1.0.0
 		 */

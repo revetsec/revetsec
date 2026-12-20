@@ -27,10 +27,9 @@ final class ResourceCacheCancellationTests extends DiscoveryCacheCancellationChe
                 ResourceServerMetadata.Role.INTROSPECTION,
                 HttpExchange.fromHttpClient(TestTls.httpClient(), OutboundUriPolicy.defaultInstance(), false),
                 OutboundUriPolicy.defaultInstance(), false, Duration.ofSeconds(5), clock, OAuthObserver.disabledInstance(),
-                Duration.ofSeconds(1), Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ofSeconds(30), value -> value, System::nanoTime);
+                Duration.ofSeconds(1), Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ofSeconds(30), Duration.ofHours(12), value -> value, System::nanoTime);
         return cache::get;
     }
-    @Override protected boolean waitersRetryCancelledDiscovery() { return false; }
     @Override protected @NonNull String metadataPath() { return "/.well-known/oauth-authorization-server"; }
     @Override protected @NonNull String cacheClassName() { return ResourceServerMetadataCache.class.getName(); }
 }

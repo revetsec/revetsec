@@ -45,7 +45,7 @@ import java.util.function.BiFunction;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Internal anonymous client-metadata HTTPS GET. It never uses HttpClient, a proxy, system DNS, redirects, cookies,
+ * Internal anonymous HTTPS GET of a client's metadata document or key set. It never uses HttpClient, a proxy, system DNS, redirects, cookies,
  * client credentials or a caller-supplied TLS context. Every numeric answer is copied and admitted before the first
  * connection; the first answer is selected with no retry or extra resolution. The connected peer
  * and port must match that snapshot. Resolver/provider/local trust work is trusted and cooperatively bounded.
@@ -55,24 +55,37 @@ import static java.util.Objects.requireNonNull;
 public final class PinnedHttpsTransport {
  private static final String METHOD = "GET ";
  private static final String VERSION_AND_HOST = " HTTP/1.1\r\nHost: ";
- private static final String FIXED_HEADERS = "\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nUser-Agent: Revetsec\r\nConnection: close\r\n\r\n";
+ private static final String FIXED_HEADERS = "\r\nAccept-Encoding: identity\r\nUser-Agent: Revetsec\r\nConnection: close\r\n\r\n";
  private PinnedHttpsTransport() {}
  /**
   * Fixed request identity for optional cache variants; exact target/authority are bound separately by client URI.
-  * @return the method/header template used by the wire encoder, with URI placeholders
+  * @return the method/header template used by the wire encoder for a document, with URI placeholders
   */
- public static @NonNull String requestProfile() { return METHOD + "{target}" + VERSION_AND_HOST + "{authority}" + FIXED_HEADERS; }
+ public static @NonNull String requestProfile() { return METHOD + "{target}" + VERSION_AND_HOST + "{authority}" + headers(ResponseProfile.METADATA); }
+ private static @NonNull String headers(@NonNull ResponseProfile profile) {
+  return "\r\nAccept: " + profile.getAcceptHeaderValue() + FIXED_HEADERS;
+ }
  public static @NonNull RawResponse fetch(@NonNull URI uri,
    @NonNull BiFunction<@NonNull String, @NonNull Duration, @NonNull List<@NonNull InetAddress>> resolver,
    int maximumAnswers, int maximumDocumentBytes, @NonNull Duration requestTimeout, @NonNull Deadline operation)
    throws HttpExchangeException {
-  requireNonNull(uri); requireNonNull(resolver); requireNonNull(requestTimeout); requireNonNull(operation);
-  Limits.CIMD_MAXIMUM_RESOLVED_ADDRESSES.require(maximumAnswers);
   Limits.CIMD_MAXIMUM_DOCUMENT_BYTES.require(maximumDocumentBytes);
+  return fetch(uri, ResponseProfile.METADATA, resolver, maximumAnswers, maximumDocumentBytes, requestTimeout, operation);
+ }
+ /**
+  * The same GET for a given kind of response. The profile sets the Accept header and the accepted media types.
+  * @param maximumBytes the largest body, at most {@link PinnedHttpResponseReader#MAXIMUM_BODY_BYTES}
+  */
+ public static @NonNull RawResponse fetch(@NonNull URI uri, @NonNull ResponseProfile profile,
+   @NonNull BiFunction<@NonNull String, @NonNull Duration, @NonNull List<@NonNull InetAddress>> resolver,
+   int maximumAnswers, int maximumBytes, @NonNull Duration requestTimeout, @NonNull Deadline operation)
+   throws HttpExchangeException {
+  requireNonNull(uri); requireNonNull(profile); requireNonNull(resolver); requireNonNull(requestTimeout); requireNonNull(operation);
+  Limits.CIMD_MAXIMUM_RESOLVED_ADDRESSES.require(maximumAnswers);
   if (requestTimeout.isZero() || requestTimeout.isNegative()) throw new IllegalArgumentException("A positive request timeout is required.");
   checkBudget(operation);
   Deadline deadline = operation.boundedBy(requestTimeout);
-  checkBudget(deadline); byte[] request = request(uri, true);
+  checkBudget(deadline); byte[] request = request(uri, profile, true);
   String host = hostname(uri); long started = System.nanoTime();
   try {
    List<InetAddress> answers = PinnedHttpsAddresses.checked(requireNonNull(resolver.apply(host, deadline.remaining())), maximumAnswers, deadline);
@@ -80,14 +93,19 @@ public final class PinnedHttpsTransport {
    if (literal != null && answers.stream().anyMatch(answer -> !Arrays.equals(literal, answer.getAddress())))
     throw new HttpExchangeException(HttpExchangeException.Kind.URI_REJECTED);
    SSLContext context = PinnedTlsContext.fromDefaults(); checkBudget(deadline);
-   RawResponse response = exchange(uri, answers.get(0), request, maximumDocumentBytes, context, deadline, started);
+   RawResponse response = exchange(uri, profile, answers.get(0), request, maximumBytes, context, deadline, started);
    checkBudget(deadline); return response;
   } catch (RuntimeException failure) { checkBudget(deadline); throw new HttpExchangeException(HttpExchangeException.Kind.IO); }
  }
  static @NonNull RawResponse exchange(@NonNull URI uri, @NonNull InetAddress address, byte @NonNull [] request,
    int maximumDocumentBytes, @NonNull SSLContext context, @NonNull Deadline deadline, long started)
    throws HttpExchangeException {
-  requireNonNull(uri); requireNonNull(address); requireNonNull(request); requireNonNull(context); requireNonNull(deadline);
+  return exchange(uri, ResponseProfile.METADATA, address, request, maximumDocumentBytes, context, deadline, started);
+ }
+ static @NonNull RawResponse exchange(@NonNull URI uri, @NonNull ResponseProfile profile, @NonNull InetAddress address, byte @NonNull [] request,
+   int maximumBytes, @NonNull SSLContext context, @NonNull Deadline deadline, long started)
+   throws HttpExchangeException {
+  requireNonNull(uri); requireNonNull(profile); requireNonNull(address); requireNonNull(request); requireNonNull(context); requireNonNull(deadline);
   checkBudget(deadline);
   InetSocketAddress peer = new InetSocketAddress(address, uri.getPort() < 0 ? 443 : uri.getPort());
   try (NioWire wire = NioWire.connect(peer, deadline)) {
@@ -106,11 +124,14 @@ public final class PinnedHttpsTransport {
     String protocol = engine.getApplicationProtocol();
     if (protocol != null && !protocol.isEmpty() && !"http/1.1".equals(protocol)) throw new HttpExchangeException(HttpExchangeException.Kind.IO);
     stream.write(request);
-    return PinnedHttpResponseReader.read(stream, maximumDocumentBytes, deadline, started);
+    return PinnedHttpResponseReader.read(stream, profile, maximumBytes, deadline, started);
    }
   } catch (IOException | RuntimeException failure) { checkBudget(deadline); throw new HttpExchangeException(HttpExchangeException.Kind.IO); }
  }
  static byte @NonNull [] request(@NonNull URI uri, boolean publicOnly) throws HttpExchangeException {
+  return request(uri, ResponseProfile.METADATA, publicOnly);
+ }
+ static byte @NonNull [] request(@NonNull URI uri, @NonNull ResponseProfile profile, boolean publicOnly) throws HttpExchangeException {
   requireNonNull(uri);
   if (uri.toString().length() > 4096 || uri.toString().indexOf('*') >= 0 || !"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
     || uri.isOpaque() || uri.getRawUserInfo() != null || uri.getRawFragment() != null
@@ -126,7 +147,7 @@ public final class PinnedHttpsTransport {
   } catch (EncodingException failure) { throw new HttpExchangeException(HttpExchangeException.Kind.URI_REJECTED); }
   URI ascii = URI.create(uri.toASCIIString());
   String target = requireNonNull(ascii.getRawPath()) + (ascii.getRawQuery() == null ? "" : "?" + ascii.getRawQuery());
-  byte[] bytes = (METHOD + target + VERSION_AND_HOST + uri.getRawAuthority() + FIXED_HEADERS).getBytes(StandardCharsets.US_ASCII);
+  byte[] bytes = (METHOD + target + VERSION_AND_HOST + uri.getRawAuthority() + headers(profile)).getBytes(StandardCharsets.US_ASCII);
   if (bytes.length > 65536) throw new HttpExchangeException(HttpExchangeException.Kind.URI_REJECTED);
   return bytes;
  }

@@ -1,0 +1,14 @@
+{
+  "preset": "entra",
+  "resourceType": "User",
+  "request": "create",
+  "body": {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:User",
+      "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+    ],
+    "userName": "sample@example.com",
+    "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {"manager": "u2"}
+  },
+  "resource": {"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {"manager": {"value": "u2"}}}
+}

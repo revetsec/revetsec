@@ -107,7 +107,7 @@ public class OidcFuzzTests {
 			OidcProviderMetadata accepted = Assertions.assertInstanceOf(OidcProviderMetadataParseResult.Succeeded.class, parsed).getMetadata();
 			Assertions.assertEquals(ISSUER, accepted.getIssuer());
 			Assertions.assertTrue(accepted.getResponseTypesSupported().contains("code"));
-			Assertions.assertTrue(accepted.getIdTokenSigningAlgValuesSupported().contains("RS256"));
+			Assertions.assertFalse(accepted.getIdTokenSigningAlgValuesSupported().isEmpty());
 			Assertions.assertFalse(accepted.getSubjectTypesSupported().isEmpty());
 			Assertions.assertTrue(Set.of("public", "pairwise").containsAll(accepted.getSubjectTypesSupported()));
 			Assertions.assertNotNull(accepted.getJwksUri());
@@ -210,7 +210,7 @@ public class OidcFuzzTests {
 			// The azp must equal the original's and a present sid must equal the original's; original() has neither.
 			return SUBJECT.equals(text(c.get("sub"))) && !c.containsKey("azp") && !c.containsKey("sid")
 					&& !iat.isBefore(Instant.ofEpochSecond(ORIGINAL_IAT))
-					&& (!c.containsKey("auth_time") || Instant.ofEpochSecond(ORIGINAL_IAT).equals(auth))
+					&& (auth == null || !auth.isBefore(Instant.ofEpochSecond(ORIGINAL_IAT)))
 					&& (!c.containsKey("nonce") || NONCE.equals(text(c.get("nonce")))) && !c.containsKey("c_hash");
 		}
 		return NONCE.equals(text(c.get("nonce"))) && !iat.isBefore(NOW.minusSeconds(360))

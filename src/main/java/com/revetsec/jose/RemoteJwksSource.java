@@ -27,6 +27,8 @@ import com.revetsec.internal.http.RuntimeFloor;
 import com.revetsec.internal.http.UriChecks;
 import com.revetsec.internal.jose.KeyQuery;
 import com.revetsec.internal.jose.KeySelection;
+import com.revetsec.internal.jose.KeySelector;
+import com.revetsec.internal.jwks.RemoteKeySourceAccess;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -36,6 +38,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import java.util.function.LongSupplier;
 
 import static java.util.Objects.requireNonNull;
 
@@ -51,12 +56,13 @@ import static java.util.Objects.requireNonNull;
  * {@code Cache-Control} ({@code max-age}; {@code no-store} and {@code no-cache} mean the minimum) or {@code Expires},
  * clamped to the minimum and maximum time to live, or for the default time to live when the response has neither.
  * There are no conditional requests. After it expires, the next call that needs a key fetches it again. A key set in
- * which every key was skipped is still a key set, so an identity provider can withdraw all its keys; each skipped key
+ * which every key was skipped is still a key set, so an identity provider can withdraw all its keys: tokens are then
+ * rejected, and {@link #warmUp()} fails. Each skipped key
  * is reported to {@link JoseObserver#didSkipJwk(URI, Integer, JwkSkipReason)} on every fetch.
  * <p>
  * <strong>Unknown keys.</strong> A token whose key is not in a fresh key set (an unknown {@code kid}, or no key that
  * fits a token without one) refreshes the key set early, at most once per unknown-key refresh cooldown. The cooldown
- * holds back only these refreshes: the first fetch, {@link #warmUp()} and refreshes after expiry neither wait for it
+ * holds back only these refreshes: the first fetch and refreshes after expiry neither wait for it
  * nor start it, so a key an identity provider starts using just after a scheduled fetch is fetched at once. A request
  * sent for an unknown key keeps its cooldown whatever its outcome. A key named by the token's {@code kid} that does not
  * fit the token's algorithm, or two keys that fit, never cause a refresh.
@@ -78,7 +84,7 @@ import static java.util.Objects.requireNonNull;
  * limit holds back sends nothing and is reported to
  * {@link JoseObserver#didSuppressJwksFetch(URI, Duration)}: an expired key set answers it for the keys it
  * holds, a call for an unknown key gets no key, and any other call throws a transient
- * {@link JwksUnavailableException} of category {@link com.revetsec.ErrorCategory#TRANSPORT} with no cause.
+ * {@link JwksUnavailableException} with reason {@link JwksUnavailableException.Reason#ATTEMPT_LIMIT} and no cause.
  * <p>
  * <strong>Stale keys.</strong> While refreshes fail or are held back, an expired key set still answers, for the keys
  * it holds, until the maximum staleness after its expiry, provided the cached snapshot remains retained.
@@ -99,6 +105,21 @@ import static java.util.Objects.requireNonNull;
  */
 @ThreadSafe
 public final class RemoteJwksSource implements JwksSource {
+	static { RemoteKeySourceAccess.install(new EmbeddedSources()); }
+
+	/** Creates the sources of components that bring their own exchange. */
+	private static final class EmbeddedSources implements RemoteKeySourceAccess.Operations {
+		@Override
+		@NonNull
+		public RemoteJwksSource remoteSource(@NonNull URI uri,
+																				 @NonNull HttpExchange exchange,
+																				 @NonNull Clock clock,
+																				 @NonNull Duration requestTimeout,
+																				 int maximumResponseBytes, RemoteKeySourceAccess.@NonNull StaleKeys staleKeys) {
+			return new RemoteJwksSource(uri, exchange, JwksSettings.fromDefaults(clock, requestTimeout, maximumResponseBytes), staleKeys);
+		}
+	}
+
 	@NonNull
 	private final URI uri;
 	@NonNull
@@ -120,10 +141,15 @@ public final class RemoteJwksSource implements JwksSource {
 	RemoteJwksSource(@NonNull URI uri,
 												 @NonNull HttpExchange httpExchange,
 												 @NonNull JwksSettings settings) {
+		this(uri, httpExchange, settings, RemoteKeySourceAccess.StaleKeys.DEFAULT);
+	}
+
+	private RemoteJwksSource(@NonNull URI uri, @NonNull HttpExchange httpExchange, @NonNull JwksSettings settings,
+			RemoteKeySourceAccess.@NonNull StaleKeys staleKeys) {
 		this.uri = requireNonNull(uri);
 		this.httpExchange = requireNonNull(httpExchange);
 		this.settings = requireNonNull(settings);
-		this.cache = new JwksCache(uri, httpExchange, settings);
+		this.cache = new JwksCache(uri, httpExchange, settings, null, staleKeys);
 	}
 
 	/**
@@ -141,23 +167,53 @@ public final class RemoteJwksSource implements JwksSource {
 		return new Builder(uri);
 	}
 
-	void warmUp(java.util.function.@NonNull LongSupplier remainingNanos) {
-		this.cache.warmUp(Deadline.fromNow(Duration.ofNanos(Math.max(0, remainingNanos.getAsLong()))));
+	/**
+	 * Warms up for a component that verifies one or more kinds of token, such as ID tokens and signed UserInfo.
+	 *
+	 * @param uses           the effective algorithm set of each kind; the key set needs a key for each
+	 * @param remainingNanos the component's remaining budget
+	 * @throws JwksUnavailableException as {@link #warmUp()} does
+	 */
+	void warmUp(@NonNull List<@NonNull Set<@NonNull JwsAlgorithm>> uses,
+							@NonNull LongSupplier remainingNanos) {
+		this.cache.warmUp(keys -> uses.stream().allMatch(allowed -> KeySelector.anyFits(keys, allowed)),
+				deadline(remainingNanos));
 	}
 
 	/**
-	 * Fetches the key set now, unless a fresh one is cached (even one with no usable key), so the first validation
+	 * Fetches the key set unless one is cached that may still answer, fresh or expired within the maximum staleness.
+	 *
+	 * @param remainingNanos the caller's remaining budget
+	 * @throws JwksUnavailableException if there is none, and the fetch failed or was held back
+	 */
+	void requireKeySet(@NonNull LongSupplier remainingNanos) {
+		this.cache.requireKeySet(deadline(remainingNanos));
+	}
+
+	@NonNull
+	private static Deadline deadline(@NonNull LongSupplier remainingNanos) {
+		return Deadline.fromNow(Duration.ofNanos(Math.max(0, remainingNanos.getAsLong())));
+	}
+
+	/**
+	 * Fetches the key set now, unless a fresh one with a usable key is cached, so the first validation
 	 * does not wait for it. It waits for a fetch another caller already started instead of starting its own. It
 	 * follows the backoff after a failure, throwing that failure without sending a request, and the limit of two
-	 * requests per cooldown, but not the unknown-key cooldown, which it neither waits for nor starts. It waits at most
-	 * the request timeout.
+	 * requests per cooldown. It waits at most the request timeout.
+	 * <p>
+	 * It fails when every key in the key set was skipped. Such a key set stays cached, and calling this method again
+	 * refreshes it early at most once per unknown-key refresh cooldown, like a token with an unknown key. A usable key
+	 * need not suit the algorithms your validator allows. {@code JwtAccessTokenValidator.warmUp()} and
+	 * {@code OidcClient.warmUp()} check that too.
 	 *
 	 * @throws JwksUnavailableException if the fetch failed, a recent failure or the request limit held it
-	 *                                           back, or the wait ended, even when an expired key set is still cached
+	 *                                           back, or the wait ended, even when an expired key set is still cached;
+	 *                                           with {@link JwksUnavailableException.Reason#NO_USABLE_KEY} if the key
+	 *                                           set has no usable key
 	 * @since 1.0.0
 	 */
 	public void warmUp() {
-		this.cache.warmUp(Deadline.fromNow(this.settings.requestTimeout()));
+		this.cache.warmUp(keys -> !keys.isEmpty(), Deadline.fromNow(this.settings.requestTimeout()));
 	}
 
 	/**
@@ -180,12 +236,15 @@ public final class RemoteJwksSource implements JwksSource {
 	 */
 	@NonNull
 	KeySelection select(@NonNull KeyQuery query) {
-		return select(query, Deadline.fromNow(this.settings.requestTimeout()));
+		return this.cache.select(query, Deadline.fromNow(this.settings.requestTimeout()));
 	}
 
 	/**
 	 * Selects the key for {@code query} within {@code deadline}: the form a caller with its own budget uses. A fetch
-	 * this call leads that its deadline ends counts as a failed fetch, like any other timeout.
+	 * this call leads that its deadline ends counts as a failed fetch, like any other timeout. If an expired key set
+	 * already answers the call, such a fetch gets at most half of the remaining time. Both apply to sources with the
+	 * default policy for expired keys only: the issuer's sources for identity providers judge a timeout by the time that
+	 * the fetch had, and limit each fetch themselves.
 	 *
 	 * @param query    the token's algorithm, key ID and effective algorithm set
 	 * @param deadline the caller's deadline, which bounds any fetch or wait
@@ -195,7 +254,7 @@ public final class RemoteJwksSource implements JwksSource {
 	@NonNull
 	KeySelection select(@NonNull KeyQuery query,
 											@NonNull Deadline deadline) {
-		return this.cache.select(query, deadline);
+		return this.cache.selectWithin(query, deadline);
 	}
 
 	/**
@@ -427,7 +486,7 @@ public final class RemoteJwksSource implements JwksSource {
 		/**
 		 * Sets the largest key set response body accepted, in bytes.
 		 *
-		 * @param maximumResponseBytes from 16 KiB to 4 MiB; {@code null} restores the default, 256 KiB
+		 * @param maximumResponseBytes from 16 KiB to 4 MiB; {@code null} restores the default, 1 MiB
 		 * @return this builder
 		 * @since 1.0.0
 		 */
@@ -440,7 +499,7 @@ public final class RemoteJwksSource implements JwksSource {
 		/**
 		 * Sets the most keys a key set may hold, counting every element of its {@code keys} array, usable or not.
 		 *
-		 * @param maximumKeys from 1 to 1,000; {@code null} restores the default, 100
+		 * @param maximumKeys from 1 to 1,000; {@code null} restores the default, 500
 		 * @return this builder
 		 * @since 1.0.0
 		 */

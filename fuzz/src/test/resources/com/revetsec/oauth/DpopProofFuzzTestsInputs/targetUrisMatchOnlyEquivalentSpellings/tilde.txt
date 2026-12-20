@@ -1,0 +1,2 @@
+/%7Ea
+https://api.example.com/~a

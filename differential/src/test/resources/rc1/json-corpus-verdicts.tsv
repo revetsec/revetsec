@@ -26,8 +26,8 @@ i_string_inverted_surrogates_U+1D11E.json	false	true	UNICODE_SCALAR_MODEL
 i_string_iso_latin_1.json	false	false	AGREE
 i_string_lone_second_surrogate.json	false	true	UNICODE_SCALAR_MODEL
 i_string_lone_utf8_continuation_byte.json	false	false	AGREE
-i_string_not_in_unicode_range.json	false	true	STRICT_UTF8_PROFILE
-i_string_overlong_sequence_2_bytes.json	false	true	STRICT_UTF8_PROFILE
+i_string_not_in_unicode_range.json	false	false	AGREE
+i_string_overlong_sequence_2_bytes.json	false	false	AGREE
 i_string_overlong_sequence_6_bytes.json	false	false	AGREE
 i_string_overlong_sequence_6_bytes_null.json	false	false	AGREE
 i_string_truncated-utf-8.json	false	false	AGREE

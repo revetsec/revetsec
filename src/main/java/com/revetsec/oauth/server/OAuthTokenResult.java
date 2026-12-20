@@ -61,6 +61,8 @@ public abstract sealed class OAuthTokenResult permits OAuthTokenResult.Succeeded
 		private final @NonNull OAuthServerResponse response;
 		private Rejected(OAuthServerException.@NonNull Reason reason, @NonNull OAuthServerResponse response) { this.reason=reason; this.response=response; }
 		/** Returns the fixed issuer rejection reason, not an external error string.
+		 * It can say more than {@link #getResponse()} does, for example that a refresh token was reused. Do not return
+		 * it to the client.
 		 * @return fixed reason
 		 * @since 1.0.0
 		 */

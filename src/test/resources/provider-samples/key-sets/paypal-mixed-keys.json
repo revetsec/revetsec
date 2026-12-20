@@ -1,0 +1,50 @@
+{
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "keys": [
+        {
+          "kty": "RSA",
+          "alg": "RS256",
+          "use": "sig",
+          "kid": "sample-rs256-zero",
+          "n": "AONTWRVxcJvuRLFJlltHebP3_znofZ2yZlOqzzZaPMJNtoRKkP9tbwgkfHDgP23DQh0DsGPAqK81Yq5qyaeccpYBqQOUence5dHhDxUjg8NxLeG0PlfNKPlLyp1ov_Ze7PGfPO_1Nl_1fJNq2xYUEJxUgWI-zB2KslN3piDMiyeA3eVQuCcmUtyBJaIF3RgMqnsNJgTIhSVTPje_wgsVOS3c946FSXi26Q7gEuf6PaYWFcEQK1HBfzgEGx9VAIlnKP0oHcaN9aeLSMO6RVKollHf-jzpZ0XDBM07loyS_FjXQ0-F4ctCJFAUHKxhjjUwfissZkk2BKxlYWXS_hoPBvE",
+          "e": "AQAB"
+        },
+        {
+          "kty": "RSA",
+          "alg": "RS256",
+          "e": "AQAB",
+          "use": "sig",
+          "kid": "sample-rs256",
+          "n": "tnAHDhrvFJmBe1ZQwafd-3D8t_LRIXMb7peCdu1e1NEF3y7UQbUsqdj_RqPRdnVJWFjfnlLyUqMuGmRd0UHRnzXNskjZJw-OIqL3IqqmdcjymQ0-GRWTwN_TSQFHBKtFBmM0elV-X5f4Zagx0-285gk5Y8Awopt7sRuwPM-F_NbdRcygJ_ZHn49HaZY3gaD2MfXCtDq3advS98_OyVHrWfiLshbGZzOQW9-szFreTVTDm_F9hwz51z3sJ3T29qNDRbTu8eFTA-ZrdDfzDZJ1ByQVcX87YhseTPRu_MH0ztNawKyEfpBe1kilcjz6N8uSGPaidKQeim2X-Uyb2p4YPw"
+        },
+        {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "bAuqmiarMdejMuTwj5CgAxUyH1pXkKkm-gebc2IXBTo",
+          "y": "g0BDf54n7xqhF0Z8XfTarFH-zJNsAwVCBIChQ5X8V9c",
+          "kid": "sample-ec",
+          "acr": ["client"]
+        },
+        {"kty": "OKP", "crv": "X25519", "x": "WaOc4P3nXPErbrbcpvX0poMsYJJ6itJ3rciSuwV8WPg", "kid": "sample-x25519"},
+        {
+          "kty": "RSA",
+          "alg": "PS256",
+          "use": "sig",
+          "kid": "sample-ps256-zero",
+          "n": "AM0XNALqWrQGZPlf0BwTM5m862ToMOJEm6ycJvNv0UYPoJOmnDaQQ5CTNdGSJbVfBup2_KzskjXmQa9tZVrfnPhYk99MnBIBjmGECGn2rwtb-9pl3qzWjjCd4vS66Abrg8GGKeNhxcv3W2itzYmtAqgryIgGkNIEs5zZJTz7Pjo-9zxH108HKQWndr1Cw_Zckz8nA5agFulvyGSlY8QtQxWFro_SIdI0-dqTHqIGcIUIZjoRS-MeEGkiqSKSm7unzoPVAMRsTrlKhaUCTuYTkwXfyIS3rYiX-wTyZyBsSgHBWos7UB_-9OwIY83EDTQwL9ZHerVeTsrnJFUx63CqOQc",
+          "e": "AQAB"
+        }
+      ]
+    }
+  },
+  "tokens": [
+    {"kid": "sample-rs256-zero", "alg": "RS256", "key": "IDP_SIGNING_RSA_2048"},
+    {"kid": "sample-rs256", "alg": "RS256", "key": "SP_SIGNING_RSA_2048"},
+    {"kid": "sample-ec", "alg": "ES256", "key": "IDP_SIGNING_EC_P256"},
+    {"kid": "sample-ps256-zero", "alg": "PS256", "key": "SP_ENCRYPTION_RSA_2048"}
+  ],
+  "skipped": ["UNSUPPORTED_CURVE"]
+}

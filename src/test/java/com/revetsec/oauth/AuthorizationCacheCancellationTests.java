@@ -26,7 +26,7 @@ final class AuthorizationCacheCancellationTests extends DiscoveryCacheCancellati
         AuthorizationServerCache cache = new AuthorizationServerCache(server.getBaseUri(),
                 HttpExchange.fromHttpClient(TestTls.httpClient(), OutboundUriPolicy.defaultInstance(), false),
                 OutboundUriPolicy.defaultInstance(), false, Duration.ofSeconds(5), clock, OAuthObserver.disabledInstance(),
-                Duration.ofSeconds(1), Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ofSeconds(30));
+                Duration.ofSeconds(1), Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ofSeconds(30), Duration.ofHours(12));
         return cache::get;
     }
     @Override protected @NonNull String metadataPath() { return "/.well-known/oauth-authorization-server"; }

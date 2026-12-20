@@ -92,6 +92,48 @@ public final class WebAuthnFuzzTests {
                     () -> WebAuthnNoneAttestation.parse(value)));
     }
 
+    /** An import may only reorder the members of a stored key; everything else about it stays as it is or is refused.
+     * @since 1.2.0
+     */
+    @FuzzTest(maxDuration = "5m")
+    public void importedKeyMembersAreOnlyReordered(byte @NonNull [] input) throws Exception {
+        try {
+            byte[] canonical = WebAuthnCoseKey.canonical(input);
+            byte[] before = input.clone(), after = canonical.clone();
+            Arrays.sort(before);
+            Arrays.sort(after);
+            Assertions.assertArrayEquals(before, after);
+            Assertions.assertArrayEquals(canonical, WebAuthnCoseKey.canonical(canonical));
+        } catch (WebAuthnCborException rejected) {
+            fixed(rejected);
+            fixed(Assertions.assertThrows(WebAuthnCborException.class, () -> WebAuthnCoseKey.parse(input)));
+        }
+
+        byte[] x = new byte[35];
+        x[0] = 0x21; x[1] = 0x58; x[2] = 32;
+        for (int i = 3; i < x.length; i++) x[i] = (byte) unsigned(input, i + 2);
+        List<byte[]> members = List.of(new byte[] {1, 1}, new byte[] {3, 0x27}, new byte[] {0x20, 6}, x);
+        List<byte[]> order = new ArrayList<>(members);
+        for (int i = order.size() - 1; i > 0; i--) java.util.Collections.swap(order, i, unsigned(input, i) % (i + 1));
+        byte[] stored = map(order);
+        byte[] expected = map(members);
+        Assertions.assertArrayEquals(expected, WebAuthnCoseKey.canonical(stored));
+        if (!Arrays.equals(expected, stored)) // A browser still has to send the canonical order.
+            fixed(Assertions.assertThrows(WebAuthnCborException.class, () -> WebAuthnCoseKey.parse(stored)));
+        List<byte[]> repeated = new ArrayList<>(order);
+        repeated.add(order.get(unsigned(input, 4) % order.size()));
+        for (byte[] value : List.of(map(repeated), Arrays.copyOf(stored, stored.length - 1),
+                Arrays.copyOf(stored, stored.length + 1)))
+            fixed(Assertions.assertThrows(WebAuthnCborException.class, () -> WebAuthnCoseKey.canonical(value)));
+    }
+
+    private static byte @NonNull [] map(@NonNull List<byte @NonNull []> members) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(0xa0 | members.size());
+        members.forEach(out::writeBytes);
+        return out.toByteArray();
+    }
+
     /** Gate 25: origin, type, challenge and cross-origin binding survive arbitrary challenge bytes. */
     @FuzzTest(maxDuration = "5m")
     public void clientDataBindsTheExactBrowserContext(byte @NonNull [] input) throws Exception {

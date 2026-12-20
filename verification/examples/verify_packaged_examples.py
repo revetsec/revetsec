@@ -33,6 +33,9 @@ except ModuleNotFoundError:  # Also support importing the builder from repositor
 
 ROOT = Path(__file__).resolve().parents[2]
 PINS = json.loads((ROOT / "examples/pins.json").read_text())
+# The files that decide what each pinned source builds. Examples use core's test kit in their tests.
+ARTIFACT_PATHS = {"core": ["pom.xml", "src/main", "testkit/pom.xml", "testkit/src/main"],
+                  "adapter": ["pom.xml", "src/main"]}
 
 
 def sha(path):
@@ -103,9 +106,9 @@ def main():
             raise RuntimeError(label.capitalize() + " source must match its exact revision")
         # Docs, examples and CI can evolve without changing the pinned library artifact.
         subprocess.run(["git", "-C", str(source), "diff", "--exit-code", revision,
-                        "--", "pom.xml", "src/main"], check=True, stdout=subprocess.DEVNULL)
+                        "--", *ARTIFACT_PATHS[label]], check=True, stdout=subprocess.DEVNULL)
         untracked = subprocess.check_output(["git", "-C", str(source), "ls-files", "--others",
-                                             "--exclude-standard", "--", "src/main"], text=True)
+                                             "--exclude-standard", "--", *ARTIFACT_PATHS[label]], text=True)
         if untracked.strip():
             raise RuntimeError("Untracked library source does not match the selected artifact pin")
         destination = args.work / label
@@ -132,6 +135,8 @@ def main():
     framework_path.mkdir(parents=True, exist_ok=True)
     shutil.copy2(framework_jar, framework_path / "soklet-4.0.0.jar")
     shutil.copy2(framework_pom, framework_path / "soklet-4.0.0.pom")
+    # The examples' tests use the kit built from the same core source.
+    run("testkit-install", command + ["-f", "testkit/pom.xml", "-DskipTests", "clean", "install"], core)
     # Use the selected core build for both the pinned adapter tests and the examples.
     core_version = artifact_names.project_version(core / "pom.xml")
     command += ["-Drevetsec.version=" + core_version]

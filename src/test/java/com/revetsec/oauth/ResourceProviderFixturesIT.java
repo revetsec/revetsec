@@ -137,7 +137,7 @@ final class ResourceProviderFixturesIT implements AutoCloseable {
 			this.container.start();
 			if (node) {
 				var version = this.container.execInContainer("node", "-p", "require('/app/node_modules/oidc-provider/package.json').version");
-				assertEquals(0, version.getExitCode()); assertEquals("9.12.2", version.getStdout().trim());
+				assertEquals(0, version.getExitCode()); assertEquals("9.16.0", version.getStdout().trim());
 			}
 			assertEquals("127.0.0.1", requireNonNull(this.container.getContainerInfo().getNetworkSettings().getPorts()
 					.getBindings().get(new ExposedPort(innerPort)))[0].getHostIp());

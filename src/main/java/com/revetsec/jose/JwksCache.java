@@ -16,7 +16,7 @@
 
 package com.revetsec.jose;
 
-import com.revetsec.ErrorCategory;
+import com.revetsec.internal.jwks.RemoteKeySourceAccess.StaleKeys;
 import com.revetsec.internal.Limits;
 import com.revetsec.internal.ObserverDispatch;
 import com.revetsec.internal.http.CacheLifetime;
@@ -33,7 +33,9 @@ import com.revetsec.internal.jose.KeyQuery;
 import com.revetsec.internal.jose.KeySelection;
 import com.revetsec.internal.jose.KeySelector;
 import com.revetsec.internal.jose.ParsedJwks;
+import com.revetsec.internal.jose.TooManyKeysFailure;
 import com.revetsec.internal.jose.VerificationKey;
+import com.revetsec.jose.JwksUnavailableException.Reason;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -53,6 +55,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static java.util.Objects.requireNonNull;
 
@@ -66,7 +70,7 @@ import static java.util.Objects.requireNonNull;
  * Everything else is guarded by {@link #lock}: the fetch in progress (the flight);
  * the start of the last unknown-key refetch that sent its request (the cooldown mark); the starts of the last two
  * attempts of any kind (the ceiling); and the negative cache (when the last failure happened, the consecutive failure
- * count, the current backoff step and the failure's category). The lock is never held while an observer runs, while
+ * count, the current backoff step and the failure's reason). The lock is never held while an observer runs, while
  * waiting for a flight, or during the exchange. Instants come from the injected {@link java.time.Clock}; deadlines and
  * elapsed times from {@link System#nanoTime()}.
  * <p>
@@ -77,9 +81,10 @@ import static java.util.Objects.requireNonNull;
  * anything.
  * <p>
  * <strong>Triggers</strong> for a call that finds no answer in a fresh snapshot: {@code FIRST_USE} (no snapshot),
- * {@code EXPIRED} (a snapshot that is not fresh), {@code UNKNOWN_KID} (a fresh snapshot with no key for the query:
- * only {@link KeySelection.Kind#UNKNOWN} ever leads to a fetch) and {@code WARM_UP}. Under the lock, the trigger is
- * taken from the snapshot as it is then, and the first matching rule decides:
+ * {@code EXPIRED} (a snapshot that is not fresh) and {@code UNKNOWN_KID} (a fresh snapshot with no key for the query:
+ * only {@link KeySelection.Kind#UNKNOWN} ever leads to a fetch). Under the lock, the trigger is
+ * taken from the snapshot as it is then, and the first matching rule decides. A warm-up follows the same rules: a
+ * fresh snapshot with no key its caller can use is an {@code UNKNOWN_KID} for it, and it is never served stale:
  * <ol>
  *   <li>the snapshot changed since the caller read it, because another caller's fetch completed in between, and is
  *   fresh: the caller rechecks against it and never fetches, so a key still missing is final for the call;</li>
@@ -88,19 +93,24 @@ import static java.util.Objects.requireNonNull;
  *   leader's exchange could take plus one more request timeout is overdue: it is taken as cut short (below), its
  *   waiters decide again, and the caller goes on to the next rule;</li>
  *   <li>the backoff applies: no request; an {@code EXPIRED} caller whose usable snapshot holds its key is served stale,
- *   and every other caller gets the remembered failure's category and transience, with no cause;</li>
+ *   and every other caller gets the remembered failure's reason and transience, with no cause;</li>
  *   <li>an {@code UNKNOWN_KID} caller inside the unknown-key cooldown: no request, and no key;</li>
  *   <li>two attempts started within the last cooldown (the ceiling): no request; an {@code EXPIRED} caller is served
  *   stale if it can be, an {@code UNKNOWN_KID} caller gets no key, and every other caller a transient
- *   {@link ErrorCategory#TRANSPORT} failure with no cause. {@link RemoteJwksSource.Builder#build()} keeps the
+ *   {@link Reason#ATTEMPT_LIMIT} failure with no cause. {@link RemoteJwksSource.Builder#build()} keeps the
  *   cooldown within the minimum time to live, so a success leaves a snapshot fresh, and a failure starts a backoff,
  *   for at least one cooldown: unless a flight was cut short, a fresh snapshot or rules 1 to 4 answer every call that
  *   the ceiling would hold back, and it never binds;</li>
  *   <li>otherwise the caller leads: unless its deadline is already spent or its thread interrupted (then it fails
- *   with {@link ErrorCategory#TRANSPORT}, and nothing is sent or counted), it starts a flight, records the attempt
+ *   with {@link Reason#NETWORK_FAILURE} or {@link Reason#INTERRUPTED}, and nothing is sent or counted), it starts a flight, records the attempt
  *   and, for {@code UNKNOWN_KID}, the cooldown mark, and fetches on its own thread.</li>
  * </ol>
  * Rules 3 to 5 report {@link JoseObserver#didSuppressJwksFetch(URI, Duration)} on every such call.
+ * <p>
+ * <strong>Keys of other sites.</strong> An OAuth issuer uses the cache for keys of its clients and of identity providers,
+ * with a stricter {@link StaleKeys} policy. {@code NEVER} serves nothing stale. With {@code TEMPORARY_FAILURES_ONLY}, a
+ * caller in rule 2 waits for the flight, and stale keys answer only after a transient failure, so not in rule 5. Any
+ * other failure ends the staleness of the key set at hand: it answers until it expires, and never after that.
  * <p>
  * <strong>Flights.</strong> The leader runs one exchange (profile {@code JWKS}, the caller's deadline), parses the
  * body through {@link JwksParser} and computes the time to live through {@link CacheLifetime}. In a {@code finally},
@@ -156,6 +166,7 @@ final class JwksCache {
 	private final HttpExchangeRequest request;
 	@NonNull
 	private final Duration backoffCap;
+	private final @NonNull StaleKeys staleKeys;
 
 	/**
 	 * Guards every field below except {@link #snapshot}, which is written only while it is held.
@@ -203,6 +214,11 @@ final class JwksCache {
 	@Nullable
 	private Failure lastFailure;
 
+	// Guarded by lock: the key set at hand when a refresh failed for good, for a key source that an issuer manages. It
+	// still answers until it expires, and never after that.
+	@Nullable
+	private Snapshot contradicted;
+
 	// Guarded by lock: how many callers are waiting for a flight another caller leads.
 	private int waiterCount;
 
@@ -223,7 +239,13 @@ final class JwksCache {
 			@NonNull HttpExchange httpExchange,
 			@NonNull JwksSettings settings,
 			@Nullable Condition waitersChanged) {
+		this(uri, httpExchange, settings, waitersChanged, StaleKeys.DEFAULT);
+	}
+
+	JwksCache(@NonNull URI uri, @NonNull HttpExchange httpExchange, @NonNull JwksSettings settings,
+			@Nullable Condition waitersChanged, @NonNull StaleKeys staleKeys) {
 		requireNonNull(uri);
+		this.staleKeys = requireNonNull(staleKeys);
 		this.reportedUri = cut(uri);
 		this.httpExchange = requireNonNull(httpExchange);
 		this.settings = requireNonNull(settings);
@@ -246,6 +268,72 @@ final class JwksCache {
 	KeySelection select(@NonNull KeyQuery query,
 											@NonNull Deadline deadline) {
 		requireNonNull(query);
+		return requireNonNull(answer(new Request(keys -> KeySelector.select(keys, query), false, false), deadline));
+	}
+
+	/**
+	 * As {@link #select(KeyQuery, Deadline)}, for a caller that still has work to do within {@code deadline}. When an
+	 * expired key set already answers the call, a refresh that this call leads gets at most half of the remaining time,
+	 * so an endpoint that never answers leaves time for that work. This applies to {@link StaleKeys#DEFAULT} only.
+	 *
+	 * @param query    the token's algorithm, key ID and effective algorithm set
+	 * @param deadline the deadline of the caller's whole operation
+	 * @return the selection; {@link KeySelection.Kind#UNKNOWN} is final for this call
+	 * @throws JwksUnavailableException if no usable key set is available for this call
+	 */
+	@NonNull
+	KeySelection selectWithin(@NonNull KeyQuery query,
+														@NonNull Deadline deadline) {
+		requireNonNull(query);
+		return requireNonNull(answer(new Request(keys -> KeySelector.select(keys, query), false, true), deadline));
+	}
+
+	/**
+	 * Fetches the key set unless a fresh one that suits the caller is cached, and fails when the key set does not suit
+	 * it. It throws on a failed fetch even when an expired key set could still answer.
+	 *
+	 * @param suitable whether the keys of a key set include the ones the caller needs
+	 * @param deadline this call's deadline
+	 * @throws JwksUnavailableException if the fetch failed or was suppressed, or with {@link Reason#NO_USABLE_KEY} if the
+	 *                                  key set does not suit the caller
+	 */
+	void warmUp(@NonNull Predicate<@NonNull List<@NonNull VerificationKey>> suitable,
+							@NonNull Deadline deadline) {
+		requireNonNull(suitable);
+
+		if (answer(new Request(keys -> suitable.test(keys) ? null : KeySelection.fromKind(KeySelection.Kind.UNKNOWN), true, false),
+				deadline) != null)
+			throw JwksUnavailableException.fromReason(Reason.NO_USABLE_KEY, false, null);
+	}
+
+	/**
+	 * Fetches the key set unless one is cached that may still answer, fresh or expired within the maximum staleness.
+	 *
+	 * @param deadline this call's deadline
+	 * @throws JwksUnavailableException if no key set is cached that may answer, and the fetch failed or was suppressed
+	 */
+	void requireKeySet(@NonNull Deadline deadline) {
+		requireNonNull(deadline);
+		Instant sampled = this.settings.clock().instant();
+		this.lock.lock();
+		try {
+			Instant now = orderedClockSample(sampled);
+			@Nullable Snapshot current = observeClock(now);
+			if (current != null && mayAnswer(current, now))
+				return;
+		} finally {
+			this.lock.unlock();
+		}
+
+		warmUp(keys -> true, deadline);
+	}
+
+	/**
+	 * Answers from a fresh snapshot, or takes the slow path.
+	 */
+	@Nullable
+	private KeySelection answer(@NonNull Request request,
+															@NonNull Deadline deadline) {
 		requireNonNull(deadline);
 
 		@Nullable Snapshot observed = this.snapshot;
@@ -256,40 +344,22 @@ final class JwksCache {
 			Instant now = orderedClockSample(sampled);
 			current = observeClock(now);
 			if (current != null && current.isFresh(now)) {
-				KeySelection selection = KeySelector.select(current.keys(), query);
-				if (current != observed || selection.getKind() != KeySelection.Kind.UNKNOWN)
+				@Nullable KeySelection selection = request.select(current.keys());
+				if (current != observed || isFinal(selection))
 					return selection;
 			}
 		} finally {
 			this.lock.unlock();
 		}
 
-		return requireNonNull(resolve(query, deadline, observed));
+		return resolve(request, deadline, observed);
 	}
 
 	/**
-	 * Fetches the key set unless a fresh one is cached (even an empty one); respects the backoff and the ceiling,
-	 * ignores the unknown-key cooldown, and throws on failure even when an expired key set could still answer.
-	 *
-	 * @param deadline this call's deadline
-	 * @throws JwksUnavailableException if the fetch failed or was suppressed
+	 * Whether a selection from a fresh snapshot settles the call, so that it never refreshes the key set.
 	 */
-	void warmUp(@NonNull Deadline deadline) {
-		requireNonNull(deadline);
-		@Nullable Snapshot observed = this.snapshot;
-		Instant sampled = this.settings.clock().instant();
-		@Nullable Snapshot current;
-		this.lock.lock();
-		try {
-			Instant now = orderedClockSample(sampled);
-			current = observeClock(now);
-			if (current != null && current.isFresh(now))
-				return;
-		} finally {
-			this.lock.unlock();
-		}
-
-		resolve(null, deadline, observed);
+	private static boolean isFinal(@Nullable KeySelection selection) {
+		return selection == null || selection.getKind() != KeySelection.Kind.UNKNOWN;
 	}
 
 	// Called under lock. An earlier caller can sample before another caller advances lastClock, then acquire
@@ -308,11 +378,11 @@ final class JwksCache {
 		return this.snapshot;
 	}
 
-	private @Nullable KeySelection currentStaleSelection(@Nullable KeyQuery query) {
+	private @Nullable KeySelection currentStaleSelection(@NonNull Request request) {
 		this.lock.lock();
 		try {
 			Instant now = this.settings.clock().instant();
-			return staleSelection(observeClock(now), query, now);
+			return staleSelection(observeClock(now), request, now);
 		} finally {
 			this.lock.unlock();
 		}
@@ -362,16 +432,16 @@ final class JwksCache {
 	/**
 	 * The slow path: decide under the lock, then act outside it, until the call has its answer.
 	 *
-	 * @param query    the query, or {@code null} for {@link #warmUp(Deadline)}
+	 * @param request  what the call wants from the key set
 	 * @param observed the snapshot the call read before it took this path, or {@code null} if there was none
-	 * @return the selection, or {@code null} for a warm-up
+	 * @return the selection, or {@code null} for a warm-up that the key set suits
 	 */
 	@Nullable
-	private KeySelection resolve(@Nullable KeyQuery query,
+	private KeySelection resolve(@NonNull Request request,
 															 @NonNull Deadline deadline,
 															 @Nullable Snapshot observed) {
 		while (true) {
-			Decision decision = decide(query, deadline, observed);
+			Decision decision = decide(request, deadline, observed);
 
 			switch (decision.action) {
 				case ANSWER -> {
@@ -389,18 +459,18 @@ final class JwksCache {
 				}
 				case REFUSE -> throw requireNonNull(decision.failure).toException();
 				case LEAD -> {
-					return lead(query, requireNonNull(decision.flight), decision.trigger, deadline);
+					return lead(request, requireNonNull(decision.flight), decision.trigger, deadline);
 				}
 				case JOIN -> {
 					FlightResult result = await(requireNonNull(decision.flight), deadline);
 
 					switch (result.outcome) {
 						case SUCCEEDED -> {
-							return query == null ? null : KeySelector.select(requireNonNull(result.snapshot).keys(), query);
+							return request.select(requireNonNull(result.snapshot).keys());
 						}
 						case FAILED -> {
-							@Nullable KeySelection stale = decision.trigger == Trigger.EXPIRED
-									? currentStaleSelection(query) : null;
+							@Nullable KeySelection stale = decision.trigger == Trigger.EXPIRED && mayUseStale(requireNonNull(result.failure))
+									? currentStaleSelection(request) : null;
 
 							if (stale != null)
 								return stale;
@@ -423,7 +493,7 @@ final class JwksCache {
 	 *                 replaces it, so it stays the call's reference while the call decides again
 	 */
 	@NonNull
-	private Decision decide(@Nullable KeyQuery query,
+	private Decision decide(@NonNull Request request,
 													@NonNull Deadline deadline,
 													@Nullable Snapshot observed) {
 		this.lock.lock();
@@ -436,30 +506,25 @@ final class JwksCache {
 			// snapshot and never fetches, so a key still missing from it is final for the call, as if it had joined that
 			// fetch. A snapshot that is not fresh (a clock moved during the fetch) is decided on by the rules below.
 			if (current != observed && current != null && current.isFresh(now))
-				return Decision.answer(query == null ? null : KeySelector.select(current.keys(), query));
+				return Decision.answer(request.select(current.keys()));
 
 			Trigger trigger;
 
 			// Otherwise the call decides on the snapshot as it is now.
-			if (query == null) {
-				if (current != null && current.isFresh(now))
-					return Decision.answer(null);
-
-				trigger = Trigger.WARM_UP;
-			} else if (current == null) {
+			if (current == null) {
 				trigger = Trigger.FIRST_USE;
 			} else if (!current.isFresh(now)) {
 				trigger = Trigger.EXPIRED;
 			} else {
-				KeySelection selection = KeySelector.select(current.keys(), query);
+				@Nullable KeySelection selection = request.select(current.keys());
 
-				if (selection.getKind() != KeySelection.Kind.UNKNOWN)
+				if (isFinal(selection))
 					return Decision.answer(selection);
 
 				trigger = Trigger.UNKNOWN_KID;
 			}
 
-			@Nullable KeySelection stale = trigger == Trigger.EXPIRED ? staleSelection(current, query, now) : null;
+			@Nullable KeySelection stale = trigger == Trigger.EXPIRED ? staleSelection(current, request, now) : null;
 
 			// Rule 2: join the flight in progress, unless stale keys answer at once. A flight its leader can no longer
 			// publish (a VirtualMachineError can stop a leader before its finally runs) would otherwise hold every later
@@ -475,7 +540,8 @@ final class JwksCache {
 			}
 
 			if (inProgress != null) {
-				if (stale != null)
+				// Issuer requests wait for the outcome, which may invalidate the previous key set.
+				if (stale != null && this.staleKeys == StaleKeys.DEFAULT)
 					return Decision.answer(stale);
 
 				++this.waiterCount;
@@ -489,7 +555,7 @@ final class JwksCache {
 
 			if (failureStart != null && failure != null && applies(failureStart, this.backoff, now)) {
 				Duration untilNextAttempt = remaining(failureStart, this.backoff, now);
-				return stale != null ? Decision.suppress(stale, untilNextAttempt)
+				return stale != null && mayUseStale(failure) ? Decision.suppress(stale, untilNextAttempt)
 						: Decision.suppress(failure, untilNextAttempt);
 			}
 
@@ -508,22 +574,22 @@ final class JwksCache {
 			if (latest != null && earlier != null && applies(latest, cooldown, now) && applies(earlier, cooldown, now)) {
 				Duration untilNextAttempt = min(remaining(latest, cooldown, now), remaining(earlier, cooldown, now));
 
-				if (stale != null)
+				if (stale != null && this.staleKeys == StaleKeys.DEFAULT)
 					return Decision.suppress(stale, untilNextAttempt);
 
 				if (trigger == Trigger.UNKNOWN_KID)
 					return Decision.suppress(KeySelection.fromKind(KeySelection.Kind.UNKNOWN), untilNextAttempt);
 
-				return Decision.suppress(new Failure(ErrorCategory.TRANSPORT, true), untilNextAttempt);
+				return Decision.suppress(new Failure(Reason.ATTEMPT_LIMIT, true), untilNextAttempt);
 			}
 
 			// Rule 6: lead, unless the flight would be abandoned before its request anyway. Such a caller sends nothing,
 			// so it takes no cooldown mark and counts toward nothing.
 			if (deadline.isExpired())
-				return Decision.refuse(new Failure(ErrorCategory.TRANSPORT, true));
+				return Decision.refuse(new Failure(Reason.NETWORK_FAILURE, true));
 
 			if (Thread.currentThread().isInterrupted())
-				return Decision.refuse(new Failure(ErrorCategory.TRANSPORT, false));
+				return Decision.refuse(new Failure(Reason.INTERRUPTED, false));
 
 			// Everything this decision allocates comes before the field stores, so that as little as possible can fail
 			// between registering the flight and the leader's finally that publishes it.
@@ -549,9 +615,8 @@ final class JwksCache {
 	/**
 	 * Waits for another caller's flight within this caller's deadline.
 	 *
-	 * @throws JwksUnavailableException {@link ErrorCategory#TRANSPORT}: transient when the deadline ended,
-	 *                                           and not transient, with the interrupt flag set again, when
-	 *                                           interrupted
+	 * @throws JwksUnavailableException {@link Reason#NETWORK_FAILURE} when the deadline ended, or
+	 *                                  {@link Reason#INTERRUPTED}, with the interrupt flag set again
 	 */
 	@NonNull
 	private FlightResult await(@NonNull Flight joined,
@@ -560,9 +625,9 @@ final class JwksCache {
 			return joined.result.get(Math.max(0L, deadline.remainingNanos()), TimeUnit.NANOSECONDS);
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
-			throw JwksUnavailableException.fromCategory(ErrorCategory.TRANSPORT, false);
+			throw JwksUnavailableException.fromReason(Reason.INTERRUPTED, false, null);
 		} catch (TimeoutException e) {
-			throw JwksUnavailableException.fromCategory(ErrorCategory.TRANSPORT, true);
+			throw JwksUnavailableException.fromReason(Reason.NETWORK_FAILURE, true, null);
 		} catch (ExecutionException e) {
 			// A flight's future is only ever completed normally; were it not, deciding again is the safe answer.
 			return FlightResult.CUT_SHORT;
@@ -583,7 +648,7 @@ final class JwksCache {
 	 * fired, in that order.
 	 */
 	@Nullable
-	private KeySelection lead(@Nullable KeyQuery query,
+	private KeySelection lead(@NonNull Request request,
 														@NonNull Flight started,
 														@NonNull Trigger trigger,
 														@NonNull Deadline deadline) {
@@ -600,9 +665,16 @@ final class JwksCache {
 
 			ObserverDispatch.dispatch(observer, hook -> hook.willFetchJwks(this.reportedUri));
 
+			// An issuer-managed source limits each of its fetches itself, and judges a timeout by the time that fetch had. If
+			// half of the caller's time were withheld here, the caller's own earlier work would make a healthy site look slow.
+			boolean reserveTime = this.staleKeys == StaleKeys.DEFAULT && request.reservesTime() && trigger == Trigger.EXPIRED
+					&& currentStaleSelection(request) != null;
+			Deadline fetchDeadline = reserveTime
+					? deadline.boundedBy(Duration.ofNanos(Math.max(0L, deadline.remainingNanos() / 2))) : deadline;
+
 			// From here on the flight is an attempt: the exchange may send its request.
 			executed = true;
-			attempt = fetch(deadline);
+			attempt = fetch(fetchDeadline);
 		} finally {
 			publish(started, attempt, executed);
 		}
@@ -622,14 +694,14 @@ final class JwksCache {
 				ObserverDispatch.dispatch(observer, hook -> hook.didFetchJwks(this.reportedUri,
 						fetched.keys().size(), outcome.skips.size(), timeToLive, elapsed));
 
-				return query == null ? null : KeySelector.select(fetched.keys(), query);
+				return request.select(fetched.keys());
 			}
 			case FAILED -> {
 				Failure failure = requireNonNull(outcome.failure);
-				JwksUnavailableException exception = JwksUnavailableException.fromCategory(
-						failure.category, failure.transientFailure, outcome.cause);
-				@Nullable KeySelection stale = trigger == Trigger.EXPIRED
-						? currentStaleSelection(query) : null;
+				JwksUnavailableException exception = JwksUnavailableException.fromReason(
+						failure.reason, failure.transientFailure, outcome.cause);
+				@Nullable KeySelection stale = trigger == Trigger.EXPIRED && mayUseStale(failure)
+						? currentStaleSelection(request) : null;
 				ObserverDispatch.dispatch(observer, hook -> hook.didFailToFetchJwks(this.reportedUri, exception,
 						stale != null, elapsed));
 
@@ -640,8 +712,8 @@ final class JwksCache {
 			}
 			case INTERRUPTED -> {
 				// HttpExchange has already set the thread's interrupt flag again.
-				JwksUnavailableException exception = JwksUnavailableException.fromCategory(
-						ErrorCategory.TRANSPORT, false);
+				JwksUnavailableException exception = JwksUnavailableException.fromReason(
+						Reason.INTERRUPTED, false, null);
 				ObserverDispatch.dispatch(observer, hook -> hook.didFailToFetchJwks(this.reportedUri, exception,
 						false, elapsed));
 				throw exception;
@@ -652,7 +724,7 @@ final class JwksCache {
 	}
 
 	/**
-	 * Runs the exchange and reads the key set: a snapshot, a failure with its category and transience, or the
+	 * Runs the exchange and reads the key set: a snapshot, a failure with its reason and transience, or the
 	 * leader's interrupt. It never throws for anything the server sends.
 	 */
 	@NonNull
@@ -673,7 +745,7 @@ final class JwksCache {
 			boolean transientFailure = status == 429 || (status >= 500 && status <= 599);
 			@Nullable Duration retryAfter = status == 429 || status == 503
 					? RetryAfter.parse(response.headers(), receivedAt).orElse(null) : null;
-			return Fetch.failed(new Failure(ErrorCategory.REMOTE_ERROR, transientFailure), null, retryAfter);
+			return Fetch.failed(new Failure(Reason.ENDPOINT_ERROR, transientFailure), null, retryAfter);
 		}
 
 		ParsedJwks parsedJwks;
@@ -681,9 +753,11 @@ final class JwksCache {
 		try {
 			parsedJwks = JwksParser.parse(response.body(), this.settings.maximumResponseBytes(),
 					this.settings.maximumKeys());
+		} catch (TooManyKeysFailure e) {
+			return Fetch.failed(new Failure(Reason.TOO_MANY_KEYS, false), null, null);
 		} catch (JoseFailure | RuntimeException e) {
-			// A document failure, or anything unexpected in parsing (INV-G1): the response is malformed.
-			return Fetch.failed(new Failure(ErrorCategory.MALFORMED_INPUT, false), null, null);
+			// A document failure, or anything unexpected in parsing (INV-G1).
+			return Fetch.failed(new Failure(Reason.NOT_A_KEY_SET, false), null, null);
 		}
 
 		Duration timeToLive = CacheLifetime.timeToLive(response.headers(), receivedAt,
@@ -733,13 +807,19 @@ final class JwksCache {
 					Snapshot fetched = requireNonNull(fetch.snapshot);
 					@Nullable Snapshot existing = this.snapshot;
 
-					if (current || existing == null || !fetched.fetchedAt.isBefore(existing.fetchedAt))
+					// A superseded issuer fetch must never restore a snapshot discarded by a newer flight.
+					if (current || (this.staleKeys == StaleKeys.DEFAULT && (existing == null || !fetched.fetchedAt.isBefore(existing.fetchedAt))))
 						this.snapshot = fetched;
 
 					result = FlightResult.succeeded(fetched);
 				} else if (fetch != null && fetch.result == Fetch.Result.FAILED) {
 					Failure failure = requireNonNull(fetch.failure);
-					recordFailure(this.settings.clock().instant(), failure, fetch.retryAfter);
+					// Mark contradicted issuer keys under the publication lock. A later timeout must not revive them. They keep the
+					// lifetime they came with, so an unknown key ID in one request cannot end them for every other request.
+					if (current && this.staleKeys != StaleKeys.DEFAULT && !failure.transientFailure)
+						this.contradicted = this.snapshot;
+					if (current || this.staleKeys == StaleKeys.DEFAULT)
+						recordFailure(this.settings.clock().instant(), failure, fetch.retryAfter);
 					result = FlightResult.failed(failure);
 				}
 				// Otherwise cut short: the attempt and any cooldown mark stay, and there is no backoff step.
@@ -749,6 +829,11 @@ final class JwksCache {
 		} finally {
 			finished.result.complete(result);
 		}
+	}
+
+	private boolean mayUseStale(@NonNull Failure failure) {
+		return this.staleKeys == StaleKeys.DEFAULT
+				|| (this.staleKeys == StaleKeys.TEMPORARY_FAILURES_ONLY && failure.transientFailure);
 	}
 
 	/**
@@ -833,14 +918,20 @@ final class JwksCache {
 	 * key.
 	 */
 	@Nullable
-	private static KeySelection staleSelection(@Nullable Snapshot usable,
-																						 @Nullable KeyQuery query,
+	private KeySelection staleSelection(@Nullable Snapshot usable,
+																						 @NonNull Request request,
 																						 @NonNull Instant now) {
-		if (usable == null || query == null || !usable.isUsable(now))
+		if (this.staleKeys == StaleKeys.NEVER || usable == null || request.warmUp() || !mayAnswer(usable, now))
 			return null;
 
-		KeySelection selection = KeySelector.select(usable.keys(), query);
-		return selection.getKind() == KeySelection.Kind.FOUND ? selection : null;
+		@Nullable KeySelection selection = request.select(usable.keys());
+		return selection != null && selection.getKind() == KeySelection.Kind.FOUND ? selection : null;
+	}
+
+	// Called under lock. Whether a key set may answer at now, fresh or expired.
+	private boolean mayAnswer(@NonNull Snapshot snapshot,
+														@NonNull Instant now) {
+		return snapshot == this.contradicted ? snapshot.isFresh(now) : snapshot.isUsable(now);
 	}
 
 	/**
@@ -919,28 +1010,45 @@ final class JwksCache {
 	private enum Trigger {
 		FIRST_USE,
 		EXPIRED,
-		UNKNOWN_KID,
-		WARM_UP
+		UNKNOWN_KID
 	}
 
 	/**
-	 * A failure's category and transience, which every caller but the leader receives without a cause.
+	 * What a call wants from a key set: the key for a token, or for a warm-up, a key set that suits its caller.
+	 *
+	 * @param selector     reads a key set's keys: the selection for a token; for a warm-up, {@code null} if the keys suit
+	 *                     its caller and {@link KeySelection.Kind#UNKNOWN} otherwise
+	 * @param warmUp       whether the call is a warm-up, which an expired key set never answers
+	 * @param reservesTime whether the caller still has work to do within its deadline
+	 */
+	@Immutable
+	record Request(
+			@NonNull Function<@NonNull List<@NonNull VerificationKey>, @Nullable KeySelection> selector,
+			boolean warmUp,
+			boolean reservesTime) {
+		@Nullable KeySelection select(@NonNull List<@NonNull VerificationKey> keys) {
+			return this.selector.apply(keys);
+		}
+	}
+
+	/**
+	 * A failure's reason and transience, which every caller but the leader receives without a cause.
 	 */
 	@Immutable
 	private static final class Failure {
 		@NonNull
-		private final ErrorCategory category;
+		private final Reason reason;
 		private final boolean transientFailure;
 
-		private Failure(@NonNull ErrorCategory category,
+		private Failure(@NonNull Reason reason,
 										boolean transientFailure) {
-			this.category = category;
+			this.reason = reason;
 			this.transientFailure = transientFailure;
 		}
 
 		@NonNull
 		JwksUnavailableException toException() {
-			return JwksUnavailableException.fromCategory(this.category, this.transientFailure);
+			return JwksUnavailableException.fromReason(this.reason, this.transientFailure, null);
 		}
 	}
 
@@ -1135,21 +1243,22 @@ final class JwksCache {
 		}
 
 		/**
-		 * Maps an exchange failure to its category and transience (the M2 plan's table; G8-8, G8-9).
+		 * Maps an exchange failure to its reason and transience (the M2 plan's table; G8-8, G8-9).
 		 */
 		@NonNull
 		static Fetch fromExchangeFailure(@NonNull HttpExchangeException exception) {
 			return switch (exception.getKind()) {
 				case INTERRUPTED -> INTERRUPTED;
-				case TIMEOUT -> failed(new Failure(ErrorCategory.TRANSPORT, true), null, null);
-				case IO -> failed(new Failure(ErrorCategory.TRANSPORT, true),
+				case TIMEOUT -> failed(new Failure(Reason.NETWORK_FAILURE, true), null, null);
+				case IO -> failed(new Failure(Reason.NETWORK_FAILURE, true),
 						exception.getCause() instanceof IOException ioException ? ioException : null, null);
-				case REDIRECT -> failed(new Failure(ErrorCategory.REMOTE_ERROR, false), null, null);
-				case TOO_LARGE, CONTENT_ENCODING, FRAMING, MEDIA_TYPE ->
-						failed(new Failure(ErrorCategory.MALFORMED_INPUT, false), null, null);
+				case REDIRECT -> failed(new Failure(Reason.ENDPOINT_ERROR, false), null, null);
+				case TOO_LARGE -> failed(new Failure(Reason.RESPONSE_TOO_LARGE, false), null, null);
+				case MEDIA_TYPE -> failed(new Failure(Reason.UNEXPECTED_CONTENT_TYPE, false), null, null);
+				case CONTENT_ENCODING, FRAMING -> failed(new Failure(Reason.RESPONSE_MALFORMED, false), null, null);
 				// The URI was checked at build(), so URI_REJECTED is an unreachable backstop (G8-9).
 				case URI_REJECTED, DEFAULT_CLIENT_UNAVAILABLE, PINNED_TLS_UNAVAILABLE ->
-						failed(new Failure(ErrorCategory.CONFIGURATION, false), null, null);
+						failed(new Failure(Reason.HTTP_CLIENT_UNAVAILABLE, false), null, null);
 			};
 		}
 
@@ -1162,7 +1271,7 @@ final class JwksCache {
 	}
 
 	/**
-	 * What {@link #decide(KeyQuery, Deadline, Snapshot)} chose.
+	 * What {@link #decide(Request, Deadline, Snapshot)} chose.
 	 */
 	@Immutable
 	private static final class Decision {

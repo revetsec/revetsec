@@ -15,8 +15,8 @@
  */
 
 /**
- * OAuth 2.0 client flows and pure bearer presentation, challenge and protected-resource metadata helpers
- * (RFC 6749, RFC 7636, RFC 6750, RFC 9728). Resource-server validators are still being built.
+ * OAuth 2.0 client flows, access-token validators for APIs, and bearer, challenge and protected-resource metadata helpers
+ * (RFC 6749, RFC 7636, RFC 6750, RFC 7523, RFC 7662, RFC 8693, RFC 9068, RFC 9449, RFC 9728).
  * <p>
  * It depends only on {@code com.revetsec.jose}, {@code com.revetsec.json} and the root package.
  *

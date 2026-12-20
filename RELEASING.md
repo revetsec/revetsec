@@ -7,8 +7,8 @@ Maven waits for Central validation. Publish the validated deployment in the
 ## Prepare the release commits
 
 1. Set the project version and SCM tag in each Maven project you are releasing.
-   For a core release, update the store kit and its consumer to the same version,
-   and give the kit the core SCM tag. Update the example and verification inputs
+   For a core release, update the store kit, the test kit and their consumers to
+   the same version, and give both kits the core SCM tag. Update the example and verification inputs
    that refer to the old core version. When a new release line starts, update
    the supported versions in `SECURITY.md` and copy the file to the adapters.
 2. Set each released adapter's `revetsec.version` to the minimum published core
@@ -18,17 +18,17 @@ Maven waits for Central validation. Publish the validated deployment in the
    `.github/workflows/ci.yml` to the pushed commit for its minimum core version.
    Commit and push the adapters. Wait for CI on those release commits.
 4. From each repository being released, tag the tested commit and push the tag.
-   Core and the kit share one tag. Use `git tag -s` if you sign Git tags.
+   Core and its two kits share one tag. Use `git tag -s` if you sign Git tags.
 
 ```sh
 git status --short
-git tag -a v1.1.1 -m "Release 1.1.1"
-git push origin refs/tags/v1.1.1
+git tag -a v1.2.0 -m "Release 1.2.0"
+git push origin refs/tags/v1.2.0
 ```
 
 ## Set up Maven and signing
 
-Use Maven 3, Corretto 17 for core, the kit and the Servlet adapters, and
+Use Maven 3, Corretto 17 for core, its kits and the Servlet adapters, and
 Corretto 21 for the Soklet adapter. Point `REVETSEC_JAVADOC_HOME` at the
 Corretto 26 JDK used by CI. Make the release OpenPGP key available to your GPG
 agent. Maven signs with the selected key. If you have several keys, pass
@@ -49,7 +49,7 @@ takes them from the environment.
 
 ## Deploy and publish
 
-Build from clean checkouts of the tags. Use `git switch --detach v1.1.1` in
+Build from clean checkouts of the tags. Use `git switch --detach v1.2.0` in
 each checkout before building that release. In the commands below, `WS` is
 the directory containing the four sibling code checkouts. Use the same
 local Maven repository throughout if you set `-Dmaven.repo.local`.
@@ -63,13 +63,15 @@ mvn clean deploy -Prelease
 
 Publish core in the Central Portal before publishing anything that depends on it.
 Core's deploy lifecycle installs the artifact in the build's local Maven
-repository for the kit. From the same tagged checkout, run the kit deploy.
+repository for the store kit and the test kit. From the same tagged checkout,
+run both kit deploys.
 
 ```sh
 mvn -f store-conformance/pom.xml clean deploy -Prelease
+mvn -f testkit/pom.xml clean deploy -Prelease
 ```
 
-Open the kit's validated deployment in Central and publish it. For the
+Open each kit's validated deployment in Central and publish it. For the
 adapters, wait for their minimum core release to be available on Central.
 Extract that core release's Javadoc JAR so Maven can link to the exact core
 API. When deploying matching versions from sibling checkouts, use the JAR
@@ -78,7 +80,7 @@ version's Javadoc JAR from Central.
 
 ```sh
 CORE_JAVADOC_DIR=$(mktemp -d)
-unzip -q "$WS/revetsec/target/revetsec-1.1.1-javadoc.jar" -d "$CORE_JAVADOC_DIR"
+unzip -q "$WS/revetsec/target/revetsec-1.2.0-javadoc.jar" -d "$CORE_JAVADOC_DIR"
 test -s "$CORE_JAVADOC_DIR/element-list"
 
 # Run each command from the corresponding tagged checkout.

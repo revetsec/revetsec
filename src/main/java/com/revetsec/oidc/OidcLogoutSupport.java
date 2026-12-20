@@ -143,7 +143,7 @@ final class OidcLogoutSupport {
 					|| !Set.copyOf(claims.audiences()).equals(Set.copyOf(JsonFields.stringOrStringArray(original, "aud").orElseThrow(OidcLogoutSupport::invalid)))
 					|| !Objects.equals(current.getMembers().get("azp"), original.getMembers().get("azp"))
 					|| requireNonNull(claims.issuedAt()).isBefore(JsonFields.numericDate(original, "iat").orElseThrow(OidcLogoutSupport::invalid))) throw invalid();
-			if (current.getMembers().containsKey("auth_time") && !JsonFields.numericDate(current, "auth_time").equals(JsonFields.numericDate(original, "auth_time"))) throw invalid();
+			if (!OidcSessionReference.continuesAuthenticationTime(current, original)) throw invalid();
 			if (current.getMembers().containsKey("nonce") && !nonceMatches(reference, JsonFields.string(current, "nonce").orElseThrow(OidcLogoutSupport::invalid))) throw invalid();
 			if (current.getMembers().containsKey("sid")) JsonFields.string(current, "sid");
 		} catch (JsonFieldException failure) { throw invalid(); }

@@ -50,7 +50,12 @@
  *   provider installed last for serialized tests;</li>
  *   <li>{@link com.revetsec.testing.MlDsaTestProvider}: a test-only JCA provider, installed first for serialized
  *   tests, whose ML-DSA {@code KeyFactory} returns keys with another encoding, a {@code null} format or a throwing
- *   accessor, so re-encoding refusals run on every runtime.</li>
+ *   accessor, so re-encoding refusals run on every runtime;</li>
+ *   <li>{@link com.revetsec.testing.ProviderSamples}: the message shapes of real providers in
+ *   {@code src/test/resources/provider-samples/}, checked against their manifest and turned into one test each, with
+ *   {@link com.revetsec.testing.SampleObject} to read them;</li>
+ *   <li>{@link com.revetsec.testing.CannedHttpClient}: an {@code HttpClient} that returns prepared responses without
+ *   a network connection.</li>
  * </ul>
  * Test assertions never sleep. Servers release every wait when they close, and the only timed pacing is
  * {@code RawTlsServer}'s server-side trickle, which runs on the server's own scheduled executor.

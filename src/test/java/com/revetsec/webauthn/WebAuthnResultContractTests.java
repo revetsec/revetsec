@@ -40,7 +40,11 @@ final class WebAuthnResultContractTests {
                 WebAuthnRegistrationResult.class,
                 WebAuthnAuthenticationResult.class,
                 WebAuthnCredentialRemovalResult.class,
-                WebAuthnAccountDisableResult.class)) {
+                WebAuthnAccountDisableResult.class,
+                WebAuthnReauthenticationResult.class,
+                WebAuthnSecondFactorResult.class,
+                WebAuthnUserVerificationResult.class,
+                WebAuthnCredentialImportResult.class)) {
 			Class<?> variant=List.of(family.getDeclaredClasses()).stream()
 					.filter(type->type.getSimpleName().equals("ReconciliationRequired")).findFirst().orElseThrow();
 			assertTrue(Modifier.isPublic(variant.getModifiers()));

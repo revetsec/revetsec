@@ -113,34 +113,55 @@ final class JoseExceptionTests {
 		}));
 	}
 
-	// G6-2 and G6-3: a key set failure has TRANSPORT, REMOTE_ERROR, MALFORMED_INPUT or CONFIGURATION, one fixed message
-	// per category, and is transient only where the category allows it.
+	// Each key set failure reason has one category and one fixed message, and is transient only where the category allows
+	// it. The message for a limit names the builder setting that raises it.
 	@Test
-	void jwksFailuresHaveFourCategoriesWithFixedMessages() {
-		Map<ErrorCategory, String> messages = Map.of(
-				ErrorCategory.TRANSPORT, "The JSON Web Key Set could not be fetched.",
-				ErrorCategory.REMOTE_ERROR, "The JSON Web Key Set endpoint answered with an error.",
-				ErrorCategory.MALFORMED_INPUT, "The JSON Web Key Set response is malformed.",
-				ErrorCategory.CONFIGURATION, "The JSON Web Key Set cannot be fetched in this configuration.");
+	void jwksFailuresHaveFixedReasons() {
+		Map<JwksUnavailableException.Reason, String> messages = Map.ofEntries(
+				Map.entry(JwksUnavailableException.Reason.NETWORK_FAILURE, "The JSON Web Key Set could not be fetched."),
+				Map.entry(JwksUnavailableException.Reason.INTERRUPTED, "The JSON Web Key Set request was interrupted."),
+				Map.entry(JwksUnavailableException.Reason.ATTEMPT_LIMIT,
+						"The JSON Web Key Set request is temporarily held back."),
+				Map.entry(JwksUnavailableException.Reason.ENDPOINT_ERROR,
+						"The JSON Web Key Set endpoint answered with an error."),
+				Map.entry(JwksUnavailableException.Reason.RESPONSE_TOO_LARGE,
+						"The JSON Web Key Set response is larger than RemoteJwksSource.Builder.maximumResponseBytes allows."),
+				Map.entry(JwksUnavailableException.Reason.TOO_MANY_KEYS,
+						"The JSON Web Key Set has more keys than RemoteJwksSource.Builder.maximumKeys allows."),
+				Map.entry(JwksUnavailableException.Reason.UNEXPECTED_CONTENT_TYPE,
+						"The JSON Web Key Set response has an unexpected content type."),
+				Map.entry(JwksUnavailableException.Reason.RESPONSE_MALFORMED,
+						"The JSON Web Key Set response is malformed."),
+				Map.entry(JwksUnavailableException.Reason.NOT_A_KEY_SET, "The response is not a JSON Web Key Set."),
+				Map.entry(JwksUnavailableException.Reason.NO_USABLE_KEY,
+						"The JSON Web Key Set has no key for an allowed algorithm."),
+				Map.entry(JwksUnavailableException.Reason.HTTP_CLIENT_UNAVAILABLE,
+						"The JSON Web Key Set cannot be fetched in this configuration."));
+		Map<ErrorCategory, Set<JwksUnavailableException.Reason>> categories = Map.of(
+				ErrorCategory.TRANSPORT, Set.of(JwksUnavailableException.Reason.NETWORK_FAILURE,
+						JwksUnavailableException.Reason.INTERRUPTED, JwksUnavailableException.Reason.ATTEMPT_LIMIT),
+				ErrorCategory.REMOTE_ERROR, Set.of(JwksUnavailableException.Reason.ENDPOINT_ERROR),
+				ErrorCategory.MALFORMED_INPUT, Set.of(JwksUnavailableException.Reason.RESPONSE_TOO_LARGE,
+						JwksUnavailableException.Reason.TOO_MANY_KEYS, JwksUnavailableException.Reason.UNEXPECTED_CONTENT_TYPE,
+						JwksUnavailableException.Reason.RESPONSE_MALFORMED, JwksUnavailableException.Reason.NOT_A_KEY_SET),
+				ErrorCategory.CONFIGURATION, Set.of(JwksUnavailableException.Reason.NO_USABLE_KEY,
+						JwksUnavailableException.Reason.HTTP_CLIENT_UNAVAILABLE));
 
-		for (ErrorCategory category : ErrorCategory.values()) {
-			if (!messages.containsKey(category)) {
-				Assertions.assertThrows(IllegalArgumentException.class,
-						() -> JwksUnavailableException.fromCategory(category, false), category::name);
-				continue;
-			}
-			JwksUnavailableException exception = JwksUnavailableException.fromCategory(category, false);
-			Assertions.assertEquals(category, exception.getCategory());
+		for (JwksUnavailableException.Reason reason : JwksUnavailableException.Reason.values()) {
+			JwksUnavailableException exception = JwksUnavailableException.fromReason(reason, false, null);
+			ErrorCategory category = exception.getCategory();
+			Assertions.assertEquals(reason, exception.getReason());
+			Assertions.assertTrue(categories.getOrDefault(category, Set.of()).contains(reason), reason::name);
 			Assertions.assertFalse(exception.isTemporaryCondition());
 			Assertions.assertNull(exception.getCause());
-			Assertions.assertEquals(messages.get(category), exception.getMessage());
+			Assertions.assertEquals(messages.get(reason), exception.getMessage());
 
 			boolean mayBeTransient = category == ErrorCategory.TRANSPORT || category == ErrorCategory.REMOTE_ERROR;
 			if (mayBeTransient)
-				Assertions.assertTrue(JwksUnavailableException.fromCategory(category, true).isTemporaryCondition());
+				Assertions.assertTrue(JwksUnavailableException.fromReason(reason, true, null).isTemporaryCondition());
 			else
 				Assertions.assertThrows(IllegalArgumentException.class,
-						() -> JwksUnavailableException.fromCategory(category, true), category::name);
+						() -> JwksUnavailableException.fromReason(reason, true, null), reason::name);
 		}
 	}
 
@@ -148,16 +169,14 @@ final class JoseExceptionTests {
 	@Test
 	void onlyATransportFailureKeepsItsIoExceptionAsTheCause() {
 		IOException cause = new IOException("connection reset");
-		JwksUnavailableException withCause = JwksUnavailableException.fromCategory(
-				ErrorCategory.TRANSPORT, true, cause);
+		JwksUnavailableException withCause = JwksUnavailableException.fromReason(
+				JwksUnavailableException.Reason.NETWORK_FAILURE, true, cause);
 
 		Assertions.assertSame(cause, withCause.getCause());
 		Assertions.assertEquals("The JSON Web Key Set could not be fetched.", withCause.getMessage());
-		Assertions.assertNull(JwksUnavailableException.fromCategory(ErrorCategory.TRANSPORT, false, null)
-				.getCause());
-		for (ErrorCategory category : List.of(ErrorCategory.REMOTE_ERROR, ErrorCategory.MALFORMED_INPUT,
-				ErrorCategory.CONFIGURATION))
+		for (JwksUnavailableException.Reason reason : List.of(JwksUnavailableException.Reason.ENDPOINT_ERROR,
+				JwksUnavailableException.Reason.NOT_A_KEY_SET, JwksUnavailableException.Reason.NO_USABLE_KEY))
 			Assertions.assertThrows(IllegalArgumentException.class,
-					() -> JwksUnavailableException.fromCategory(category, false, cause), category::name);
+					() -> JwksUnavailableException.fromReason(reason, false, cause), reason::name);
 	}
 }

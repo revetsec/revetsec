@@ -57,7 +57,7 @@ final class OAuthLegacyJsonNormalizationTests {
     private static final @NonNull Properties PROPERTIES = loadProperties();
 
     @Test void corpusPinsNumericSemanticsAndOpposingCapacityWitnesses() throws Exception {
-        assertEquals("b7433fd4ffd2cb384127838776466a0ba105c27eb4b8753ee7134e9a47bc5a8d",
+        assertEquals("a0256e390ffe56f77a713a2227b0165c763e92acce3b72477a6db337800c4be0",
                 HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(GOLDEN)));
         assertEquals(68, vectors().size()); assertEquals(62, valid().size());
         assertEquals(6, vectors().stream().filter(v -> !v.valid()).count());

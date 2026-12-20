@@ -106,6 +106,17 @@ public final class OAuthStoreKey {
   /** Issued access-token identifier and binding. */
   ACCESS_TOKEN,
   /** Rotating refresh credential or retained reuse proof. */
-  REFRESH_TOKEN
+  REFRESH_TOKEN,
+  /**
+   * Proof that an assertion which may be used only once has been used. Keep it for its whole retention:
+   * removing it early lets the same assertion be used again.
+   * @since 1.2.0
+   */
+  CONSUMED_ASSERTION,
+  /**
+   * Access token issued to a client for itself, without a user or a grant.
+   * @since 1.2.0
+   */
+  CLIENT_ACCESS_TOKEN
  }
 }

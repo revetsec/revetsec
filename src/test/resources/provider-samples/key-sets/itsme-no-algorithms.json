@@ -1,0 +1,26 @@
+{
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "keys": [
+        {
+          "kty": "RSA",
+          "e": "AQAB",
+          "use": "sig",
+          "kid": "s1",
+          "n": "41NZFXFwm-5EsUmWW0d5s_f_Oeh9nbJmU6rPNlo8wk22hEqQ_21vCCR8cOA_bcNCHQOwY8CorzVirmrJp5xylgGpA5R6dx7l0eEPFSODw3Et4bQ-V80o-UvKnWi_9l7s8Z887_U2X_V8k2rbFhQQnFSBYj7MHYqyU3emIMyLJ4Dd5VC4JyZS3IElogXdGAyqew0mBMiFJVM-N7_CCxU5Ldz3joVJeLbpDuAS5_o9phYVwRArUcF_OAQbH1UAiWco_Sgdxo31p4tIw7pFUqiWUd_6POlnRcMEzTuWjJL8WNdDT4Xhy0IkUBQcrGGONTB-KyxmSTYErGVhZdL-Gg8G8Q"
+        },
+        {
+          "kty": "RSA",
+          "e": "AQAB",
+          "use": "enc",
+          "kid": "e1",
+          "n": "zRc0AupatAZk-V_QHBMzmbzrZOgw4kSbrJwm82_RRg-gk6acNpBDkJM10ZIltV8G6nb8rOySNeZBr21lWt-c-FiT30ycEgGOYYQIafavC1v72mXerNaOMJ3i9LroBuuDwYYp42HFy_dbaK3Nia0CqCvIiAaQ0gSznNklPPs-Oj73PEfXTwcpBad2vULD9lyTPycDlqAW6W_IZKVjxC1DFYWuj9Ih0jT52pMeogZwhQhmOhFL4x4QaSKpIpKbu6fOg9UAxGxOuUqFpQJO5hOTBd_IhLetiJf7BPJnIGxKAcFaiztQH_707AhjzcQNNDAv1kd6tV5OyuckVTHrcKo5Bw"
+        }
+      ]
+    }
+  },
+  "tokens": [{"kid": "s1", "alg": "RS256", "key": "IDP_SIGNING_RSA_2048"}],
+  "skipped": ["NOT_A_VERIFICATION_KEY"]
+}

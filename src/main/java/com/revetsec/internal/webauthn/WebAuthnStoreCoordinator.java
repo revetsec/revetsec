@@ -156,6 +156,8 @@ final class WebAuthnStoreCoordinator {
         private @NonNull Clock authorityClock(StoreTimeObservation.@NonNull Healthy observation){
             return Clock.fixed(observation.getObservedAt(),ZoneOffset.UTC);
         }
+        /** Sampled from the accepted receipt, before the final read can advance the clock again. */
+        @NonNull Instant committedAt(){return requireNonNull(this.latestTime);}
         @NonNull Instant observedAt(){return authorityClock().instant();}
         @NonNull Instant actionUpper(){
             checkOwner();if(this.actionUpper==null){

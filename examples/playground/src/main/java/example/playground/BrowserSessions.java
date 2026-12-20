@@ -106,7 +106,7 @@ final class BrowserSessions {
     synchronized boolean saveOidcFlow(@NonNull Session session, PlaygroundOidc.@NonNull Flow flow,
             @NonNull AuthorizationRedirect redirect) {
         Instant now = clock.instant();
-        if (!isActiveAt(session, now) || session.flow != null || session.journal != null
+        if (!isActiveAt(session, now) || session.journal != null
                 || remainingCookieSeconds(now, flow.expires) < 1
                 || redirect.getRemainingPushedRequestUriLifetime().filter(Duration::isZero).isPresent())
             return false;
@@ -117,7 +117,7 @@ final class BrowserSessions {
     synchronized boolean saveSamlFlow(@NonNull Session session, PlaygroundSaml.@NonNull Flow flow) {
         cleanup();
         Instant now = clock.instant();
-        if (!isActiveAt(session, now) || session.samlFlow != null || remainingCookieSeconds(now, flow.expires) < 1)
+        if (!isActiveAt(session, now) || remainingCookieSeconds(now, flow.expires) < 1)
             return false;
         session.samlFlow = flow;
         return true;

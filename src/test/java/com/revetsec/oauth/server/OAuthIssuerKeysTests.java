@@ -349,7 +349,7 @@ final class OAuthIssuerKeysTests {
  private static @NonNull OAuthIssuerMetadata metadata(@NonNull String issuer,boolean refresh,boolean extra,@NonNull Set<@NonNull String> scopes,
    @NonNull Duration publicMetadataHttpCacheMaxAge,int bodyCap,int headerCap,boolean loopback) {
   return new OAuthIssuerMetadata(URI.create(issuer),URI.create(issuer+"/authorize"),URI.create(issuer+"/token"),URI.create(issuer+"/jwks"),
-   extra ? URI.create(issuer+"/revoke") : null,extra ? URI.create(issuer+"/introspect") : null,refresh,loopback,scopes,publicMetadataHttpCacheMaxAge,bodyCap,headerCap);
+   extra ? URI.create(issuer+"/revoke") : null,extra ? URI.create(issuer+"/introspect") : null,new OAuthIssuerCapabilities(true,refresh,false,false),loopback,scopes,publicMetadataHttpCacheMaxAge,bodyCap,headerCap);
  }
  @TestFactory @NonNull Stream<@NonNull DynamicTest> correctWellKnownPathsAndExactIssuer() {
   return Stream.of("https://issuer.example","https://issuer.example/","https://issuer.example/tenant/","https://issuer.example/a%2Fb","https://issuer.example:443/A")

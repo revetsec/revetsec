@@ -35,7 +35,7 @@ import static java.util.Objects.requireNonNull;
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
 @NotThreadSafe
-public final class JoseFailure extends Exception {
+public sealed class JoseFailure extends Exception permits TooManyKeysFailure {
 	private static final long serialVersionUID = 1L;
 
 	/**

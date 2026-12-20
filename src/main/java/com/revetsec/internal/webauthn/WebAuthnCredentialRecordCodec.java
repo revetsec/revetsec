@@ -29,13 +29,21 @@ import java.util.Arrays;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Key-bound credential payload. Active version-three records recheck their COSE key and state;
+ * Key-bound credential payload. Active version-four records recheck their COSE key and state;
  * compact version-two tombstones retain ID ownership indefinitely without the public key.
  * Neither authentic bytes nor a reconstructed active record are an assertion proof.
  */
 @Immutable
 final class WebAuthnCredentialRecordCodec {
-    private static final int ACTIVE_VERSION = 3;
+    static final int ACTIVE_VERSION = 4;
+    static final int BACKUP_ELIGIBLE = 1;
+    static final int BACKED_UP = 2;
+    static final int USER_VERIFICATION_ESTABLISHED = 4;
+    static final int SECOND_FACTOR_ONLY = 8;
+    /** An imported credential until its first valid assertion. */
+    static final int BACKUP_ELIGIBILITY_UNKNOWN = 16;
+    static final int KNOWN_FLAGS = BACKUP_ELIGIBLE | BACKED_UP | USER_VERIFICATION_ESTABLISHED | SECOND_FACTOR_ONLY
+            | BACKUP_ELIGIBILITY_UNKNOWN;
     private static final int ACTIVE_HEADER_BYTES = 29;
     private static final int REVOKED_VERSION = 2;
     private static final int REVOKED_HEADER_BYTES = 4;
@@ -67,8 +75,10 @@ final class WebAuthnCredentialRecordCodec {
             writer.put((byte) ACTIVE_VERSION);
             writer.putShort((short) state.algorithm());
             writer.putInt((int) state.counter());
-            int flags = (state.backupEligible() ? 1 : 0) | (state.backedUp() ? 2 : 0)
-                    | (state.userVerifiedAtRegistration() ? 4 : 0);
+            int flags = (state.backupEligible() ? BACKUP_ELIGIBLE : 0) | (state.backedUp() ? BACKED_UP : 0)
+                    | (state.userVerificationEstablished() ? USER_VERIFICATION_ESTABLISHED : 0)
+                    | (state.secondFactorOnly() ? SECOND_FACTOR_ONLY : 0)
+                    | (state.backupEligibilityKnown() ? 0 : BACKUP_ELIGIBILITY_UNKNOWN);
             writer.put((byte) flags);
             writer.put(aaguid);
             writer.putShort((short) id.length);
@@ -136,7 +146,7 @@ final class WebAuthnCredentialRecordCodec {
             int idLength = Short.toUnsignedInt(reader.getShort());
             int handleLength = reader.get() & 0xff;
             int keyLength = Short.toUnsignedInt(reader.getShort());
-            if (version != ACTIVE_VERSION || (flags & ~7) != 0 || idLength < 1 || idLength > 1_023
+            if (version != ACTIVE_VERSION || (flags & ~KNOWN_FLAGS) != 0 || idLength < 1 || idLength > 1_023
                     || handleLength < 1 || handleLength > 64 || keyLength < 1 || keyLength > 1_024
                     || idLength + handleLength + keyLength != reader.remaining())
                 throw new WebAuthnRecordException();
@@ -147,8 +157,7 @@ final class WebAuthnCredentialRecordCodec {
                 reader.get(id).get(handle).get(publicKey);
                 WebAuthnStoreKey encodedKey = WebAuthnStoreKey.forCredential(this.namespace, this.relyingPartyId, id);
                 if (!key.equals(encodedKey)) throw new WebAuthnRecordException();
-                return Decoded.active(WebAuthnCredentialState.checked(id, handle, aaguid, publicKey,
-                        algorithm, counter, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0));
+                return Decoded.active(checked(id, handle, aaguid, publicKey, algorithm, counter, flags));
             } finally {
                 Arrays.fill(aaguid, (byte) 0);
                 Arrays.fill(id, (byte) 0);
@@ -160,6 +169,15 @@ final class WebAuthnCredentialRecordCodec {
         } finally {
             Arrays.fill(payload, (byte) 0);
         }
+    }
+
+    /** Also used by the envelope's own payload check, so both read the flags the same way. */
+    static @NonNull WebAuthnCredentialState checked(byte @NonNull [] id, byte @NonNull [] handle,
+            byte @NonNull [] aaguid, byte @NonNull [] publicKey, int algorithm, long counter, int flags)
+            throws WebAuthnCborException {
+        return WebAuthnCredentialState.checked(id, handle, aaguid, publicKey, algorithm, counter,
+                (flags & BACKUP_ELIGIBILITY_UNKNOWN) == 0, (flags & BACKUP_ELIGIBLE) != 0, (flags & BACKED_UP) != 0,
+                (flags & USER_VERIFICATION_ESTABLISHED) != 0, (flags & SECOND_FACTOR_ONLY) != 0);
     }
 
     private @NonNull Decoded decodeRevoked(@NonNull WebAuthnStoreKey key,

@@ -1,0 +1,39 @@
+{
+  "response": {
+    "status": 200,
+    "contentType": "application/json;charset=UTF-8",
+    "body": {
+      "keys": [
+        {
+          "alg": "RS256",
+          "kid": "SAMPLE256",
+          "use": "sig",
+          "kty": "RSA",
+          "n": "AONTWRVxcJvuRLFJlltHebP3_znofZ2yZlOqzzZaPMJNtoRKkP9tbwgkfHDgP23DQh0DsGPAqK81Yq5qyaeccpYBqQOUence5dHhDxUjg8NxLeG0PlfNKPlLyp1ov_Ze7PGfPO_1Nl_1fJNq2xYUEJxUgWI-zB2KslN3piDMiyeA3eVQuCcmUtyBJaIF3RgMqnsNJgTIhSVTPje_wgsVOS3c946FSXi26Q7gEuf6PaYWFcEQK1HBfzgEGx9VAIlnKP0oHcaN9aeLSMO6RVKollHf-jzpZ0XDBM07loyS_FjXQ0-F4ctCJFAUHKxhjjUwfissZkk2BKxlYWXS_hoPBvE",
+          "e": "AQAB"
+        },
+        {
+          "alg": "RS512",
+          "kid": "SAMPLE512",
+          "use": "sig",
+          "kty": "RSA",
+          "n": "ALZwBw4a7xSZgXtWUMGn3ftw_Lfy0SFzG-6XgnbtXtTRBd8u1EG1LKnY_0aj0XZ1SVhY355S8lKjLhpkXdFB0Z81zbJI2ScPjiKi9yKqpnXI8pkNPhkVk8Df00kBRwSrRQZjNHpVfl-X-GWoMdPtvOYJOWPAMKKbe7EbsDzPhfzW3UXMoCf2R5-PR2mWN4Gg9jH1wrQ6t2nb0vfPzslR61n4i7IWxmczkFvfrMxa3k1Uw5vxfYcM-dc97Cd09vajQ0W07vHhUwPma3Q38w2SdQckFXF_O2IbHkz0bvzB9M7TWsCshH6QXtZIpXI8-jfLkhj2onSkHoptl_lMm9qeGD8",
+          "e": "AQAB"
+        },
+        {
+          "alg": "RS384",
+          "kid": "SAMPLE384",
+          "use": "sig",
+          "kty": "RSA",
+          "n": "AM0XNALqWrQGZPlf0BwTM5m862ToMOJEm6ycJvNv0UYPoJOmnDaQQ5CTNdGSJbVfBup2_KzskjXmQa9tZVrfnPhYk99MnBIBjmGECGn2rwtb-9pl3qzWjjCd4vS66Abrg8GGKeNhxcv3W2itzYmtAqgryIgGkNIEs5zZJTz7Pjo-9zxH108HKQWndr1Cw_Zckz8nA5agFulvyGSlY8QtQxWFro_SIdI0-dqTHqIGcIUIZjoRS-MeEGkiqSKSm7unzoPVAMRsTrlKhaUCTuYTkwXfyIS3rYiX-wTyZyBsSgHBWos7UB_-9OwIY83EDTQwL9ZHerVeTsrnJFUx63CqOQc",
+          "e": "AQAB"
+        }
+      ]
+    }
+  },
+  "tokens": [
+    {"kid": "SAMPLE256", "alg": "RS256", "key": "IDP_SIGNING_RSA_2048"},
+    {"kid": "SAMPLE512", "alg": "RS512", "key": "SP_SIGNING_RSA_2048"},
+    {"kid": "SAMPLE384", "alg": "RS384", "key": "SP_ENCRYPTION_RSA_2048"}
+  ]
+}

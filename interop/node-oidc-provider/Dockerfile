@@ -15,9 +15,9 @@
 # TEST-ONLY OpenID Provider image for Revetsec interop legs. Build it locally or
 # in CI with --load; it is never pushed to a registry.
 #
-# Base: node 24.22.0 on Alpine 3.24, pinned by the multi-arch index digest
+# Base: node 24.24.0 on Alpine 3.24, pinned by the multi-arch index digest
 # (linux/amd64 and linux/arm64). Move the pin only in a deliberate PR.
-FROM node:24.22.0-alpine3.24@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
 
 ENV NODE_ENV=production \
 	NPM_CONFIG_UPDATE_NOTIFIER=false \

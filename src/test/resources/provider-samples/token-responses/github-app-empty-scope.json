@@ -1,0 +1,17 @@
+{
+  "grant": "authorization_code",
+  "requestedScopes": [],
+  "response": {
+    "status": 200,
+    "contentType": "application/json; charset=utf-8",
+    "body": {
+      "access_token": "sample-access-token",
+      "expires_in": 28800,
+      "refresh_token": "sample-refresh-token",
+      "refresh_token_expires_in": 15897600,
+      "scope": "",
+      "token_type": "bearer"
+    }
+  },
+  "grantedScopes": []
+}

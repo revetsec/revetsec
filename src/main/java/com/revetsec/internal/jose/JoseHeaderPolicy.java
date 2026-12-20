@@ -31,7 +31,6 @@ import org.jspecify.annotations.Nullable;
 import javax.annotation.concurrent.Immutable;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -61,9 +60,9 @@ import static java.util.Objects.requireNonNull;
  *   <li>P5: {@code crit} with any value is {@link JoseException.Reason#CRITICAL_HEADER}, because no extension is
  *   understood (RFC 7515 section 4.1.11); then {@code b64} is {@link JoseException.Reason#UNENCODED_PAYLOAD} (RFC 7797)
  *   and {@code zip} is {@link JoseException.Reason#COMPRESSED_PAYLOAD};</li>
- *   <li>P6: {@code jwk}, {@code jku} or {@code x5u} is {@link JoseException.Reason#UNTRUSTED_KEY_REFERENCE}; nothing
- *   is ever fetched or trusted from a token (RFC 8725 section 3.10). {@code x5c}, {@code x5t} and {@code x5t#S256} are
- *   ignored;</li>
+ *   <li>P6: {@code jwk}, an embedded key, is {@link JoseException.Reason#UNTRUSTED_KEY_REFERENCE}. {@code jku},
+ *   {@code x5u}, {@code x5c}, {@code x5t} and {@code x5t#S256} are ignored, whatever their values: {@link JoseHeader}
+ *   does not carry them, so they are never fetched and never choose a key (RFC 8725 section 3.10);</li>
  *   <li>P7: {@code typ} as above, else {@link JoseException.Reason#INVALID_TYPE};</li>
  *   <li>P8: {@code cty} is {@link JoseException.Reason#NESTED_TOKEN}, because nested tokens are not processed (RFC 7519
  *   section 7.2, step 8);</li>
@@ -72,18 +71,16 @@ import static java.util.Objects.requireNonNull;
  * </ol>
  * Every other member is ignored (RFC 7515 section 4). An unexpected {@link RuntimeException} is
  * {@link JoseException.Reason#HEADER} (INV-G1).
+ * <p>
+ * {@link #checkEmbeddedKey(byte[])} is the one other entry point, for DPoP proofs, whose key is in their own header
+ * (RFC 9449 section 4.2). It applies the same checks, except that P6 requires {@code jwk} to be an object and returns
+ * it. No policy setting selects it, so a header with {@code jwk} never passes {@link #check(byte[])}.
  *
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
 @Immutable
 public final class JoseHeaderPolicy {
 	private static final String IMPLIED_TYPE_PREFIX = "application/";
-
-	/**
-	 * The header members that point at a key or a key location outside the trusted key source (P6).
-	 */
-	@NonNull
-	private static final List<@NonNull String> KEY_REFERENCE_MEMBERS = List.of("jwk", "jku", "x5u");
 
 	private final int maximumTokenLength;
 	@NonNull
@@ -196,14 +193,57 @@ public final class JoseHeaderPolicy {
 		requireNonNull(header);
 
 		try {
-			return checkMembers(header);
+			return checkMembers(members(header), false);
 		} catch (RuntimeException e) {
 			throw new JoseFailure(JoseException.Reason.HEADER);
 		}
 	}
 
+	/**
+	 * Parses a decoded JOSE header that carries its own key, and applies the checks in the class documentation, except
+	 * that {@code jwk} is required. The key is returned as received, not yet parsed or checked.
+	 *
+	 * @param header the decoded header segment, untrusted; not modified
+	 * @return the checked header and its {@code jwk} object
+	 * @throws NullPointerException if {@code header} is {@code null}
+	 * @throws JoseFailure          with the reason of the first check that failed; {@link JoseException.Reason#HEADER} if
+	 *                              {@code jwk} is absent or not an object
+	 */
 	@NonNull
-	private JoseHeader checkMembers(byte @NonNull [] header) throws JoseFailure {
+	EmbeddedKeyHeader checkEmbeddedKey(byte @NonNull [] header) throws JoseFailure {
+		requireNonNull(header);
+
+		try {
+			Map<@NonNull String, @NonNull JsonValue> members = members(header);
+			JoseHeader checked = checkMembers(members, true);
+			return new EmbeddedKeyHeader(checked, (JsonObject) requireNonNull(members.get("jwk")));
+		} catch (RuntimeException e) {
+			throw new JoseFailure(JoseException.Reason.HEADER);
+		}
+	}
+
+	/**
+	 * A checked header and the key it carries.
+	 *
+	 * @param header the checked members
+	 * @param key    the {@code jwk} object, untrusted
+	 */
+	@Immutable
+	record EmbeddedKeyHeader(@NonNull JoseHeader header, @NonNull JsonObject key) {
+		/**
+		 * Describes the header without its key.
+		 *
+		 * @return the description
+		 */
+		@Override
+		@NonNull
+		public String toString() {
+			return getClass().getSimpleName() + "{header=" + this.header + ", key=<redacted>}";
+		}
+	}
+
+	@NonNull
+	private Map<@NonNull String, @NonNull JsonValue> members(byte @NonNull [] header) throws JoseFailure {
 		JsonValue parsed;
 
 		try {
@@ -215,8 +255,12 @@ public final class JoseHeaderPolicy {
 		if (!(parsed instanceof JsonObject object))
 			throw new JoseFailure(JoseException.Reason.HEADER);
 
-		Map<@NonNull String, @NonNull JsonValue> members = object.getMembers();
+		return object.getMembers();
+	}
 
+	@NonNull
+	private JoseHeader checkMembers(@NonNull Map<@NonNull String, @NonNull JsonValue> members,
+																	boolean embeddedKey) throws JoseFailure {
 		// P4.
 		if (!(members.get("alg") instanceof JsonString alg))
 			throw new JoseFailure(JoseException.Reason.HEADER);
@@ -232,9 +276,12 @@ public final class JoseHeaderPolicy {
 			throw new JoseFailure(JoseException.Reason.COMPRESSED_PAYLOAD);
 
 		// P6.
-		for (String name : KEY_REFERENCE_MEMBERS)
-			if (members.containsKey(name))
-				throw new JoseFailure(JoseException.Reason.UNTRUSTED_KEY_REFERENCE);
+		if (embeddedKey) {
+			if (!(members.get("jwk") instanceof JsonObject))
+				throw new JoseFailure(JoseException.Reason.HEADER);
+		} else if (members.containsKey("jwk")) {
+			throw new JoseFailure(JoseException.Reason.UNTRUSTED_KEY_REFERENCE);
+		}
 
 		// P7.
 		JsonValue typ = members.get("typ");

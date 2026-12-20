@@ -700,8 +700,11 @@ public final class ScimServiceProvider {
     }
 
     /** Reduces supported standard Group membership operations into ordered ID steps without reading storage.
-     * Metadata-dependent operations require full evaluation. The application executes all steps and the
-     * remainder under one authorization decision and transaction/version predicate.
+     * The cost depends on the request and not on the stored group, so prefer this to
+     * {@link #applyPatchResult} for large groups whose membership is stored as rows keyed by member ID.
+     * Metadata-dependent operations require full evaluation. A supplied member {@code display} does too, unless
+     * {@link ScimCompatibilityFeature#PATCH_GROUP_MEMBER_DISPLAY_IGNORED} is enabled. The application executes all
+     * steps and the remainder under one authorization decision and transaction/version predicate.
      * @param patch schema-bound request from this semantic registration
      * @return ordered steps, full-evaluation requirement or fixed error
      * @since 1.0.0
@@ -709,15 +712,16 @@ public final class ScimServiceProvider {
     public @NonNull ScimMembershipPatchResult reduceMembershipPatchResult(@NonNull ScimPatchRequest patch) {
         requireNonNull(patch);
         ScimWork work = work();
+        Set<ScimCompatibilityFeature> used = EnumSet.noneOf(ScimCompatibilityFeature.class);
         return process(
                 ScimObserver.Operation.MEMBERSHIP_REDUCE,
-                Set.of(),
+                used,
                 () -> {
                     if (!serviceProviderConfig.isPatchSupported())
                         return new ScimMembershipPatchResult.Rejected(ScimError.forbiddenInstance());
                     if (!associated(patch))
                         return new ScimMembershipPatchResult.Rejected(ScimError.invalidValueInstance());
-                    return ScimMembershipReduction.reduce(patch, work);
+                    return ScimMembershipReduction.reduce(patch, compatibility, work, used);
                 },
                 () -> new ScimMembershipPatchResult.Rejected(ScimError.internalErrorInstance()));
     }

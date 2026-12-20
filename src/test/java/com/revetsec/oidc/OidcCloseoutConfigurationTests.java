@@ -81,7 +81,8 @@ final class OidcCloseoutConfigurationTests {
                 .issuerParameterPolicy(IssuerParameterPolicy.REQUIRED);
         builder = builder.clock(null).clockSkew(null).maximumIdTokenAge(null).requestTimeout(null).totalDeadline(null)
                 .outboundUriPolicy(null).observer(null).issuerParameterPolicy(null)
-                .minimumTimeToLive(null).defaultTimeToLive(null).maximumTimeToLive(null).discoveryCooldown(null);
+                .minimumTimeToLive(null).defaultTimeToLive(null).maximumTimeToLive(null).discoveryCooldown(null)
+                .discoveryMaximumStaleness(Duration.ZERO).discoveryMaximumStaleness(null);
         Instant before = Instant.now();
         AuthorizationRedirect redirect = builder.build().beginAuthentication();
         Instant after = Instant.now();

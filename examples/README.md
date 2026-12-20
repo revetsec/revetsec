@@ -9,11 +9,12 @@ core build. They are unpublished and do not deploy artifacts. The device authori
 | [Device authorization CLI](device-authorization/README.md) | Request OAuth access on a terminal and poll for user approval | Java 17 source-file program |
 | [Barebones OIDC](barebones-oidc/README.md) | Browser sign-in and application-owned sessions | Executable JAR |
 | [Playground](playground/README.md) | OIDC/SAML sessions, JWT/introspection MCP admission and SCIM routes | Executable JAR; separate SCIM main |
-| [Self-issued MCP](self-issued/README.md) | Application-owned OAuth issuance, refresh, revocation and MCP permissions | Executable JAR |
-| [Passkeys](passkeys-soklet/README.md) | Registration, discoverable sign-in, reauthentication and removal | Executable JAR behind an HTTPS edge |
+| [Self-issued MCP](self-issued/README.md) | Application-owned OAuth issuance, refresh, revocation and MCP permissions; a second program shows access through a customer's identity provider (ID-JAG) | Executable JAR |
+| [Passkeys](passkeys-soklet/README.md) | Passwords with automatic passkeys, security keys as second factor, discoverable sign-in, reauthentication, password reset and removal | Executable JAR at `http://localhost`, or behind an HTTPS edge |
 | [TOTP and recovery](totp-soklet/README.md) | Enrollment, replacement, login, recovery and management | Injected application integration and Maven tests |
 | [Password hashing](password-hashing/README.md) | Bounded Argon2id work, pepper and exact-version rehashing | Executable console JAR |
 | [RSA/OIDC recipes](rsa-oidc/README.md) | Private-key client authentication and explicit Entra tenant decisions | Integration recipes and Maven tests |
+| [Workload identity](workload-identity/README.md) | Tokens with a Kubernetes or GitHub Actions identity instead of a client secret, and on-behalf-of calls to a second API | Executable console JAR and integration recipe |
 | [Google/Apple with Soklet](provider-backend-tokens-soklet/README.md) | Common provider-token flows through bounded Soklet routes and current account policy | Injected Java 21 integration; trusted HTTPS/query-free edge required |
 | [Local-first OIDC logout](rp-initiated-logout/README.md) | Authorized local session close, bounded provider preparation and correlated return | Common Java 17 application recipe and Maven tests |
 | [OIDC logout with Soklet](rp-initiated-logout-soklet/README.md) | Shared logout workflow through bounded raw Soklet requests | Injected Java 21 integration; trusted HTTPS/query-free edge required |
@@ -31,15 +32,16 @@ authorization, durable sessions/storage and coordinated recovery admission.
 ## Build with Maven
 
 Use JDK 21 or newer for the full reactor and Soklet applications. Core-only
-password, RSA, key-import, common logout and provider-token recipes retain Java 17 compatibility. Select the JDK with
+password, RSA, workload-identity, key-import, common logout and provider-token recipes retain Java 17 compatibility. Select the JDK with
 `JAVA_HOME` and put its `bin` directory on `PATH` so Maven and Java agree.
 
-Install core from the selected checkout before building the examples. Maven resolves the
-published Soklet adapter and framework versions selected by the examples POM.
-Run both commands from the core repository root.
+Install core and its [test kit](../testkit/README.md) from the selected checkout before
+building the examples. Maven resolves the published Soklet adapter and framework
+versions selected by the examples POM. Run these commands from the core repository root.
 
 ```sh
 mvn -B -ntp -DskipTests -Dmaven.javadoc.skip=true install
+mvn -B -ntp -f testkit/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
 mvn -B -ntp -f examples/pom.xml verify
 ```
 

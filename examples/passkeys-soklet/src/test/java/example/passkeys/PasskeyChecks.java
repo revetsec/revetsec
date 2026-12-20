@@ -15,24 +15,27 @@
  */
 package example.passkeys;
 
+import com.revetsec.testkit.VirtualPasskeyDevice;
 import com.soklet.HttpMethod;
 import com.soklet.MarshaledResponse;
 import com.soklet.MarshaledResponseBody;
 import com.soklet.Request;
 import com.soklet.ResponseCookie;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.util.Base64;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
-/** Local public-route checks without a browser authenticator or trusted HTTPS edge. */
+/** Local public-route checks with the test kit's virtual device, without a browser or trusted HTTPS edge. */
 public final class PasskeyChecks {
     private static final String ORIGIN = "https://passkeys.example.test:9443";
     private static final String HOST = "passkeys.example.test:9443";
@@ -148,18 +151,20 @@ public final class PasskeyChecks {
         equal(200, prepared.getStatusCode());
         String registration = body(prepared);
         String registrationId = capture(registration, "\\\"ceremonyId\\\":\\\"([A-Za-z0-9_-]{43})\\\"");
-        String registrationChallenge = capture(registration, "\\\"challenge\\\":\\\"([A-Za-z0-9_-]{43})\\\"");
-        byte[] handle = Base64.getUrlDecoder().decode(capture(registration,
-                "\\\"user\\\":\\{[^}]*\\\"id\\\":\\\"([A-Za-z0-9_-]+)\\\""));
-        SyntheticAuthenticator authenticator = new SyntheticAuthenticator(handle);
-        byte[] creation = authenticator.registration(registrationChallenge);
+        VirtualPasskeyDevice device = VirtualPasskeyDevice.withOrigin(ORIGIN).securityKey(true).build();
+        String creation = device.create(registration);
+        // Another device with its own passkey for the account. The server never receives that registration.
+        VirtualPasskeyDevice attacker = VirtualPasskeyDevice.fromOrigin(ORIGIN);
+        attacker.create(registration);
+        String credentialId = member(creation, "id");
         equal(200, app.finishRegistration(finish("/register/finish", accountCookie,
                 accountCsrf, registrationId, creation)).getStatusCode());
-        equal(400, app.finishRegistration(finish("/register/finish", accountCookie,
-                accountCsrf, registrationId, creation)).getStatusCode());
+        refused("registration", "CEREMONY_NOT_PENDING", "Registration rejected.",
+                () -> app.finishRegistration(finish("/register/finish", accountCookie,
+                        accountCsrf, registrationId, creation)));
         String credentialListing = body(app.listCredentials(post("/credentials/list", accountCookie,
                 accountCsrf, ORIGIN, Map.of(), null)));
-        check(credentialListing.contains(authenticator.credentialId()));
+        check(credentialListing.contains(credentialId));
         check(credentialListing.contains("\"metadataAvailable\":true"));
         check(credentialListing.contains("\"aaguid\":null"));
         check(credentialListing.contains("\"backupEligible\":false"));
@@ -179,11 +184,14 @@ public final class PasskeyChecks {
         String signIn = body(signInStart);
         check(!signIn.contains("allowCredentials"));
         String signInId = capture(signIn, "\\\"ceremonyId\\\":\\\"([A-Za-z0-9_-]{43})\\\"");
-        String signInChallenge = capture(signIn, "\\\"challenge\\\":\\\"([A-Za-z0-9_-]{43})\\\"");
-        SyntheticAuthenticator attacker = new SyntheticAuthenticator(handle);
-        equal(400, app.finishSignIn(finish("/sign-in/finish", signedOutCookie,
-                signedOutCsrf, signInId, attacker.assertion(signInChallenge, 1))).getStatusCode());
-        byte[] assertion = authenticator.assertion(signInChallenge, 1);
+        String unknown = attacker.get(signIn);
+        refused("sign-in", "CREDENTIAL_UNKNOWN", "Authentication rejected.",
+                () -> app.finishSignIn(finish("/sign-in/finish", signedOutCookie, signedOutCsrf, signInId, unknown)));
+        String assertion = device.get(signIn);
+        String forged = assertion.replace(member(assertion, "signature"), member(unknown, "signature"));
+        refused("sign-in", "SIGNATURE_INVALID", "Authentication rejected.",
+                () -> app.finishSignIn(finish("/sign-in/finish", signedOutCookie,
+                        signedOutCsrf, signInId, forged)));
         MarshaledResponse signedIn = app.finishSignIn(finish("/sign-in/finish", signedOutCookie,
                 signedOutCsrf, signInId, assertion));
         equal(200, signedIn.getStatusCode());
@@ -198,19 +206,18 @@ public final class PasskeyChecks {
         equal(200, reauthStart.getStatusCode());
         String reauth = body(reauthStart);
         String reauthId = capture(reauth, "\\\"ceremonyId\\\":\\\"([A-Za-z0-9_-]{43})\\\"");
-        String reauthChallenge = capture(reauth, "\\\"challenge\\\":\\\"([A-Za-z0-9_-]{43})\\\"");
         equal(200, app.finishReauthentication(finish("/reauth/finish", signedInCookie,
-                signedInCsrf, reauthId, authenticator.assertion(reauthChallenge, 2))).getStatusCode());
+                signedInCsrf, reauthId, device.get(reauth))).getStatusCode());
         equal(200, app.sensitiveAction(post("/sensitive", signedInCookie,
                 signedInCsrf, ORIGIN, Map.of(), null)).getStatusCode());
         equal(403, app.sensitiveAction(post("/sensitive", signedInCookie,
                 signedInCsrf, ORIGIN, Map.of(), null)).getStatusCode());
 
         equal(403, app.removeCredential(post("/credentials/remove", signedInCookie,
-                signedInCsrf, ORIGIN, Map.of("X-Credential-Id", List.of(authenticator.credentialId())),
+                signedInCsrf, ORIGIN, Map.of("X-Credential-Id", List.of(credentialId)),
                 null)).getStatusCode());
         equal(200, app.removeCredential(post("/credentials/remove", signedInCookie,
-                signedInCsrf, ORIGIN, Map.of("X-Credential-Id", List.of(authenticator.credentialId()),
+                signedInCsrf, ORIGIN, Map.of("X-Credential-Id", List.of(credentialId),
                         "X-Demo-Access-Key", List.of(ACCESS_KEY)), null)).getStatusCode());
         check(body(app.listCredentials(post("/credentials/list", signedInCookie,
                 signedInCsrf, ORIGIN, Map.of(), null))).contains("\"credentialIds\":[]"));
@@ -220,10 +227,11 @@ public final class PasskeyChecks {
                 signedInCsrf, ORIGIN, Map.of("X-Demo-Access-Key", List.of(ACCESS_KEY)), null));
         equal(200, reuseStart.getStatusCode());
         String reuse = body(reuseStart);
-        equal(400, app.finishRegistration(finish("/register/finish", signedInCookie, signedInCsrf,
-                capture(reuse, "\\\"ceremonyId\\\":\\\"([A-Za-z0-9_-]{43})\\\""),
-                attacker.registration(capture(reuse,
-                        "\\\"challenge\\\":\\\"([A-Za-z0-9_-]{43})\\\"")))).getStatusCode());
+        // The removed credential with client data for the new challenge, which a registration without attestation permits.
+        String reused = creation.replace(member(creation, "clientDataJSON"), member(attacker.create(reuse), "clientDataJSON"));
+        refused("registration", "CREDENTIAL_ALREADY_REGISTERED", "Registration rejected.",
+                () -> app.finishRegistration(finish("/register/finish", signedInCookie, signedInCsrf,
+                        capture(reuse, "\\\"ceremonyId\\\":\\\"([A-Za-z0-9_-]{43})\\\""), reused)));
         MarshaledResponse finalLogout = app.logout(post("/logout", signedInCookie,
                 signedInCsrf, ORIGIN, Map.of(), null));
         equal(200, finalLogout.getStatusCode());
@@ -233,10 +241,24 @@ public final class PasskeyChecks {
                 finalCsrf, ORIGIN, Map.of(), null));
         equal(200, removedStart.getStatusCode());
         String removed = body(removedStart);
-        equal(400, app.finishSignIn(finish("/sign-in/finish", finalCookie, finalCsrf,
-                capture(removed, "\\\"ceremonyId\\\":\\\"([A-Za-z0-9_-]{43})\\\""),
-                authenticator.assertion(capture(removed,
-                        "\\\"challenge\\\":\\\"([A-Za-z0-9_-]{43})\\\""), 3))).getStatusCode());
+        refused("sign-in", "CREDENTIAL_REMOVED", "Authentication rejected.",
+                () -> app.finishSignIn(finish("/sign-in/finish", finalCookie, finalCsrf,
+                        capture(removed, "\\\"ceremonyId\\\":\\\"([A-Za-z0-9_-]{43})\\\""),
+                        device.get(removed))));
+    }
+
+    /** The server log names the reason; the browser answer stays the same for every reason. */
+    private static void refused(@NonNull String operation, @NonNull String reason, @NonNull String browserText,
+            @NonNull Callable<@NonNull MarshaledResponse> action) throws Exception {
+        PrintStream original = System.err;
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        MarshaledResponse response;
+        System.setErr(new PrintStream(log, true, StandardCharsets.UTF_8));
+        try { response = action.call(); }
+        finally { System.setErr(original); }
+        equal("Passkey " + operation + " rejected: " + reason, log.toString(StandardCharsets.UTF_8).strip());
+        equal(400, response.getStatusCode());
+        equal(browserText, body(response));
     }
 
     private static @NonNull Request get(@NonNull String path, @Nullable String cookie) {
@@ -246,10 +268,15 @@ public final class PasskeyChecks {
     }
 
     private static @NonNull Request finish(@NonNull String path, @NonNull String cookie,
-            @NonNull String csrf, @NonNull String ceremony, byte @NonNull [] body) {
+            @NonNull String csrf, @NonNull String ceremony, @NonNull String credential) {
         return post(path, cookie, csrf, ORIGIN,
                 Map.of("X-Ceremony-Id", List.of(ceremony),
-                        "Content-Type", List.of("application/json")), body);
+                        "Content-Type", List.of("application/json")), credential.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The first text member with this name in a credential's JSON. */
+    private static @NonNull String member(@NonNull String credential, @NonNull String name) {
+        return capture(credential, "\"" + name + "\":\"([A-Za-z0-9_-]+)\"");
     }
 
     private static @NonNull String cookie(@NonNull MarshaledResponse response) {

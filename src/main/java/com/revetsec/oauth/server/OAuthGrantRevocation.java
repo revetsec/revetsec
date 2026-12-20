@@ -22,15 +22,15 @@ import com.revetsec.json.JsonObject;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.Optional;
-import java.util.function.BiFunction;
-import java.util.function.BooleanSupplier;
+import java.util.Set;
 import static java.util.Objects.requireNonNull;
 import static com.revetsec.oauth.server.OAuthStoreFailure.Reason.*;
 
-/** Monotonic whole-grant revocation. Unknown/wrong-owner credentials have one prepared ordinary response. */
+/**
+ * Monotonic revocation: a user's token ends its whole grant, and a token that a client got for itself ends alone.
+ * Unknown/wrong-owner credentials have one prepared ordinary response.
+ */
 final class OAuthGrantRevocation {
  private final @NonNull OAuthStoreCoordinator coordinator;
  private final @NonNull OAuthStoreRecordCodec codec;
@@ -46,20 +46,13 @@ final class OAuthGrantRevocation {
  }
  @NonNull OAuthStatusResponse revoke(@NonNull OAuthServerRequest request, @NonNull OAuthServerClientRepository clients,
    @NonNull StaticJwksSource keys, @NonNull Deadline deadline) {
-  return revokeSelected(request, (d, admission) -> Optional.of(OAuthServerClientSelection.registered(OAuthServerClientAdmission.authenticate(request, clients, d, this.limits))), keys, null, deadline);
+  return revoke(request, new OAuthServerClientSelection(clients, this.limits, null), keys, null, deadline);
  }
  @NonNull OAuthStatusResponse revoke(@NonNull OAuthServerRequest request, @NonNull OAuthServerClientSelection clients,
-   @NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> resources,
-   @NonNull StaticJwksSource keys, @NonNull Deadline deadline) {
-  return revokeSelected(request, (d, admission) -> clients.authenticate(request, resources, d, admission), keys, null, deadline);
+   @NonNull OAuthIssuerKeyLifecycle keys, @NonNull Deadline deadline) {
+  return revoke(request, clients, keys.recognitionKeys(deadline), keys, deadline);
  }
- @NonNull OAuthStatusResponse revoke(@NonNull OAuthServerRequest request,@NonNull OAuthServerClientSelection clients,
-   @NonNull Map<@NonNull String,@NonNull Set<@NonNull String>> resources,
-   @NonNull OAuthIssuerKeyLifecycle keys,@NonNull Deadline deadline){
-  return revokeSelected(request,(d,admission)->clients.authenticate(request,resources,d,admission),keys.recognitionKeys(deadline),keys,deadline);
- }
- private @NonNull OAuthStatusResponse revokeSelected(@NonNull OAuthServerRequest request,
-   @NonNull BiFunction<@NonNull Deadline, @NonNull BooleanSupplier, @NonNull Optional<OAuthServerClientSelection.@NonNull Selected>> clients,
+ @NonNull OAuthStatusResponse revoke(@NonNull OAuthServerRequest request, @NonNull OAuthServerClientSelection clients,
    @NonNull StaticJwksSource keys, @Nullable OAuthIssuerKeyLifecycle lifecycle, @NonNull Deadline deadline) {
   if (request.endpoint() != OAuthServerRequest.Endpoint.REVOCATION) throw OAuthServerRequest.invalid();
   requireNonNull(keys);
@@ -69,26 +62,14 @@ final class OAuthGrantRevocation {
   // every other token follows the compact JWT parser, including malformed leading-dot values.
   boolean refresh = OAuthServerCredential.isRefresh(token);
   for (int attempt = 0; attempt < this.attempts; attempt++) {
-   MetadataAdmission[] admission = {MetadataAdmission.RETRY};
-   Optional<OAuthServerClientSelection.Selected> selected = clients.apply(deadline, () -> {
-    admission[0] = admitMetadata(request, keys, refresh, deadline); return admission[0] == MetadataAdmission.FETCH;
-   });
-   if (selected.isEmpty()) {
-    if (admission[0] == MetadataAdmission.NOOP) return response;
-    continue;
-   }
-   OAuthServerClientSelection.Selected selectedClient = selected.orElseThrow();
-   OAuthServerClientRegistration client = selectedClient.client();
-   String id; JsonObject claims = null;
-   try {
-    if (refresh) id = OAuthServerCredential.refreshDigest(token);
-    else { claims = this.status.retainedClaims(token, keys, deadline); id = OAuthStoreFormat.stringMember(claims, "jti").orElseThrow(OAuthServerRequest::invalid); }
-   } catch (IllegalArgumentException invalid) { return response; }
-   catch (OAuthServerAdmissionFailure invalid) {
-    if (invalid.reason() != OAuthServerAdmissionFailure.Reason.INVALID_TOKEN) throw invalid;
-    OAuthServerClientAdmission.remaining(deadline); return response;
-   }
-   OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline);session.allowExpiryNoop();
+   Optional<OAuthServerClientSelection.Authenticated> authenticated = clients.authenticate(request, deadline,
+     (clientId, assertion) -> revocable(request, token, refresh, keys, clientId, assertion, deadline));
+   if (authenticated.isEmpty()) return response;
+   OAuthServerClientSelection.Authenticated client = authenticated.orElseThrow();
+   Recognized recognized = recognize(token, refresh, keys, deadline);
+   if (recognized == null) return response;
+   String id = recognized.id(); JsonObject claims = recognized.claims();
+   OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline, client.assertion());session.allowExpiryNoop();
    if(lifecycle!=null){StaticJwksSource admittedKeys=lifecycle.verificationKeys(deadline,session::authorityNow);
     if(!refresh){
      JsonObject current;
@@ -98,7 +79,10 @@ final class OAuthGrantRevocation {
     }
    }
    OAuthAuthorizationRecord credential = this.status.read(session, this.codec.key(refresh ? OAuthStoreKey.Kind.REFRESH_TOKEN : OAuthStoreKey.Kind.ACCESS_TOKEN, id));
-   if (credential == null) { if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) return response; else continue; }
+   if (credential == null) {
+    if (claims != null ? endedClientToken(session, request, client, claims, id) : session.barrier() == OAuthStoreCommitStatus.COMMITTED) return response;
+    continue;
+   }
    OAuthStoreKey grantKey = this.codec.key(OAuthStoreKey.Kind.GRANT, credential.text("grantId"));
    OAuthAuthorizationRecord grant = this.status.read(session, grantKey);
    if (grant == null) { if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) return response; else continue; }
@@ -111,59 +95,90 @@ final class OAuthGrantRevocation {
      throw failure;
     }
    } else this.status.checkAccessGrant(credential, grant);
-   OAuthStoreFence subject = session.subject(grant.text("subject"));
-   String resource = request.value("resource");
-   boolean owned = grant.text("clientId").equals(client.getClientId())
-    && OAuthAuthorizationRecord.equalDigest(grant.text("clientHash"), selectedClient.fingerprint())
-    && (resource == null || resource.equals(grant.text("resource")))
-    && credential.matchesIssuer(session.issuer()) && grant.matchesSubject(subject)
-    && (claims == null || this.status.matches(claims, credential, grant.text("resource")));
+   // Revocation only takes access away. A client may therefore give up a grant that it could no longer use, also after
+   // a change of its version, or between a registration and a metadata document.
+   boolean owned = owned(session, request, client.clientId(), credential, grant, claims);
+   // Naming a client is enough only for a public one. This grant was issued to a client that proved its key.
+   if (owned && client.method() == OAuthServerClientIdentity.Method.NONE && OAuthServerClientIdentity.isDocumentWithKey(client.clientId(), grant.text("clientHash")))
+    throw OAuthServerClientAdmission.failure(OAuthServerAdmissionFailure.Reason.INVALID_CLIENT);
    session.requireBefore(credential.retention()); session.requireBefore(grant.retention());
    OAuthStoreCommitStatus result = owned && grant.text("status").equals("ACTIVE") ? terminate(session, grantKey, grant) : session.barrier();
    if (result == OAuthStoreCommitStatus.COMMITTED || result == OAuthStoreCommitStatus.TIME_EXPIRED) return response;
   }
   throw new OAuthStoreFailure(UNAVAILABLE);
  }
- private enum MetadataAdmission { FETCH, NOOP, RETRY }
- /** A bounded local pre-read spends no fetch permit and never substitutes for final authenticated store admission. */
- private @NonNull MetadataAdmission admitMetadata(@NonNull OAuthServerRequest request, @NonNull StaticJwksSource keys,
-   boolean refresh, @NonNull Deadline deadline) {
-  String id; JsonObject claims = null;
+ /** A token that this issuer wrote: its record ID, and the claims of an access token. */
+ private record Recognized(@NonNull String id, @Nullable JsonObject claims) {}
+ private @Nullable Recognized recognize(@NonNull String token, boolean refresh, @NonNull StaticJwksSource keys, @NonNull Deadline deadline) {
   try {
-   if (refresh) id = OAuthServerCredential.refreshDigest(request.required("token"));
-   else {
-    claims = this.status.retainedClaims(request.required("token"), keys, deadline);
-    id = OAuthStoreFormat.stringMember(claims, "jti").orElseThrow(OAuthServerRequest::invalid);
-   }
-  } catch (IllegalArgumentException invalid) { OAuthServerClientAdmission.remaining(deadline); return MetadataAdmission.NOOP; }
+   if (refresh) return new Recognized(OAuthServerCredential.refreshDigest(token), null);
+   JsonObject claims = this.status.retainedClaims(token, keys, deadline);
+   return new Recognized(OAuthStoreFormat.stringMember(claims, "jti").orElseThrow(OAuthServerRequest::invalid), claims);
+  } catch (IllegalArgumentException invalid) { return null; }
   catch (OAuthServerAdmissionFailure invalid) {
    if (invalid.reason() != OAuthServerAdmissionFailure.Reason.INVALID_TOKEN) throw invalid;
-   OAuthServerClientAdmission.remaining(deadline); return MetadataAdmission.NOOP;
+   OAuthServerClientAdmission.remaining(deadline); return null;
   }
-  OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline); session.allowExpiryNoop();
-  OAuthAuthorizationRecord credential = this.status.read(session, this.codec.key(refresh ? OAuthStoreKey.Kind.REFRESH_TOKEN : OAuthStoreKey.Kind.ACCESS_TOKEN, id));
-  if (credential != null) {
-   OAuthAuthorizationRecord grant = this.status.read(session, this.codec.key(OAuthStoreKey.Kind.GRANT, credential.text("grantId")));
-   if (grant != null) {
-    if (refresh) {
-     try { checkRefresh(credential, grant, id); }
-     catch (OAuthStoreFailure failure) {
-      // Provisional rows can straddle a legitimate rotation; only confirmed contradictory facts are corruption.
-      if (session.barrier() != OAuthStoreCommitStatus.COMMITTED) return MetadataAdmission.RETRY;
-      throw failure;
+ }
+ /**
+  * Whether this request could end a grant of the client that it names. Only then is the client's document worth a fetch. For any
+  * other token the answer is the ordinary one, which tells a caller nothing. Every fact is checked again after authentication.
+  */
+ private boolean revocable(@NonNull OAuthServerRequest request, @NonNull String token, boolean refresh, @NonNull StaticJwksSource keys, @NonNull String clientId,
+   @Nullable OAuthOneUseAssertion assertion, @NonNull Deadline deadline) {
+  Recognized recognized = recognize(token, refresh, keys, deadline);
+  if (recognized == null) return false;
+  OAuthStoreKey key = this.codec.key(refresh ? OAuthStoreKey.Kind.REFRESH_TOKEN : OAuthStoreKey.Kind.ACCESS_TOKEN, recognized.id());
+  for (int attempt = 0; attempt < this.attempts; attempt++) {
+   OAuthStoreCoordinator.Session session = this.coordinator.begin(deadline, assertion);
+   OAuthAuthorizationRecord credential = this.status.read(session, key);
+   if (credential != null) {
+    OAuthAuthorizationRecord grant = this.status.read(session, this.codec.key(OAuthStoreKey.Kind.GRANT, credential.text("grantId")));
+    if (grant != null && grant.text("status").equals("ACTIVE") && grant.text("clientId").equals(clientId)) {
+     try {
+      if (refresh) checkRefresh(credential, grant, recognized.id());
+      else this.status.checkAccessGrant(credential, grant);
+     } catch (OAuthStoreFailure contradictory) {
+      // Rotation can change the pair between reads. Confirm a contradiction before reporting corruption.
+      if (session.barrier() == OAuthStoreCommitStatus.CONFLICT) continue;
+      throw contradictory;
      }
-    } else this.status.checkAccessGrant(credential, grant);
-    OAuthStoreFence subject = session.subject(grant.text("subject"));
-    String resource = request.value("resource");
-    session.requireBefore(credential.retention()); session.requireBefore(grant.retention());
-    if (grant.text("status").equals("ACTIVE") && grant.text("clientId").equals(request.required("client_id"))
-      && (resource == null || resource.equals(grant.text("resource"))) && credential.matchesIssuer(session.issuer())
-      && grant.matchesSubject(subject) && (claims == null || this.status.matches(claims, credential, grant.text("resource"))))
-     return MetadataAdmission.FETCH;
+     if (owned(session, request, clientId, credential, grant, recognized.claims())
+       && session.effectiveNow().isBefore(credential.retention()) && session.effectiveNow().isBefore(grant.retention())) return true;
+    }
    }
+   // No authentication or second store read follows a refusal to fetch.
+   if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) return false;
   }
-  OAuthStoreCommitStatus result = session.barrier();
-  return result == OAuthStoreCommitStatus.COMMITTED || result == OAuthStoreCommitStatus.TIME_EXPIRED ? MetadataAdmission.NOOP : MetadataAdmission.RETRY;
+  throw new OAuthStoreFailure(UNAVAILABLE);
+ }
+ private boolean owned(OAuthStoreCoordinator.@NonNull Session session, @NonNull OAuthServerRequest request, @NonNull String clientId,
+   @NonNull OAuthAuthorizationRecord credential, @NonNull OAuthAuthorizationRecord grant, @Nullable JsonObject claims) {
+  OAuthStoreFence subject = session.subject(grant.text("subject"));
+  return grant.text("clientId").equals(clientId) && namesResource(request, grant)
+   && credential.matchesIssuer(session.issuer()) && grant.matchesSubject(subject)
+   && (claims == null || this.status.matches(claims, credential, grant.text("resource")));
+ }
+ /**
+  * For a genuine token without a user's record: ends it if this client got it for itself. The record, not the configuration,
+  * says which kind of token it is, so a client can also give one up whose resource is no longer configured.
+  * @return false after a conflict, which needs another attempt
+  */
+ private boolean endedClientToken(OAuthStoreCoordinator.@NonNull Session session, @NonNull OAuthServerRequest request,
+   OAuthServerClientSelection.@NonNull Authenticated client, @NonNull JsonObject claims, @NonNull String jti) {
+  OAuthStoreKey key = this.codec.key(OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN, jti);
+  OAuthAuthorizationRecord token = this.status.read(session, key);
+  if (token == null) return session.barrier() == OAuthStoreCommitStatus.COMMITTED;
+  boolean owned = token.text("clientId").equals(client.clientId()) && namesResource(request, token)
+   && token.matchesIssuer(session.issuer()) && this.status.matches(claims, token, token.text("resource"));
+  session.requireBefore(token.retention());
+  OAuthStoreCommitStatus result = owned && token.text("status").equals("ISSUED") ? terminate(session, key, token) : session.barrier();
+  return result == OAuthStoreCommitStatus.COMMITTED || result == OAuthStoreCommitStatus.TIME_EXPIRED;
+ }
+ /** The optional resource parameter may name the token's resource in either spelling that a token request may use. Empty means absent. */
+ private static boolean namesResource(@NonNull OAuthServerRequest request, @NonNull OAuthAuthorizationRecord record) {
+  String named = request.value("resource"), resource = record.text("resource");
+  return named == null || named.isEmpty() || OAuthServerConfiguration.configuredResource(named, Set.of(resource)).equals(resource);
  }
  /** Trusted app grant reference; repeating a reconciled revocation never increments an epoch or resurrects a grant. */
  void revokeGrant(@NonNull String grantId, @NonNull Deadline deadline) {
@@ -191,10 +206,10 @@ final class OAuthGrantRevocation {
     || refresh.text("status").equals("USED") == grant.text("refreshId").equals(id)) throw new OAuthStoreFailure(CORRUPT_STATE);
  }
  private @NonNull OAuthStoreCommitStatus terminate(OAuthStoreCoordinator.@NonNull Session session, @NonNull OAuthStoreKey key,
-   @NonNull OAuthAuthorizationRecord grant) {
+   @NonNull OAuthAuthorizationRecord record) {
   OAuthAuthorizationRecord terminated;
   OAuthStoreEntry entry;
-  try { terminated = grant.terminated(this.limits, this.subjectLimit); entry = session.seal(key, terminated.retention(), terminated.toPayload()); }
+  try { terminated = record.terminated(this.limits, this.subjectLimit); entry = session.seal(key, terminated.retention(), terminated.toPayload()); }
   catch (VirtualMachineError fatal) { throw fatal; }
   catch (Throwable failure) { OAuthStoreCoordinator.preserveInterrupt(failure); throw new OAuthStoreFailure(CORRUPT_STATE); }
   return session.commit(List.of(OAuthStoreTransaction.Mutation.fromPut(entry)));

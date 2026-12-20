@@ -28,11 +28,14 @@ import com.revetsec.json.JsonNumber;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
+import com.revetsec.webauthn.WebAuthnRejectionReason;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.concurrent.Immutable;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static java.util.Objects.requireNonNull;
@@ -41,9 +44,11 @@ import static java.util.Objects.requireNonNull;
  * Bounded decoder of the browser's {@code PublicKeyCredential.toJSON()} registration and assertion shapes. It checks
  * client data against a caller-held ceremony challenge, but returns no registration or authentication proof. Store
  * state, single-use challenge consumption and (for assertions) the stored-key signature check remain required.
+ * The kind of the stored ceremony decides which flags and members are required.
  * Client extension results are unsigned page input and are never evidence. An absent credProps.rk at registration
- * means that discoverability is unknown; an explicit false is rejected. At authentication, only an absent or false
- * appid is accepted. Results of extensions that Revetsec did not request are otherwise ignored, within the JSON limits.
+ * means that discoverability is unknown; an explicit false is rejected, except for a security key that is only a second
+ * factor. At authentication, only an absent or false appid is accepted. Results of extensions that Revetsec did not
+ * request are otherwise ignored, within the JSON limits.
  */
 @Immutable
 final class WebAuthnResponseJson {
@@ -84,18 +89,20 @@ final class WebAuthnResponseJson {
         this.maximumAuthenticatorDataBytes = maximumAuthenticatorDataBytes;
     }
 
-    WebAuthnAuthenticatorData.@NonNull Registration parseRegistration(byte @NonNull [] body,
+    @NonNull Registration parseRegistration(WebAuthnCeremonyState.@NonNull Kind kind, byte @NonNull [] body,
             byte @NonNull [] expectedChallenge) throws WebAuthnResponseException {
+        requireNonNull(kind);
         requireNonNull(expectedChallenge);
         JsonObject root = parseRoot(body);
         byte[] credentialId = credentialId(root);
         JsonObject response = object(root.getMembers().get("response"));
-        requireRegistrationExtensions(root);
+        // Passkey sign-in sends no allowCredentials, so it could never use a credential that is not discoverable.
+        requireRegistrationExtensions(root, kind != WebAuthnCeremonyState.Kind.SECURITY_KEY_REGISTRATION);
         byte[] clientJson = decoded(response.getMembers(), "clientDataJSON", 1, this.maximumClientDataBytes);
         try {
             this.clientData.verify(clientJson, WebAuthnClientData.Ceremony.REGISTRATION, expectedChallenge);
         } catch (WebAuthnClientDataException exception) {
-            throw new WebAuthnResponseException();
+            throw new WebAuthnResponseException(exception.reason());
         }
         byte[] attestationObject = decoded(response.getMembers(), "attestationObject", 1,
                 this.maximumAttestationBytes);
@@ -107,28 +114,29 @@ final class WebAuthnResponseJson {
             authenticatedData = WebAuthnNoneAttestation.parse(attestationObject,
                     this.maximumAttestationBytes, this.maximumAuthenticatorDataBytes).getAuthenticatorData();
         } catch (WebAuthnCborException exception) {
-            throw new WebAuthnResponseException();
+            throw new WebAuthnResponseException(exception.reason());
         }
         if (!MessageDigest.isEqual(responseAuthData, authenticatedData))
             throw new WebAuthnResponseException();
         WebAuthnAuthenticatorData.Registration registration;
         try {
             registration = WebAuthnAuthenticatorData.parseRegistration(authenticatedData,
-                    this.expectedRpIdHash, this.maximumAuthenticatorDataBytes);
+                    this.expectedRpIdHash, kind.registrationFlags(), this.maximumAuthenticatorDataBytes);
         } catch (WebAuthnCborException exception) {
-            throw new WebAuthnResponseException();
+            throw new WebAuthnResponseException(exception.reason());
         }
         if (!MessageDigest.isEqual(credentialId, registration.credentialId())
                 || algorithm(response.getMembers()) != registration.algorithm())
             throw new WebAuthnResponseException();
-        requireTransports(response.getMembers());
+        int transports = transports(response.getMembers());
         if (response.getMembers().containsKey("publicKey"))
             decoded(response.getMembers(), "publicKey", 1, 1_024);
-        return registration;
+        return new Registration(registration, transports);
     }
 
-    @NonNull Assertion parseAssertion(byte @NonNull [] body, byte @NonNull [] expectedChallenge)
-            throws WebAuthnResponseException {
+    @NonNull Assertion parseAssertion(WebAuthnCeremonyState.@NonNull Kind kind, byte @NonNull [] body,
+            byte @NonNull [] expectedChallenge) throws WebAuthnResponseException {
+        requireNonNull(kind);
         requireNonNull(expectedChallenge);
         JsonObject root = parseRoot(body);
         byte[] credentialId = credentialId(root);
@@ -138,7 +146,7 @@ final class WebAuthnResponseJson {
         try {
             this.clientData.verify(clientJson, WebAuthnClientData.Ceremony.AUTHENTICATION, expectedChallenge);
         } catch (WebAuthnClientDataException exception) {
-            throw new WebAuthnResponseException();
+            throw new WebAuthnResponseException(exception.reason());
         }
         byte[] authenticatorData = decoded(response.getMembers(), "authenticatorData",
                 WebAuthnNoneAttestation.MINIMUM_AUTHENTICATOR_DATA_BYTES,
@@ -146,12 +154,18 @@ final class WebAuthnResponseJson {
         WebAuthnAuthenticatorData.Assertion flags;
         try {
             flags = WebAuthnAuthenticatorData.parseAssertion(authenticatorData,
-                    this.expectedRpIdHash, this.maximumAuthenticatorDataBytes);
+                    this.expectedRpIdHash, kind.assertionRequiresUserVerification(),
+                    this.maximumAuthenticatorDataBytes);
         } catch (WebAuthnCborException exception) {
-            throw new WebAuthnResponseException();
+            throw new WebAuthnResponseException(exception.reason());
         }
         byte[] signature = decoded(response.getMembers(), "signature", 1, MAXIMUM_SIGNATURE_BYTES);
-        byte[] userHandle = decoded(response.getMembers(), "userHandle", 1, MAXIMUM_USER_HANDLE_BYTES);
+        // A security key can omit the handle when the request lists its credentials. Only a second factor does that,
+        // for an account that the application already knows.
+        JsonValue handle = response.getMembers().get("userHandle");
+        byte[] userHandle = kind.isSecondFactor()
+                && (handle == null || handle instanceof JsonNull) ? null
+                : decoded(response.getMembers(), "userHandle", 1, MAXIMUM_USER_HANDLE_BYTES);
         return new Assertion(credentialId, userHandle, authenticatorData, clientJson, signature, flags,
                 this.expectedRpIdHash);
     }
@@ -226,22 +240,26 @@ final class WebAuthnResponseJson {
         return algorithm;
     }
 
-    private static void requireTransports(@NonNull Map<@NonNull String, @NonNull JsonValue> response)
+    private static int transports(@NonNull Map<@NonNull String, @NonNull JsonValue> response)
             throws WebAuthnResponseException {
         JsonValue transports = response.get("transports");
         if (!(transports instanceof JsonArray array) || array.getElements().size() > 16)
             throw new WebAuthnResponseException();
+        List<String> names = new ArrayList<>(array.getElements().size());
         for (JsonValue transport : array.getElements()) {
             if (!(transport instanceof JsonString string) || string.getValue().length() > 64)
                 throw new WebAuthnResponseException();
+            names.add(string.getValue());
         }
+        return WebAuthnTransports.fromNames(names);
     }
 
     /**
-     * Rejects only a credential that the browser reports as not discoverable: sign-in sends no allowCredentials, so it
-     * could never be used. Many browsers omit rk, which leaves discoverability unknown.
+     * Rejects only a credential that the browser reports as not discoverable. Many browsers omit rk, which leaves
+     * discoverability unknown.
      */
-    private static void requireRegistrationExtensions(@NonNull JsonObject root) throws WebAuthnResponseException {
+    private static void requireRegistrationExtensions(@NonNull JsonObject root, boolean discoverableRequired)
+            throws WebAuthnResponseException {
         JsonObject extensions = optionalObject(root, "clientExtensionResults");
         if (extensions == null)
             return;
@@ -249,8 +267,12 @@ final class WebAuthnResponseJson {
         if (credentialProperties == null)
             return;
         JsonValue residentKey = credentialProperties.getMembers().get("rk");
-        if (residentKey != null && (!(residentKey instanceof JsonBoolean resident) || !resident.getValue()))
+        if (residentKey == null)
+            return;
+        if (!(residentKey instanceof JsonBoolean resident))
             throw new WebAuthnResponseException();
+        if (discoverableRequired && !resident.getValue())
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.CREDENTIAL_NOT_DISCOVERABLE);
     }
 
     /**
@@ -263,8 +285,12 @@ final class WebAuthnResponseJson {
         if (extensions == null)
             return;
         JsonValue appId = extensions.getMembers().get("appid");
-        if (appId != null && (!(appId instanceof JsonBoolean used) || used.getValue()))
+        if (appId == null)
+            return;
+        if (!(appId instanceof JsonBoolean used))
             throw new WebAuthnResponseException();
+        if (used.getValue())
+            throw new WebAuthnResponseException(WebAuthnRejectionReason.UNSUPPORTED_RESPONSE);
     }
 
     /** Returns null only for an absent member; JSON null and every other non-object value are rejected. */
@@ -274,23 +300,42 @@ final class WebAuthnResponseJson {
         return value == null ? null : object(value);
     }
 
+    /** Parsed registration input with the browser's unsigned transport hints. */
+    @Immutable
+    static final class Registration {
+        private final WebAuthnAuthenticatorData.@NonNull Registration data;
+        private final int transports;
+
+        private Registration(WebAuthnAuthenticatorData.@NonNull Registration data, int transports) {
+            this.data = data;
+            this.transports = transports;
+        }
+
+        WebAuthnAuthenticatorData.@NonNull Registration data() { return this.data; }
+        int transports() { return this.transports; }
+
+        @Override public @NonNull String toString() {
+            return "WebAuthnResponseJson.Registration{<unverified>}";
+        }
+    }
+
     /** Parsed assertion input, still subject to stored-key signature and authoritative-state checks. */
     @Immutable
     static final class Assertion {
         private final byte @NonNull [] credentialId;
-        private final byte @NonNull [] userHandle;
+        private final byte @Nullable [] userHandle;
         private final byte @NonNull [] authenticatorData;
         private final byte @NonNull [] clientDataJson;
         private final byte @NonNull [] signature;
         private final byte @NonNull [] expectedRpIdHash;
         private final WebAuthnAuthenticatorData.@NonNull Assertion flags;
 
-        private Assertion(byte @NonNull [] credentialId, byte @NonNull [] userHandle,
+        private Assertion(byte @NonNull [] credentialId, byte @Nullable [] userHandle,
                 byte @NonNull [] authenticatorData, byte @NonNull [] clientDataJson,
                 byte @NonNull [] signature, WebAuthnAuthenticatorData.@NonNull Assertion flags,
                 byte @NonNull [] expectedRpIdHash) {
             this.credentialId = credentialId.clone();
-            this.userHandle = userHandle.clone();
+            this.userHandle = userHandle == null ? null : userHandle.clone();
             this.authenticatorData = authenticatorData.clone();
             this.clientDataJson = clientDataJson.clone();
             this.signature = signature.clone();
@@ -299,16 +344,17 @@ final class WebAuthnResponseJson {
         }
 
         byte @NonNull [] credentialId() { return this.credentialId.clone(); }
-        byte @NonNull [] userHandle() { return this.userHandle.clone(); }
+        /** Absent only where a second factor's response omits it. */
+        byte @Nullable [] userHandle() { return this.userHandle == null ? null : this.userHandle.clone(); }
         byte @NonNull [] authenticatorData() { return this.authenticatorData.clone(); }
         byte @NonNull [] clientDataJson() { return this.clientDataJson.clone(); }
         byte @NonNull [] signature() { return this.signature.clone(); }
         WebAuthnAuthenticatorData.@NonNull Assertion flags() { return this.flags; }
 
-        WebAuthnAssertionSignature.@NonNull Check verifyWithStoredKey(byte @NonNull [] keyCbor)
-                throws WebAuthnCborException {
+        WebAuthnAssertionSignature.@NonNull Check verifyWithStoredKey(byte @NonNull [] keyCbor,
+                boolean userVerificationRequired) throws WebAuthnCborException {
             return WebAuthnAssertionSignature.verify(keyCbor, this.authenticatorData, this.clientDataJson,
-                    this.signature, this.expectedRpIdHash);
+                    this.signature, this.expectedRpIdHash, userVerificationRequired);
         }
 
         @Override public @NonNull String toString() {

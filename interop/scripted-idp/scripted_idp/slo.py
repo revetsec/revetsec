@@ -66,8 +66,8 @@ def _signed(root, field, relay, destination, key_directory, binding="redirect"):
 
 
 def logout_request(spec, key_directory):
-    spec = mint._object(spec, ("clock", "sp", "subject", "ids", "relay_state", "binding"),
-                        ("clock", "sp", "subject"))
+    spec = mint._object(spec, ("clock", "sp", "subject", "ids", "relay_state", "binding",
+                               "encryption"), ("clock", "sp", "subject"))
     now = mint._instant(mint._object(spec["clock"], ("now",), ("now",))["now"])
     sp = mint._object(spec["sp"], ("entity_id", "slo_url"), ("entity_id", "slo_url"))
     entity_id = mint._string(sp["entity_id"], "sp.entity_id")
@@ -82,14 +82,19 @@ def logout_request(spec, key_directory):
     relay = spec.get("relay_state")
     if relay is not None:
         mint._string(relay, "relay_state", 80)
+    encryption = spec.get("encryption")
+    if encryption is not None:
+        encryption = mint._encryption_options(mint._object(encryption, mint.ENCRYPTION_OPTIONS))
     root = x._root(x.SAMLP, "LogoutRequest", {"p": x.SAMLP, "a": x.SAML},
                    ID=request_id, Version="2.0", IssueInstant=mint._format(now),
                    NotOnOrAfter=mint._format(now + datetime.timedelta(minutes=5)),
                    Destination=destination)
     x._sub(root, x.SAML, "Issuer", x.IDP)
-    x._sub(root, x.SAML, "NameID", name_id,
-           Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent",
-           NameQualifier=x.IDP, SPNameQualifier=entity_id)
+    name = x._sub(root, x.SAML, "NameID", name_id,
+                  Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent",
+                  NameQualifier=x.IDP, SPNameQualifier=entity_id)
+    if encryption is not None:
+        root.replace(name, mint._encrypt("EncryptedID", name, key_directory, encryption))
     if session_index is not None:
         x._sub(root, x.SAMLP, "SessionIndex", session_index)
     result = _signed(root, "SAMLRequest", relay, destination, key_directory,

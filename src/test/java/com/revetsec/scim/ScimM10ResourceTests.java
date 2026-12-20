@@ -91,7 +91,7 @@ class ScimM10ResourceTests {
         String scalar = "{\"schemas\":[\""+USER+"\",\""+ENTERPRISE+"\"],\"userName\":\"a\",\""+ENTERPRISE+"\":{\"manager\":\"m-1\"}}";
         rejected(create(ScimTestResourceTypes.userWithEnterpriseInstance(),scalar),ScimErrorType.INVALID_VALUE);
         assertEquals("m-1",ScimEnterpriseUser.fromResource(accepted(create(ScimTestResourceTypes.userWithEnterpriseInstance(),scalar,
-                compatibility(ScimCompatibilityFeature.COMPLEX_VALUE_AS_SCALAR))).getResource()).getManager().orElseThrow().find("value").filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElseThrow());
+                compatibility(ScimCompatibilityFeature.ENTERPRISE_MANAGER_SHAPES))).getResource()).getManager().orElseThrow().find("value").filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElseThrow());
     }
 
     @Test void integerWireTokensRejectFractionAndExponentAtEveryPosition() {

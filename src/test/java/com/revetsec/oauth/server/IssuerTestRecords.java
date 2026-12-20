@@ -55,7 +55,7 @@ final class IssuerTestRecords {
    }
    try {floor=Instant.ofEpochSecond(OAuthStoreFormat.longMember(payload,"minimumSeconds").orElse(0L),OAuthStoreFormat.longMember(payload,"minimumNanos").orElse(0L));}
    catch(IllegalArgumentException | java.time.DateTimeException ignored){floor=Instant.EPOCH;}
-  } else if(key.getKind()==OAuthStoreKey.Kind.ACCESS_TOKEN) {
+  } else if(key.getKind()==OAuthStoreKey.Kind.ACCESS_TOKEN || key.getKind()==OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN) {
    floor=Instant.ofEpochSecond(OAuthStoreFormat.longMember(payload,"issued").orElse(0L));
   }
   byte[] material=new byte[32];for(int n=0;n<32;n++)material[n]=(byte)(n+1);

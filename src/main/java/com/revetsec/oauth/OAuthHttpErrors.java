@@ -37,7 +37,7 @@ final class OAuthHttpErrors {
 		if (failure instanceof OAuthTransportException) return OAuthTransportException.fromReason(failure.getReason(), null);
 		if (failure instanceof OAuthResponseException) return OAuthResponseException.fromReason(failure.getReason());
 		if (failure instanceof OAuthValidationException) return OAuthValidationException.fromReason(failure.getReason());
-		if (failure instanceof OAuthConfigurationException) return OAuthConfigurationException.fromReason(failure.getReason());
+		if (failure instanceof OAuthConfigurationException configuration) return configuration.copyForCaller();
 		if (failure instanceof PendingAuthorizationStoreException) return PendingAuthorizationStoreException.fromReason(failure.getReason());
 		if (failure instanceof AuthorizationErrorException authorization)
 			return AuthorizationErrorException.fromErrorCode(authorization.getErrorCode().orElse(""));
@@ -46,7 +46,8 @@ final class OAuthHttpErrors {
 
 	static @NonNull OAuthException fromExchange(@NonNull HttpExchangeException exception) {
 		return switch (exception.getKind()) {
-			case TIMEOUT -> OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null);
+			case TIMEOUT -> exception.isCallerDeadlineTimeout() ? OAuthTransportException.fromCallerDeadlineTimeout()
+					: OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE, null);
 			case IO -> OAuthTransportException.fromReason(OAuthException.Reason.NETWORK_FAILURE,
 					exception.getCause() instanceof IOException io ? io : null);
 			case INTERRUPTED -> OAuthTransportException.fromReason(OAuthException.Reason.INTERRUPTED, null);
