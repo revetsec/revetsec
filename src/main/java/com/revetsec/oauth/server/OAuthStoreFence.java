@@ -18,7 +18,6 @@ package com.revetsec.oauth.server;
 
 import com.revetsec.json.JsonObject;
 import org.jspecify.annotations.NonNull;
-import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.Set;
 import static java.util.Objects.requireNonNull;
@@ -26,8 +25,6 @@ import static java.util.Objects.requireNonNull;
 /** Typed permanent records. A later grant binds incarnation AND epoch for both issuer and subject. */
 final class OAuthStoreFence {
 	private static final @NonNull Set<@NonNull String> SUBJECT_FIELDS = Set.of("schema", "incarnation", "epoch");
-	private static final @NonNull Set<@NonNull String> ISSUER_FIELDS =
-		Set.of("schema", "incarnation", "epoch", "highWaterSeconds", "highWaterNanos");
 	private final @NonNull String incarnation;
 	private final long epoch;
 	private final @NonNull Instant highWater;
@@ -47,23 +44,14 @@ final class OAuthStoreFence {
 	static @NonNull OAuthStoreFence fromRoot(@NonNull OAuthIssuerRootV2 root) {
 		return new OAuthStoreFence(root.incarnation(), root.epoch(), root.minimum(), true);
 	}
+	/** Decodes a subject fence. Issuer state is stored only as the schema-two root, which {@link OAuthIssuerRootV2} reads. */
 	static @NonNull OAuthStoreFence decode(@NonNull JsonObject payload, OAuthStoreKey.@NonNull Kind kind) {
 		requireNonNull(payload); requireNonNull(kind);
-		boolean issuer = kind == OAuthStoreKey.Kind.ISSUER_STATE;
-		if ((!issuer && kind != OAuthStoreKey.Kind.SUBJECT_STATE)
-			|| !payload.getMembers().keySet().equals(issuer ? ISSUER_FIELDS : SUBJECT_FIELDS)
+		if (kind != OAuthStoreKey.Kind.SUBJECT_STATE || !payload.getMembers().keySet().equals(SUBJECT_FIELDS)
 			|| OAuthStoreFormat.longMember(payload, "schema").orElse(-1L) != 1L) throw OAuthStoreFormat.invalid();
 		String incarnation = OAuthStoreFormat.stringMember(payload, "incarnation").orElseThrow(OAuthStoreFormat::invalid);
 		long epoch = OAuthStoreFormat.longMember(payload, "epoch").orElseThrow(OAuthStoreFormat::invalid);
-		Instant highWater = Instant.EPOCH;
-		if (issuer) {
-			long seconds = OAuthStoreFormat.longMember(payload, "highWaterSeconds").orElseThrow(OAuthStoreFormat::invalid);
-			long nanos = OAuthStoreFormat.longMember(payload, "highWaterNanos").orElseThrow(OAuthStoreFormat::invalid);
-			if (nanos < 0 || nanos > 999999999) throw OAuthStoreFormat.invalid();
-			try { highWater = Instant.ofEpochSecond(seconds, nanos); }
-			catch (DateTimeException failure) { throw OAuthStoreFormat.invalid(); }
-		}
-		return new OAuthStoreFence(incarnation, epoch, highWater, issuer);
+		return new OAuthStoreFence(incarnation, epoch, Instant.EPOCH, false);
 	}
 	@NonNull OAuthStoreFence advance(@NonNull Instant now) {
 		try { return new OAuthStoreFence(this.incarnation, Math.addExact(this.epoch, 1),

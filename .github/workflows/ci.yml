@@ -30,33 +30,27 @@ defaults:
     shell: bash
 
 jobs:
-  # Gating. Tier 0 only: contract tests (PublicApiContractTests, PackageDependencyTests, SourcePolicyTests,
-  # ContractMetaTests) and ClaimsLintTests all run inside `verify`, so the plan's `claims-lint` job is
-  # covered here. Javadoc is built only by the `javadoc` job, from its pinned JDK; every other job passes
-  # -Dmaven.javadoc.skip=true.
-  test:
-    name: Test (JDK ${{ matrix.jdk }})
+  # Resolve new test plugins once before the JDKs start. Keep this small cache
+  # separate so it cannot take the place of a job's full dependency cache.
+  test-plugins:
+    name: Cache Surefire and Failsafe
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      # Do not cancel the other JDKs when one fails; every JDK's result is useful.
-      fail-fast: false
-      matrix:
-        jdk: ['17', '21', '25', '27']
+    timeout-minutes: 5
     steps:
-      - name: Check out
+      - &checkout
+        name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Corretto ${{ matrix.jdk }}
+      - &corretto-17
+        name: Set up Corretto 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
-          java-version: ${{ matrix.jdk }}
+          java-version: '17'
           cache-jdk: true
 
-      # Cache plugins for each job separately and reuse its previous downloads after a POM edit.
       - &maven-path
         name: Locate Maven repository
         id: maven
@@ -65,16 +59,79 @@ jobs:
           printf 'repository=%s\n' "$HOME/.m2/repository" >> "$GITHUB_OUTPUT"
           mvn -B --version | awk '/^Apache Maven / { print "version=" $3 }' >> "$GITHUB_OUTPUT"
 
-      - &maven-dependencies
-        name: Cache Maven dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore test plugins
+        id: plugins
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &plugin-cache
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-plugins-${{ steps.maven.outputs.version }}-${{ hashFiles('pom.xml', '.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-plugins-${{ steps.maven.outputs.version }}-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-plugins-
+
+      # The integration profile declares Failsafe. Both help goals use the
+      # POM's versions without compiling the project or running tests.
+      - name: Resolve test plugins on a cache miss
+        if: steps.plugins.outputs.cache-hit != 'true'
+        id: resolve
+        continue-on-error: true
+        run: >-
+          mvn -B -ntp --strict-checksums -Pintegration
+          org.apache.maven.plugins:maven-surefire-plugin:help
+          org.apache.maven.plugins:maven-failsafe-plugin:help
+
+      # A failed download leaves the real jobs free to use their own caches.
+      - name: Save the complete plugin cache
+        if: steps.resolve.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.maven.outputs.repository }}
-          key: &maven-key ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.maven.outputs.version }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          key: ${{ steps.plugins.outputs.cache-primary-key }}
+
+  # Gating. Tier 0 only: contract tests (PublicApiContractTests, PackageDependencyTests, SourcePolicyTests,
+  # ContractMetaTests) and ClaimsLintTests all run inside `verify`, so the plan's `claims-lint` job is
+  # covered here. Javadoc is built only by the `javadoc` job, from its pinned JDK; every other job passes
+  # -Dmaven.javadoc.skip=true.
+  test:
+    name: Test (JDK ${{ matrix.jdk }})
+    needs: test-plugins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      # Do not cancel the other JDKs when one fails; every JDK's result is useful.
+      fail-fast: false
+      matrix:
+        jdk: ['17', '21', '25', '27']
+    steps:
+      - *checkout
+
+      - name: Set up Corretto ${{ matrix.jdk }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: ${{ matrix.jdk }}
+          cache-jdk: true
+
+      - *maven-path
+
+      - name: Cache test dependencies across JDKs
+        id: dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &test-cache
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-${{ hashFiles('pom.xml', '.mvn/**') }}
           restore-keys: |
-            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.maven.outputs.version }}-
-            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
             setup-java-${{ runner.os }}-x64-maven-
+
+      # A partial hit can have the previous plugin versions. Restore the
+      # current versions alongside those dependencies before Maven runs.
+      - &restore-test-plugins
+        name: Restore shared test plugins
+        if: steps.dependencies.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *plugin-cache
 
       - name: Verify tests and compatibility with the published API
         run: mvn -B -ntp -Dmaven.javadoc.skip=true -Papi-diff verify
@@ -106,6 +163,7 @@ jobs:
   # Gating. Case mapping and number formatting under Turkish and Arabic default locales.
   locale:
     name: Locale (${{ matrix.locale.tag }}, JDK 21)
+    needs: test-plugins
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -137,14 +195,11 @@ jobs:
 
       - &test-dependencies
         name: Restore Maven dependencies
+        id: dependencies
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.maven.outputs.repository }}
-          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
-          restore-keys: |
-            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-
-            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
-            setup-java-${{ runner.os }}-x64-maven-
+        with: *test-cache
+
+      - *restore-test-plugins
 
       - name: Assert the JVM picks up the locale
         env:
@@ -248,7 +303,17 @@ jobs:
           cache-jdk: true
 
       - *maven-path
-      - *maven-dependencies
+
+      - &maven-dependencies
+        name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: &maven-key ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.maven.outputs.version }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.maven.outputs.version }}-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            setup-java-${{ runner.os }}-x64-maven-
 
       - &exclude-revetsec
         name: Keep locally built Revetsec artifacts out of the dependency cache
@@ -816,25 +881,32 @@ jobs:
   # provider's realm-key HMAC signature is rejected. Testcontainers owns teardown; this runner needs no Ryuk.
   integration:
     name: Integration (Keycloak, JDK 17)
+    needs: test-plugins
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       TESTCONTAINERS_RYUK_DISABLED: 'true'
     steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Corretto 17
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: corretto
-          java-version: '17'
-          cache-jdk: true
-
+      - *checkout
+      - *corretto-17
       - *maven-path
-      - *maven-dependencies
+
+      # Keep Testcontainers and Failsafe in the integration cache. On a cold
+      # start, reuse the test matrix's common dependencies.
+      - name: Cache integration dependencies
+        id: dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-integration-${{ steps.maven.outputs.version }}-${{ hashFiles('pom.xml', '.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-integration-${{ steps.maven.outputs.version }}-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-integration-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
+            setup-java-${{ runner.os }}-x64-maven-
+
+      - *restore-test-plugins
 
       # ResourceProviderFixturesIT deliberately refuses test-time pulls. Prepare the
       # same digest used by both Keycloak fixtures before Failsafe can select either.

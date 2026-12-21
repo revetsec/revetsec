@@ -295,7 +295,9 @@ public final class PostgresqlBrowserSessions implements BrowserSessionStore {
         } catch(Exception malformed) {throw unavailable();}
     }
     private static boolean sameSession(BrowserSessions.@NonNull Session left,BrowserSessions.@NonNull Session right) {
-        return left.id.equals(right.id) && left.csrf.equals(right.csrf) && left.binding.equals(right.binding);
+        // BrowserBinding has no value equality: a binding read back from the database is a new object.
+        return left.id.equals(right.id) && LocalInputs.matches(left.csrf,right.csrf)
+                && LocalInputs.matches(left.binding.toSecretString(),right.binding.toSecretString());
     }
     private static boolean samePending(BrowserSessions.@Nullable Pending left,BrowserSessions.@NonNull Pending right) {
         return left!=null && left.handle.equals(right.handle) && left.nonce.equals(right.nonce);

@@ -42,7 +42,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.maven.outputs.repository }}
-          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-${{ hashFiles('pom.xml', '.mvn/**') }}
           restore-keys: |
             ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-
             ci-maven-${{ runner.os }}-${{ runner.arch }}-test-

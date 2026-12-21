@@ -453,6 +453,23 @@ final class OAuthRefreshRotationTests {
   assertEquals("ACTIVE",record(OAuthStoreKey.Kind.GRANT).text("status")); assertEquals(digest(t1),head());
   String t2=refresh(rotate(engine,t1)); assertEquals(digest(t2),head());
  }
+ @TestFactory @NonNull Stream<@NonNull DynamicTest> aRetryWhoseReplacementIsNotTheGrantsActiveTokenIsCorruptionAndChangesNothing() {
+  return Stream.of("status","grantId","issuerEpoch","subjectIncarnation","horizon").map(mode->DynamicTest.dynamicTest(mode,()->{
+   var t=new OAuthRefreshRotationTests();var engine=t.graced(Duration.ofSeconds(30));
+   String t0=refresh(t.issued());t.at(NOW.plusSeconds(60));String t1=refresh(t.rotate(engine,t0));
+   // Corrupt the replacement that a retry would retire; the grant still names it as its current token.
+   var key=t.refreshKey(t1);var entry=requireNonNull(t.store.rows.get(key));JsonObject p=IssuerTestRecords.open(t.codec,entry,Clock.fixed(t.clock.time,ZoneOffset.UTC));
+   JsonObject corrupt=switch(mode){
+    case "status"->changed(changed(changed(p,"status",JsonString.fromValue("USED")),"successor",JsonString.fromValue(OTHER)),"used",JsonNumber.fromValue(NOW.plusSeconds(60).getEpochSecond()));
+    case "issuerEpoch"->changed(p,mode,JsonNumber.fromValue(1L));
+    case "horizon"->changed(p,mode,JsonNumber.fromValue(entry.getRetainUntil().plusSeconds(1).getEpochSecond()));
+    default->changed(p,mode,JsonString.fromValue(OTHER));
+   };
+   t.store.rows.put(key,IssuerTestRecords.seal(t.codec,key,entry.getRetainUntil(),corrupt.toJson()));
+   t.at(NOW.plusSeconds(61));var before=Map.copyOf(t.store.rows);
+   failed(OAuthStoreFailure.Reason.CORRUPT_STATE,()->t.rotate(engine,t0));assertEquals(before,t.store.rows);
+  }));
+ }
  @Test void aRetryAfterTheGrantWasRevokedIsRefused() {
   var engine=graced(Duration.ofSeconds(30));
   String t0=refresh(issued());

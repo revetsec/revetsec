@@ -153,10 +153,16 @@ final class OAuthStoreGrammarBoundaryTests {
 			+ ",\"payload\":" + payload + "}";
 	}
 
-	@Test void fencePreservesTheFullInstantAndOnlyIssuerTimeAdvances() {
-		JsonObject maximumNanos = JsonObject.builder().put("schema", 1L).put("incarnation", NONCE).put("epoch", 0L)
+	@Test void onlySubjectFencesDecodeAndOnlyIssuerTimeAdvances() {
+		// Issuer state is read only as the schema-two root; a schema-one issuer fence is refused.
+		JsonObject issuerFence = JsonObject.builder().put("schema", 1L).put("incarnation", NONCE).put("epoch", 0L)
 			.put("highWaterSeconds", NOW.getEpochSecond()).put("highWaterNanos", 999_999_999L).build();
-		assertEquals(999_999_999, OAuthStoreFence.decode(maximumNanos, OAuthStoreKey.Kind.ISSUER_STATE).highWater().getNano());
+		assertThrows(IllegalArgumentException.class, () -> OAuthStoreFence.decode(issuerFence, OAuthStoreKey.Kind.ISSUER_STATE));
+		JsonObject subject = JsonObject.builder().put("schema", 1L).put("incarnation", NONCE).put("epoch", 7L).build();
+		assertEquals(7L, OAuthStoreFence.decode(subject, OAuthStoreKey.Kind.SUBJECT_STATE).epoch());
+		assertThrows(IllegalArgumentException.class, () -> OAuthStoreFence.decode(subject, OAuthStoreKey.Kind.ISSUER_STATE));
+		JsonObject schemaTwo = JsonObject.builder().put("schema", 2L).put("incarnation", NONCE).put("epoch", 7L).build();
+		assertThrows(IllegalArgumentException.class, () -> OAuthStoreFence.decode(schemaTwo, OAuthStoreKey.Kind.SUBJECT_STATE));
 
 		Instant later = NOW.plusSeconds(10);
 		assertEquals(later, OAuthStoreFence.initialIssuer(NONCE, NOW).advance(later).highWater());
