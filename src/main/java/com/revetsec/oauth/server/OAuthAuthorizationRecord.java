@@ -57,6 +57,8 @@ final class OAuthAuthorizationRecord {
    "resource", "scopes", "issued", "retain");
  private static final @NonNull Set<@NonNull String> REFRESH = Set.of("schema", "id", "status", "expires",
    "issuerIncarnation", "issuerEpoch", "subjectIncarnation", "subjectEpoch", "grantId", "horizon");
+ /** A replaced refresh token names the token that replaced it and when, so a retry within the grace period can be recognized. */
+ private static final @NonNull Set<@NonNull String> USED_REFRESH = Set.copyOf(fields(REFRESH, "successor", "used"));
  private static final @NonNull Set<@NonNull String> CONSUMED_ASSERTION = Set.of("schema", "id", "purpose", "expires", "retain");
  private static final @NonNull Set<@NonNull String> CLIENT_ACCESS = Set.of("schema", "id", "status", "expires",
    "issuerIncarnation", "issuerEpoch", "clientId", "clientHash", "resource", "scopes", "issued", "retain");
@@ -160,7 +162,7 @@ final class OAuthAuthorizationRecord {
    case INTERACTION -> INTERACTION;
    case CODE -> status.equals("USED") ? USED_CODE : CODE;
    case GRANT -> status.equals("ACTIVE") || status.equals("REVOKED") ? ISSUED_GRANT : GRANT;
-   case ACCESS_TOKEN -> ACCESS; case REFRESH_TOKEN -> REFRESH;
+   case ACCESS_TOKEN -> ACCESS; case REFRESH_TOKEN -> status.equals("USED") ? USED_REFRESH : REFRESH;
    case CONSUMED_ASSERTION -> CONSUMED_ASSERTION; case CLIENT_ACCESS_TOKEN -> CLIENT_ACCESS;
    default -> throw OAuthStoreFormat.invalid(); };
   if (!payload.getMembers().keySet().equals(fields) || OAuthStoreFormat.longMember(payload, "schema").orElse(-1L) != 1L)
@@ -221,6 +223,11 @@ final class OAuthAuthorizationRecord {
     r.issuedBefore(expires);
    } else {
     if (!status.equals("ACTIVE") && !status.equals("USED")) throw OAuthStoreFormat.invalid(); nonce(r.text("grantId")); r.horizon();
+    if (status.equals("USED")) {
+     nonce(r.text("successor"));
+     // A token is replaced while it is valid, and never by itself.
+     if (r.text("successor").equals(r.text("id")) || !r.instant("used").isBefore(expires)) throw OAuthStoreFormat.invalid();
+    }
    }
   }
   return r;
@@ -268,9 +275,18 @@ final class OAuthAuthorizationRecord {
   if (this.kind != OAuthStoreKey.Kind.GRANT || !text("status").equals("ACTIVE")) throw OAuthStoreFormat.invalid();
   return updated(Map.of("clientHash", JsonString.fromValue(clientHash)), limits, subjectLimit);
  }
- @NonNull OAuthAuthorizationRecord refreshUsed(@NonNull OAuthServerIngressLimits limits, int subjectLimit) {
+ /** Retires this token in favor of {@code successor} at {@code used}, rounded down to whole seconds. */
+ @NonNull OAuthAuthorizationRecord refreshUsed(@NonNull String successor, @NonNull Instant used,
+   @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
   if (this.kind != OAuthStoreKey.Kind.REFRESH_TOKEN || !text("status").equals("ACTIVE")) throw OAuthStoreFormat.invalid();
-  return updated(Map.of("status", JsonString.fromValue("USED")), limits, subjectLimit);
+  return updated(Map.of("status", JsonString.fromValue("USED"), "successor", JsonString.fromValue(successor),
+   "used", com.revetsec.json.JsonNumber.fromValue(used.getEpochSecond())), limits, subjectLimit);
+ }
+ /** When a retry of this replaced token stops being accepted, or null if its replacement is no longer the current token. */
+ @Nullable Instant retryEnd(@NonNull OAuthAuthorizationRecord grant, @NonNull Duration gracePeriod) {
+  if (this.kind != OAuthStoreKey.Kind.REFRESH_TOKEN || !text("status").equals("USED") || gracePeriod.isZero()
+    || !grant.text("status").equals("ACTIVE") || !text("successor").equals(grant.text("refreshId"))) return null;
+  return instant("used").plus(gracePeriod);
  }
  private @NonNull OAuthAuthorizationRecord updated(@NonNull Map<@NonNull String, @NonNull JsonValue> changes,
    @NonNull OAuthServerIngressLimits limits, int subjectLimit) {

@@ -135,6 +135,8 @@ public final class IssuerStoreProbe {
 				.stateSealer(StateSealer.withActiveKey(sealingKey).maximumSealedLength(16384).build())
 				.maximumStoreRecordBytes(16384)
 				.grantPolicy((context, budget) -> decision()).refreshTokensEnabled(true)
+				// These checks replay a refresh token right after its rotation, so the grace period is off here.
+				.refreshTokenGracePeriod(Duration.ZERO)
 				.clock(Clock.fixed(Instant.ofEpochSecond(Long.parseLong(
 						java.util.Objects.requireNonNull(System.getenv("REVETSEC_TEST_ISSUER_TIME")))), ZoneOffset.UTC))
 				.requestTimeout(totalDeadline.compareTo(Duration.ofSeconds(5)) < 0

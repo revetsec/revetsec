@@ -26,8 +26,8 @@
   <properties><maven.compiler.release>17</maven.compiler.release></properties>
   <dependencies>
     <dependency><groupId>com.revetsec</groupId><artifactId>revetsec</artifactId></dependency>
-    <dependency><groupId>com.pyranid</groupId><artifactId>pyranid</artifactId><version>4.9.0</version></dependency>
-    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.14</version><scope>runtime</scope></dependency>
+    <dependency><groupId>com.pyranid</groupId><artifactId>pyranid</artifactId><version>4.10.1</version></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.15</version><scope>runtime</scope></dependency>
     <!-- Standalone database probes also exercise the example application hosts. -->
     <dependency><groupId>com.revetsec.examples</groupId><artifactId>self-issued</artifactId><version>${project.version}</version><scope>test</scope></dependency>
     <dependency><groupId>com.revetsec.examples</groupId><artifactId>passkeys-soklet</artifactId><version>${project.version}</version><scope>test</scope></dependency>

@@ -1,6 +1,6 @@
 # PostgreSQL issuer storage with Pyranid
 
-This unpublished fixture implements the schema-2 admitted-time issuer SPI on one PostgreSQL primary using the released Pyranid 4.9.0 artifact from Maven Central. Revetsec core acquires no database dependency. Applications own access, keys, TLS, pools, capacity, witness/recovery admission, migration and operating procedures.
+This unpublished fixture implements the schema-2 admitted-time issuer SPI on one PostgreSQL primary using the released Pyranid 4.10.1 artifact from Maven Central. Revetsec core acquires no database dependency. Applications own access, keys, TLS, pools, capacity, witness/recovery admission, migration and operating procedures.
 
 `IssuerFixture` explicitly selects `maximumStoreRecordBytes(16384)` and `maximumSealedLength(16384)` in every sealing-key mode, including rotation and lost-key controls. Global library defaults stay 3,800 bytes; the SQL issuer ceiling stays 16,384 **bytes**. A narrower application profile remains valid. The selected settings do not promise universal legacy conversion or sufficient aggregate capacity. The [capacity-profile runner](../capacity-profile/README.md) verifies the actual builder, the example builder, all issuer schemas and adapter profile refusal before data writes.
 
@@ -20,6 +20,8 @@ python3 verification/issuer-store/run.py \
   --fixture-jar /absolute/issuer-store.jar --pyranid-jar /absolute/pyranid.jar \
   --driver-jar /absolute/postgresql.jar --output /absolute/new-receipt
 ```
+
+The fixture sets `refreshTokenGracePeriod(Duration.ZERO)` so the race and lost-response checks exercise immediate rejection of a reused refresh token. The [issuer default](../../docs/oauth-server-application-contracts.md#rotate-refresh-credentials) allows a retry for 30 seconds.
 
 `StoreContract` and `RecordingStore` capture genuine public engine transactions; they do not construct restricted authority. The process runner exercises rollback, complete exact predicates, barriers, separate-JVM code/refresh races, wire acknowledgement loss, process/primary interruption, restart, worker-health refusal and missing established roots. `--recovery` adds the separately bounded logical archive exercise in [RECOVERY.md](RECOVERY.md). The source-bound shared-clock issuer runner is [run_issuer.py](../../examples/postgresql-pending-store/run_issuer.py).
 

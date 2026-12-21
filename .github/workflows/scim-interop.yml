@@ -82,9 +82,9 @@ jobs:
           fi
 
       # Maven checks the download against Central's published checksums (--strict-checksums).
-      - name: Resolve Soklet 4.0.0 from Maven Central
+      - name: Resolve Soklet 4.2.0 from Maven Central
         run: |
-          mvn -B -ntp --strict-checksums dependency:get -Dartifact=com.soklet:soklet:4.0.0 -Dtransitive=false \
+          mvn -B -ntp --strict-checksums dependency:get -Dartifact=com.soklet:soklet:4.2.0 -Dtransitive=false \
             -DremoteRepositories=central::default::https://repo.maven.apache.org/maven2
 
       - name: Build current SCIM core and pinned adapter
@@ -95,16 +95,19 @@ jobs:
           import os
           from pathlib import Path
           import subprocess
-          from verification.examples import adapter_compatibility
+          from verification.examples import adapter_compatibility, artifact_names
 
           root = Path.cwd()
           adapter = root / ".scim-inputs/adapter"
-          revision = json.loads((root / "examples/pins.json").read_text())["adapter"]["revision"]
+          pins = json.loads((root / "examples/pins.json").read_text())
+          revision = pins["adapter"]["revision"]
           compatibility = adapter_compatibility.prepare_adapter(root, adapter, revision)
           receipt = Path(os.environ["RUNNER_TEMP"]) / "ADAPTER-COMPATIBILITY.json"
           receipt.write_text(json.dumps(compatibility, indent=2) + "\n")
           try:
               subprocess.run(["mvn", "-B", "-ntp", "-f", str(adapter / "pom.xml"),
+                              "-Drevetsec.version=" + artifact_names.project_version(root / "pom.xml"),
+                              "-Dsoklet.version=" + pins["framework"]["version"],
                               "-Dmaven.javadoc.skip=true", "-Dgpg.skip=true", "clean", "install"],
                              check=True)
           finally:

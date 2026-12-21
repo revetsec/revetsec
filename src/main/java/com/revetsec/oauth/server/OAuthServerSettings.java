@@ -34,6 +34,7 @@ final class OAuthServerSettings {
  final @NonNull Duration clientAccessTokenLifetime;
  final @NonNull Duration refreshTokenIdleLifetime;
  final @NonNull Duration refreshTokenAbsoluteLifetime;
+ final @NonNull Duration refreshTokenGracePeriod;
  final @NonNull Duration clockSkew;
  final @NonNull Duration totalDeadline;
  final @NonNull Duration requestTimeout;
@@ -60,6 +61,7 @@ final class OAuthServerSettings {
   this.clientAccessTokenLifetime = Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME.require(builder.clientAccessTokenLifetime == null ? Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME.getDefaultDuration() : builder.clientAccessTokenLifetime);
   this.refreshTokenIdleLifetime = Limits.AS_REFRESH_TOKEN_IDLE_LIFETIME.require(builder.refreshTokenIdleLifetime == null ? Limits.AS_REFRESH_TOKEN_IDLE_LIFETIME.getDefaultDuration() : builder.refreshTokenIdleLifetime);
   this.refreshTokenAbsoluteLifetime = Limits.AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME.require(builder.refreshTokenAbsoluteLifetime == null ? Limits.AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME.getDefaultDuration() : builder.refreshTokenAbsoluteLifetime);
+  this.refreshTokenGracePeriod = Limits.AS_REFRESH_TOKEN_GRACE_PERIOD.require(builder.refreshTokenGracePeriod == null ? Limits.AS_REFRESH_TOKEN_GRACE_PERIOD.getDefaultDuration() : builder.refreshTokenGracePeriod);
   this.clockSkew = Limits.AS_CLOCK_SKEW.require(builder.clockSkew == null ? Limits.AS_CLOCK_SKEW.getDefaultDuration() : builder.clockSkew);
   this.totalDeadline = Limits.AS_TOTAL_DEADLINE.require(builder.totalDeadline == null ? Limits.AS_TOTAL_DEADLINE.getDefaultDuration() : builder.totalDeadline);
   this.requestTimeout = Limits.AS_REQUEST_TIMEOUT.require(builder.requestTimeout == null ? Limits.AS_REQUEST_TIMEOUT.getDefaultDuration() : builder.requestTimeout);
@@ -98,6 +100,7 @@ final class OAuthServerSettings {
   private @Nullable Duration clientAccessTokenLifetime;
   private @Nullable Duration refreshTokenIdleLifetime;
   private @Nullable Duration refreshTokenAbsoluteLifetime;
+  private @Nullable Duration refreshTokenGracePeriod;
   private @Nullable Duration clockSkew;
   private @Nullable Duration totalDeadline;
   private @Nullable Duration requestTimeout;
@@ -122,6 +125,7 @@ final class OAuthServerSettings {
   @NonNull Builder clientAccessTokenLifetime(@Nullable Duration value) { this.clientAccessTokenLifetime = value; return this; }
   @NonNull Builder refreshTokenIdleLifetime(@Nullable Duration value) { this.refreshTokenIdleLifetime = value; return this; }
   @NonNull Builder refreshTokenAbsoluteLifetime(@Nullable Duration value) { this.refreshTokenAbsoluteLifetime = value; return this; }
+  @NonNull Builder refreshTokenGracePeriod(@Nullable Duration value) { this.refreshTokenGracePeriod = value; return this; }
   @NonNull Builder clockSkew(@Nullable Duration value) { this.clockSkew = value; return this; }
   @NonNull Builder totalDeadline(@Nullable Duration value) { this.totalDeadline = value; return this; }
   @NonNull Builder requestTimeout(@Nullable Duration value) { this.requestTimeout = value; return this; }
@@ -150,6 +154,7 @@ final class OAuthServerSettings {
    checkedDuration(this.clientAccessTokenLifetime, Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME, ConfigurationDiagnostic.OAUTH_CLIENT_ACCESS_TOKEN_LIFETIME_INVALID, issues);
    Duration refreshTokenIdleLifetimeValue = checkedDuration(this.refreshTokenIdleLifetime, Limits.AS_REFRESH_TOKEN_IDLE_LIFETIME, ConfigurationDiagnostic.OAUTH_REFRESH_TOKEN_IDLE_LIFETIME_INVALID, issues);
    Duration refreshTokenAbsoluteLifetimeValue = checkedDuration(this.refreshTokenAbsoluteLifetime, Limits.AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME, ConfigurationDiagnostic.OAUTH_REFRESH_TOKEN_ABSOLUTE_LIFETIME_INVALID, issues);
+   checkedDuration(this.refreshTokenGracePeriod, Limits.AS_REFRESH_TOKEN_GRACE_PERIOD, ConfigurationDiagnostic.OAUTH_REFRESH_TOKEN_GRACE_PERIOD_INVALID, issues);
    Duration clockSkewValue = checkedDuration(this.clockSkew, Limits.AS_CLOCK_SKEW, ConfigurationDiagnostic.OAUTH_CLOCK_SKEW_INVALID, issues);
    Duration totalDeadlineValue = checkedDuration(this.totalDeadline, Limits.AS_TOTAL_DEADLINE, ConfigurationDiagnostic.OAUTH_TOTAL_DEADLINE_INVALID, issues);
    Duration requestTimeoutValue = checkedDuration(this.requestTimeout, Limits.AS_REQUEST_TIMEOUT, ConfigurationDiagnostic.OAUTH_REQUEST_TIMEOUT_INVALID, issues);

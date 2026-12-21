@@ -33,8 +33,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parent
 APP_ROOT = ROOT.parent / "self-issued"
-IMAGE_DIGEST = "sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636"
-IMAGE = "postgres:18.4@" + IMAGE_DIGEST
+IMAGE_DIGEST = "sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6"
+IMAGE = "postgres:19.0@" + IMAGE_DIGEST
 FRAMEWORK_PIN = json.loads((ROOT.parent / "pins.json").read_text())["framework"]
 
 
@@ -304,6 +304,7 @@ def main() -> None:
                 app_rotated_access, app_rotated_refresh = issuer_pair(
                     run_app("established-refresh", app_refresh),
                     "application-established-startup-rotates-refresh")
+                app_rotated_at = time.monotonic()
                 check(app_rotated_refresh != app_refresh, "application-refresh-credential-changed")
                 check(run_app("established-active", app_rotated_access) == "ACTIVE",
                       "application-new-token-active-across-jvms")
@@ -486,6 +487,10 @@ def main() -> None:
                                   and app_rotated_access.encode("ascii") not in recovered_body
                                   and next_access.encode("ascii") not in recovered_body,
                                   "application-key-overlap-recovers-" + label + "-resource")
+                    # The application keeps the default 30-second grace period, within which the
+                    # replaced token would be a retry. Replay it after the period, measured by the
+                    # database clock, which runs with this one.
+                    time.sleep(max(0.0, 32.0 - (time.monotonic() - app_rotated_at)))
                     check(run_app("established-refresh", app_refresh) == "REJECTED",
                           "application-used-refresh-rejected")
                     try:

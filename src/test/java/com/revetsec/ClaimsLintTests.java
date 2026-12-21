@@ -323,7 +323,7 @@ final class ClaimsLintTests {
 			}
 			entries.add(new AllowlistEntry(index + 1, path, substring));
 		}
-		return entries;
+		return List.copyOf(entries);
 	}
 
 	/**

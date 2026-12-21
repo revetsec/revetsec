@@ -18,8 +18,6 @@ package com.revetsec.oauth.server;
 
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
-import com.revetsec.StoreAdmission;
-import com.revetsec.internal.crypto.ClosedMigrationIntent;
 import com.revetsec.internal.crypto.SealedStateAccess;
 import com.revetsec.internal.crypto.SealedStateType;
 import com.revetsec.internal.crypto.SealerV1;
@@ -129,48 +127,6 @@ final class OAuthIssuerCapacityGoldenTests {
         return tests;
     }
 
-    @TestFactory @NonNull List<@NonNull DynamicTest> closedConversionPreservesAllFactsOrReturnsNoReplacement() {
-        List<DynamicTest> tests = new ArrayList<>();
-        for (Vector v : selected("golden")) for (int k : List.of(1, 64))
-            tests.add(DynamicTest.dynamicTest("CAP-02/closed/" + v.name() + "/K" + k, () -> {
-                StateSealer s = sealer(k);
-                var old = new OAuthStoreRecordCodec(v.issuer(), s, 16384);
-                var codec = target(v, s);
-                var source = old.seal(v.key(), v.retention(), v.payload().toJson());
-                assertEquals(v.oldOuter().replace(id(70), source.getVersion()), raw(source, s, 1));
-                assertEquals(wire(utf8(v.oldOuter()).length, k), source.toSealedForm().length());
-                var root = old.seal(old.issuerKey(), OAuthStoreFormat.PERMANENT,
-                        JsonObject.builder().put("schema", 1L).put("incarnation", id(4)).put("epoch", Long.MAX_VALUE)
-                                .put("highWaterSeconds", v.floor().getEpochSecond())
-                                .put("highWaterNanos", (long) v.floor().getNano()).build().toJson());
-                var migration = new OAuthStoreMigrationCodec(codec, 16384, ClosedMigrationIntent.fromExternalIntent(
-                        id(1), StoreAdmission.fromIdentifiers(id(2), id(3)), Set.of(ClosedMigrationIntent.Format.ISSUER_SCHEMA2)));
-                var pinned = migration.openRoot(root);
-                Map<OAuthStoreKey, OAuthStoreEntry> original = Map.of(source.getKey(), source, root.getKey(), root);
-                String sourceBytes = source.toSealedForm(), rootBytes = root.toSealedForm();
-                if (v.completeBytes() > 12170) {
-                    assertThrows(IllegalArgumentException.class, () -> migration.convert(source, pinned));
-                } else {
-                    var replacement = migration.convert(source, pinned);
-                    assertNotEquals(source.getVersion(), replacement.getVersion());
-                    assertEquals(source.getKey(), replacement.getKey());
-                    assertEquals(source.getRetainUntil(), replacement.getRetainUntil());
-                    assertEquals(v.outer().replace(id(70), replacement.getVersion()), raw(replacement, s, 2));
-                    assertEquals(wire(v.completeBytes(), k), replacement.toSealedForm().length());
-                    assertEquals(v.payload(), codec.open(replacement, CLOCK).payload());
-                    assertEquals(v.floor(), codec.open(replacement, CLOCK).floor());
-                    semantic(v, codec.open(replacement, CLOCK).payload());
-                }
-                // The closed codec returns a prepared value; it owns no store and cannot publish it.
-                assertSame(source, original.get(v.key()));
-                assertSame(root, original.get(root.getKey()));
-                assertEquals(sourceBytes, source.toSealedForm());
-                assertEquals(rootBytes, root.toSealedForm());
-                assertEquals(v.payload(), old.open(source, CLOCK));
-            }));
-        return tests;
-    }
-
     @TestFactory @NonNull List<@NonNull DynamicTest> interactionCapacityIncludesTheCompletedFootprint() {
         List<DynamicTest> tests = new ArrayList<>();
         for (Vector v : selected("admission")) for (int k : List.of(1, 64))
@@ -270,7 +226,6 @@ final class OAuthIssuerCapacityGoldenTests {
         @NonNull OAuthStoreKey key() { return OAuthStoreKey.fromStoredForm(value("key")); }
         @NonNull JsonObject payload() { return OAuthStoreRecordCodecV2.parse(unhex(value("payloadHex")), 16384); }
         @NonNull String outer() { return unhex(value("outerHex")); }
-        @NonNull String oldOuter() { return unhex(value("oldOuterHex")); }
         int completeBytes() { return Integer.parseInt(value("completeBytes")); }
         @NonNull Instant floor() { return Instant.ofEpochSecond(Long.parseLong(value("floorSeconds")), Long.parseLong(value("floorNanos"))); }
         @NonNull Instant retention() { return Instant.ofEpochSecond(Long.parseLong(value("retention"))); }

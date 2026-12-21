@@ -242,11 +242,6 @@ final class SealedStateAccessTests {
 				@NonNull SealedStateType type, @NonNull String sealed, @NonNull String context, @NonNull Clock clock) {
 			throw new UnsupportedOperationException("Foreign operations");
 		}
-		@Override public @NonNull AuthenticatedRecord openForMigration(@NonNull StateSealer sealer,
-				@NonNull SealedStateType type, @NonNull String sealed, @NonNull String context,
-				@NonNull ClosedMigrationIntent intent) {
-			throw new UnsupportedOperationException("Foreign operations");
-		}
 		@Override public @NonNull AuthenticatedRecord openPermanentFence(@NonNull StateSealer sealer,
 				@NonNull String sealed, @NonNull String context) {
 			throw new UnsupportedOperationException("Foreign operations");

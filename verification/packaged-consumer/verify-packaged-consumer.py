@@ -89,13 +89,13 @@ PUBLIC_API_CALLS = ("com.revetsec.json", "StateSealer", "OutboundUriPolicy", "co
 MAVEN_CONSUMER_SOURCES = ("pom.xml", "src")
 GRADLE_CONSUMER_SOURCES = ("build.gradle", "settings.gradle", "src")
 
-# The Gradle distribution the Gradle consumer builds with, pinned by SHA-256 and refreshed on 2026-10-28.
-# The 9.8 line supports the Java 17 through 27 consumer matrix. The digest is the one Gradle
+# The Gradle distribution the Gradle consumer builds with, pinned by SHA-256 and refreshed on 2026-12-21.
+# The 9.9 line supports the Java 17 through 27 consumer matrix. The digest is the one Gradle
 # publishes at GRADLE_DISTRIBUTION_URL + ".sha256", and it matched the downloaded archive. Dependabot does not
 # update this pin. Move it together with the download URL in .github/workflows/ci.yml, CONTRIBUTING.md and
 # verification/README.md; test_verify_packaged_consumer.py fails while they disagree.
-GRADLE_VERSION = "9.8.2"
-GRADLE_DISTRIBUTION_SHA256 = "21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607"
+GRADLE_VERSION = "9.9.4"
+GRADLE_DISTRIBUTION_SHA256 = "b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b"
 GRADLE_DISTRIBUTION_URL = f"https://services.gradle.org/distributions/gradle-{GRADLE_VERSION}-bin.zip"
 # Written by build.gradle's resolutionReport task.
 GRADLE_REPORT = Path("build", "revetsec-consumer", "resolution.json")

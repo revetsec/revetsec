@@ -14,7 +14,7 @@
 
 """Identify a supplied Soklet artifact by the Maven coordinates it carries.
 
-Soklet 4.0.0 is a published Maven Central release, so the examples pin its coordinates rather
+Soklet 4.2.0 is a published Maven Central release, so the examples pin its coordinates rather
 than a checksum. Maven checks downloads against Central's own published checksums.
 """
 

@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import zipfile
 
 try:
     import artifact_names
@@ -66,7 +67,7 @@ def main():
     args.core_source = args.core_source.resolve()
     args.adapter_source = args.adapter_source.resolve()
     framework = json.loads((args.core_source / "examples/pins.json").read_text())["framework"]
-    if framework["version"] != "4.0.0" or framework_artifact.jar_coordinates(args.framework_jar) != framework["coordinates"]:
+    if framework_artifact.jar_coordinates(args.framework_jar) != framework["coordinates"]:
         parser.error("Use the published " + framework["coordinates"] + " framework JAR")
     if (not args.work.is_absolute() or args.work.exists() or not args.maven.is_file()
             or not (args.java_home / "bin/keytool").is_file() or not (args.java_home / "bin/javac").is_file()
@@ -99,9 +100,15 @@ def main():
     for built, name in ((core, names["core"]), (adapter, names["adapter"])):
         if artifact_names.project_jar(built / "pom.xml") != name:
             raise RuntimeError("Supply the source used by the example dependency: " + name)
-    fw = args.work / "repository/com/soklet/soklet/4.0.0"; fw.mkdir(parents=True)
-    shutil.copy2(args.framework_jar, fw / "soklet-4.0.0.jar")
-    (fw / "soklet-4.0.0.pom").write_text('<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>com.soklet</groupId><artifactId>soklet</artifactId><version>4.0.0</version></project>')
+    version = artifact_names.version(framework["version"])
+    fw = args.work / "repository/com/soklet/soklet" / version
+    fw.mkdir(parents=True)
+    jar = fw / names["framework"]
+    shutil.copy2(args.framework_jar, jar)
+    with zipfile.ZipFile(jar) as archive:
+        jar.with_suffix(".pom").write_bytes(archive.read("META-INF/maven/com.soklet/soklet/pom.xml"))
+    if framework_artifact.pom_coordinates(jar.with_suffix(".pom")) != framework["coordinates"]:
+        raise RuntimeError("Soklet's embedded POM does not match " + framework["coordinates"])
     example = args.work / "example"
     # Read the example from the same frozen input as the library, never from another checkout.
     shutil.copytree(core / "examples/self-issued", example)
@@ -126,7 +133,8 @@ def main():
     core_version = artifact_names.project_version(core / "pom.xml")
     # The example's tests use the kit built from the same core source.
     run("testkit-install", command + ["-f", "testkit/pom.xml", "-DskipTests", "clean", "install"], core)
-    run("adapter-install", command + ["-Drevetsec.version=" + core_version, "-DskipTests", "clean", "install"], adapter)
+    run("adapter-install", command + ["-Drevetsec.version=" + core_version, "-Dsoklet.version=" + version,
+                                      "-DskipTests", "clean", "install"], adapter)
     run("example-verify", command + ["clean", "verify"], example)
     test_cp = example / "target/test-classpath.txt"
     run("test-classpath", command + ["dependency:build-classpath", "-DincludeScope=test", "-Dmdep.outputFile=" + str(test_cp)], example)

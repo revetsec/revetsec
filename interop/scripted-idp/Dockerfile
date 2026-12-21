@@ -25,9 +25,9 @@
 #     -e SCRIPTED_IDP_TLS_CERT=/run/tls/server.crt -e SCRIPTED_IDP_TLS_KEY=/run/tls/server.key \
 #     revetsec-scripted-idp serve
 
-# python:3.13.18-alpine3.24 (Python 3.13.18), multi-arch index digest proposed by Dependabot.
-# Check it with `docker buildx imagetools inspect python:3.13.18-alpine3.24`.
-FROM python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+# python:3.15.3-alpine3.25 (Python 3.15.3), multi-arch index digest resolved 2026-12-21.
+# Check it with `docker buildx imagetools inspect python:3.15.3-alpine3.25`.
+FROM python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 
 LABEL org.opencontainers.image.title="revetsec-scripted-idp" \
       org.opencontainers.image.description="Revetsec SAML test IdP (libxmlsec1 + signxml). Test tooling; never pushed." \

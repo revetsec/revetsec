@@ -4,7 +4,7 @@
 import argparse,base64,hashlib,json,os,secrets,socket,subprocess,tempfile,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
-IMAGE='sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a'
+IMAGE='sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6'
 sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
 def identity(s):return base64.urlsafe_b64encode(hashlib.sha256(s.encode()).digest()).decode().rstrip('=')
 def main():

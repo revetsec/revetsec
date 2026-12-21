@@ -16,6 +16,7 @@
 
 package com.revetsec.oauth.server;
 
+import com.revetsec.internal.Limits;
 import com.revetsec.internal.http.Deadline;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -39,17 +40,24 @@ final class OAuthRefreshRotation {
  private final @NonNull OAuthServerIngressLimits limits;
  private final @NonNull OAuthGrantRetention retention;
  private final OAuthTokenResponse.@NonNull Encoder encoder;
- private final @NonNull Duration accessLifetime, refreshIdle;
+ private final @NonNull Duration accessLifetime, refreshIdle, gracePeriod;
  private final boolean refreshEnabled;
  private final int attempts, subjectLimit;
  OAuthRefreshRotation(@NonNull OAuthStoreCoordinator coordinator, @NonNull OAuthStoreRecordCodec codec,
    @NonNull OAuthServerIngressLimits limits, @NonNull OAuthGrantRetention retention, OAuthTokenResponse.@NonNull Encoder encoder,
    @NonNull Duration accessLifetime, boolean refreshEnabled, @NonNull Duration refreshIdle, int attempts, int subjectLimit) {
+  this(coordinator, codec, limits, retention, encoder, accessLifetime, refreshEnabled, refreshIdle, Duration.ZERO, attempts, subjectLimit);
+ }
+ OAuthRefreshRotation(@NonNull OAuthStoreCoordinator coordinator, @NonNull OAuthStoreRecordCodec codec,
+   @NonNull OAuthServerIngressLimits limits, @NonNull OAuthGrantRetention retention, OAuthTokenResponse.@NonNull Encoder encoder,
+   @NonNull Duration accessLifetime, boolean refreshEnabled, @NonNull Duration refreshIdle, @NonNull Duration gracePeriod,
+   int attempts, int subjectLimit) {
   this.coordinator = requireNonNull(coordinator); this.codec = requireNonNull(codec); this.limits = requireNonNull(limits);
   this.retention = requireNonNull(retention); this.encoder = requireNonNull(encoder);
   this.accessLifetime = OAuthGrantRetention.duration(accessLifetime, Duration.ofSeconds(30), Duration.ofMinutes(15));
   retention.requireAccessLifetime(accessLifetime); this.refreshEnabled = refreshEnabled;
   this.refreshIdle = OAuthGrantRetention.duration(refreshIdle, Duration.ofMinutes(5), Duration.ofDays(7));
+  this.gracePeriod = Limits.AS_REFRESH_TOKEN_GRACE_PERIOD.require(gracePeriod);
   if (!codec.issuer().equals(encoder.issuer()) || attempts < 1 || attempts > 8 || subjectLimit < 16 || subjectLimit > 1024
     || accessLifetime.compareTo(refreshIdle) > 0) throw OAuthStoreFormat.invalid();
   this.attempts = attempts; this.subjectLimit = subjectLimit;
@@ -96,13 +104,24 @@ final class OAuthRefreshRotation {
     continue;
    }
    session.requireBefore(refresh.retention()); session.requireBefore(grant.retention());
-   if (used || grant.text("status").equals("REVOKED")) {
+   // The token that the current one replaced may be presented again within the grace period: its response may have been
+   // lost, or the client refreshed twice at once. Any other used token is a replay.
+   Instant retryEnd = used ? refresh.retryEnd(grant, this.gracePeriod) : null;
+   if (retryEnd != null && !session.effectiveNow().isBefore(retryEnd)) retryEnd = null;
+   if ((used && retryEnd == null) || grant.text("status").equals("REVOKED")) {
     if (grant.text("status").equals("REVOKED")) { if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) throw used ? reused() : invalid(); }
     else if (terminate(session, grantKey, grant)) throw reused();
     continue;
    }
    if (!session.effectiveNow().isBefore(refresh.expires()) || !session.effectiveNow().isBefore(grant.expires())) throw invalid();
    session.requireBefore(refresh.expires()); session.requireBefore(grant.expires());
+   if (retryEnd != null) session.requireBefore(retryEnd);
+   // A retry retires the token that replaced this one; a normal refresh retires this one.
+   OAuthStoreKey retiredKey = retryEnd == null ? refreshKey : this.codec.key(OAuthStoreKey.Kind.REFRESH_TOKEN, grant.text("refreshId"));
+   OAuthAuthorizationRecord retired = retryEnd == null ? refresh : read(session, retiredKey, true);
+   if (!retired.text("status").equals("ACTIVE") || !retired.text("grantId").equals(grant.text("id")) || !retired.sameLineage(grant)
+     || !retired.horizon().equals(grant.horizon()))
+    throw new OAuthStoreFailure(CORRUPT_STATE);
    Set<String> current = server.get(grant.text("resource"));
    if (!this.refreshEnabled || current == null || !current.containsAll(approved)) {
     if (terminate(session, grantKey, grant)) throw invalid(); else continue;
@@ -136,7 +155,7 @@ final class OAuthRefreshRotation {
    Instant idle = prepared(() -> OAuthGrantRetention.expiry(issued, this.refreshIdle));
    Instant refreshExpiry = idle.isAfter(grant.expires()) ? grant.expires() : idle;
    List<OAuthStoreTransaction.Mutation> mutations = List.of(
-    put(session, refreshKey, prepared(() -> refresh.refreshUsed(this.limits, this.subjectLimit))), put(session, grantKey, nextGrant),
+    put(session, retiredKey, prepared(() -> retired.refreshUsed(nextId, issued, this.limits, this.subjectLimit))), put(session, grantKey, nextGrant),
     put(session, nextKey, prepared(() -> OAuthAuthorizationRecord.refresh(nextId, nextGrant, refreshExpiry, this.limits, this.subjectLimit))),
     put(session, accessKey, prepared(() -> OAuthAuthorizationRecord.access(jti, nextGrant, issued, expires, accessRetention, selected, this.limits, this.subjectLimit))));
    OAuthTokenResponse response = prepareResponse(request, nextGrant, jti, issued, expires, selected, credential, deadline, session);

@@ -274,8 +274,8 @@ jobs:
       - name: Download the pinned Gradle distribution
         run: >-
           curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3
-          --output "${RUNNER_TEMP}/gradle-9.8.2-bin.zip"
-          https://services.gradle.org/distributions/gradle-9.8.2-bin.zip
+          --output "${RUNNER_TEMP}/gradle-9.9.4-bin.zip"
+          https://services.gradle.org/distributions/gradle-9.9.4-bin.zip
 
       - name: Install core into an isolated local repository
         id: maven-attempt
@@ -305,7 +305,7 @@ jobs:
           --repository "${RUNNER_TEMP}/consumer-repository"
           --maven-arg="-Dmaven.repo.local.tail=$HOME/.m2/repository"
           --java-home "${JAVA_HOME}"
-          --gradle-distribution "${RUNNER_TEMP}/gradle-9.8.2-bin.zip"
+          --gradle-distribution "${RUNNER_TEMP}/gradle-9.9.4-bin.zip"
           --output "${RUNNER_TEMP}/packaged-consumer-result"
 
       - name: Retain only downloaded dependencies from the isolated repository
@@ -418,14 +418,14 @@ jobs:
 
       # The docker-container builder runs BuildKit in a privileged container. Without driver-opts it
       # would pull the floating moby/buildkit:buildx-stable-1 tag, so the image is pinned by digest (plan
-      # §10.3): on 2026-09-23 buildx-stable-1 and v0.32.2 both resolved to this index digest (checked
+      # §10.3): on 2026-12-21 buildx-stable-1 and v0.35.2 both resolved to this index digest (checked
       # with `docker buildx imagetools inspect`; linux/amd64 and linux/arm64 included). Dependabot does
       # not update driver-opts, so move it by hand, together with the python base-image digest in
       # interop/scripted-idp/Dockerfile. The buildx CLI is the runner image's own.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Build image (load only, never pushed)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -621,19 +621,19 @@ jobs:
       - *exclude-revetsec
 
       # Maven checks the download against Central's published checksums (--strict-checksums).
-      - name: Resolve Soklet 4.0.0 from Maven Central
+      - name: Resolve Soklet 4.2.0 from Maven Central
         id: maven-attempt
         shell: bash .github/scripts/maven-cache-attempt.sh {0}
         run: &resolve-soklet |
           mvn -B -ntp --strict-checksums org.apache.maven.plugins:maven-dependency-plugin:3.11.0:get \
-            -Dartifact=com.soklet:soklet:4.0.0 -Dtransitive=false \
+            -Dartifact=com.soklet:soklet:4.2.0 -Dtransitive=false \
             -DremoteRepositories=central::default::https://repo.maven.apache.org/maven2
-          test -f "$HOME/.m2/repository/com/soklet/soklet/4.0.0/soklet-4.0.0.jar"
-          test -f "$HOME/.m2/repository/com/soklet/soklet/4.0.0/soklet-4.0.0.pom"
+          test -f "$HOME/.m2/repository/com/soklet/soklet/4.2.0/soklet-4.2.0.jar"
+          test -f "$HOME/.m2/repository/com/soklet/soklet/4.2.0/soklet-4.2.0.pom"
 
       - *restore-after-429
 
-      - name: Retry resolving Soklet 4.0.0
+      - name: Retry resolving Soklet 4.2.0
         if: steps.maven-attempt.outputs.rate_limited == 'true'
         run: *resolve-soklet
 
@@ -646,8 +646,8 @@ jobs:
             --core-source "$GITHUB_WORKSPACE/.example-inputs/core" \
             --core-revision "$GITHUB_SHA" \
             --adapter-source "$GITHUB_WORKSPACE/.example-inputs/adapter" \
-            --framework-jar "$HOME/.m2/repository/com/soklet/soklet/4.0.0/soklet-4.0.0.jar" \
-            --framework-pom "$HOME/.m2/repository/com/soklet/soklet/4.0.0/soklet-4.0.0.pom"
+            --framework-jar "$HOME/.m2/repository/com/soklet/soklet/4.2.0/soklet-4.2.0.jar" \
+            --framework-pom "$HOME/.m2/repository/com/soklet/soklet/4.2.0/soklet-4.2.0.pom"
 
       - name: Build and test the complete Maven examples reactor
         run: |
@@ -777,16 +777,16 @@ jobs:
       - name: Resolve released PostgreSQL fixture dependencies
         run: |
           mvn -B -ntp org.apache.maven.plugins:maven-dependency-plugin:3.11.0:get \
-            -Dartifact=com.pyranid:pyranid:4.9.0 -Dtransitive=false
+            -Dartifact=com.pyranid:pyranid:4.10.1 -Dtransitive=false
           mvn -B -ntp org.apache.maven.plugins:maven-dependency-plugin:3.11.0:get \
-            -Dartifact=org.postgresql:postgresql:42.7.14 -Dtransitive=false
-          test -f "$HOME/.m2/repository/com/pyranid/pyranid/4.9.0/pyranid-4.9.0.jar"
-          test -f "$HOME/.m2/repository/org/postgresql/postgresql/42.7.14/postgresql-42.7.14.jar"
+            -Dartifact=org.postgresql:postgresql:42.7.15 -Dtransitive=false
+          test -f "$HOME/.m2/repository/com/pyranid/pyranid/4.10.1/pyranid-4.10.1.jar"
+          test -f "$HOME/.m2/repository/org/postgresql/postgresql/42.7.15/postgresql-42.7.15.jar"
           test -f "$HOME/.m2/repository/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar"
           test -f "$HOME/.m2/repository/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar"
 
       - name: Cache the exact PostgreSQL fixture image
-        run: docker pull postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
+        run: docker pull postgres:19.0@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
 
       - name: Qualify the store and recovery fence
         env:
@@ -795,8 +795,8 @@ jobs:
           python3 "examples/postgresql-pending-store/run_${STORE_FAMILY}.py" \
             --java-home "$JAVA_HOME" \
             --core-jar "target/$(python3 verification/examples/artifact_names.py pom.xml)" \
-            --pyranid-jar "$HOME/.m2/repository/com/pyranid/pyranid/4.9.0/pyranid-4.9.0.jar" \
-            --driver-jar "$HOME/.m2/repository/org/postgresql/postgresql/42.7.14/postgresql-42.7.14.jar" \
+            --pyranid-jar "$HOME/.m2/repository/com/pyranid/pyranid/4.10.1/pyranid-4.10.1.jar" \
+            --driver-jar "$HOME/.m2/repository/org/postgresql/postgresql/42.7.15/postgresql-42.7.15.jar" \
             --jspecify-jar "$HOME/.m2/repository/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar" \
             --jsr305-jar "$HOME/.m2/repository/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar" \
             --output "$RUNNER_TEMP/revetsec-${STORE_FAMILY}-postgresql"
@@ -839,7 +839,7 @@ jobs:
       # ResourceProviderFixturesIT deliberately refuses test-time pulls. Prepare the
       # same digest used by both Keycloak fixtures before Failsafe can select either.
       - name: Pull the pinned Keycloak integration fixture
-        run: docker pull quay.io/keycloak/keycloak:26.8.1@sha256:a78d6b79572168cb25886b80a8b5b8d4ed4390743e3eecb810538683e209dd6b
+        run: docker pull quay.io/keycloak/keycloak:26.8.4@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504
 
       - name: Build the locked local node-oidc-provider fixture
         run: docker build --pull=false -t revetsec-interop/node-oidc-provider:local interop/node-oidc-provider
@@ -852,7 +852,7 @@ jobs:
 
       - name: Verify provider-initiated back-channel logout with Keycloak
         run: |
-          docker pull amazoncorretto@sha256:1a307926702559b0086a5c4d339eaafa9c992b3e8ba54201ac8ebbde31d22f0b
+          docker pull amazoncorretto@sha256:8f4c6f07eb3e83f9969f04b686411b31b645c07c4bc15fa420b3e10996cad45b
           bash interop/keycloak/run_backchannel_logout.sh "target/$(python3 verification/examples/artifact_names.py pom.xml)"
 
       - name: Require executed integration cases and zero skips
@@ -1167,7 +1167,7 @@ jobs:
 
   # examples: from M5. Gating on PR. Install core (-DskipTests -Dmaven.javadoc.skip=true), check out
   # revetsec/revetsec-soklet at the SHA in examples/pins.json and install it against this
-  # core, then `mvn -B -ntp -f examples/pom.xml verify`. Soklet 4.0.0 resolves from Maven Central.
+  # core, then `mvn -B -ntp -f examples/pom.xml verify`. Soklet 4.2.0 resolves from Maven Central.
 
   # interop: from M6. Advisory; nightly + dispatch, never on fork PRs. Machine-to-machine live probes
   # (Entra, Okta, Auth0, GitHub, GitHub Actions OIDC). Secrets only in the `interop` environment

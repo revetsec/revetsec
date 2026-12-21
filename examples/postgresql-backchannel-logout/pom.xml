@@ -21,6 +21,6 @@
   <name>Revetsec PostgreSQL back-channel logout example (unpublished)</name>
   <dependencies>
     <dependency><groupId>com.revetsec</groupId><artifactId>revetsec</artifactId></dependency>
-    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.14</version><scope>test</scope></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.15</version><scope>test</scope></dependency>
   </dependencies>
 </project>

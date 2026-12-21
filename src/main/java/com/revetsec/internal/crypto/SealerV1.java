@@ -582,19 +582,6 @@ public final class SealerV1 {
 		return record;
 	}
 
-	/** Authenticates retained issuer records solely for an externally verified closed administrative transform. */
-	public static @NonNull AuthenticatedRecord openForMigration(@NonNull String sealed, int maximumSealedLength,
-			@NonNull Map<@NonNull String, @NonNull Key> keys, @NonNull SealedStateType type,
-			@NonNull String context, @NonNull ClosedMigrationIntent intent) throws UnsealException {
-		requireNonNull(intent);
-		requireRecordTypeAndContext(type, context);
-		// WebAuthn has a single record format (WAR2) and no closed migration.
-		if (type != SealedStateType.AS_RECORD)
-			throw new IllegalArgumentException("Unsupported closed migration record type.");
-		intent.requireFormat(ClosedMigrationIntent.Format.ISSUER_SCHEMA2);
-		return authenticateRecord(sealed, maximumSealedLength, keys, type, context);
-	}
-
 	/** Opens only new-format permanent issuer/subject fence addresses, without consulting UTC. */
 	public static @NonNull AuthenticatedRecord openPermanentFence(@NonNull String sealed, int maximumSealedLength,
 			@NonNull Map<@NonNull String, @NonNull Key> keys, @NonNull String context) throws UnsealException {

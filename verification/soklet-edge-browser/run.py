@@ -103,11 +103,12 @@ def native_matrix(receipt,profile,client,edge,private):
 def baseline(receipt,profile,private):
     if profile=='logout':
         started=private('POST','/fixture/login');before=data(private('GET','/fixture/control/state'))['shared'];reply=private('POST','/logout?',headers=[('Origin','https://app.example'),('Cookie',cookie(started,'__Host-app-session')),('X-CSRF-Token',data(started)['csrf'])]);after=data(private('GET','/fixture/control/state'))['shared']
-        check(receipt,'current-PIN56-direct-bare-query-loss-local-close',reply[0]==200 and after['closes']==before['closes']+1 and after['saves']==before['saves']+1)
+        # Soklet 4.2.0 keeps a bare question mark as an empty query, which the recipe refuses.
+        check(receipt,'direct-bare-query-logout-refused',reply[0]==400 and after['closes']==before['closes'] and after['saves']==before['saves'])
     else:
         media=[('Content-Type','application/x-www-form-urlencoded')];started=private('POST','/google/begin',b'begin=1',[*media,('Origin','https://app.example')]);token=private('GET','/fixture/token/google/valid',headers=[('X-Fixture-Nonce',data(started)['nonce'])]);before=data(private('GET','/fixture/state'))
         body=urllib.parse.urlencode({'credential':data(token)['token'],'g_csrf_token':'TEST-ONLY-csrf'}).encode();reply=private('POST','/google/complete?',body,[*media,('Cookie',cookie(started,'__Host-provider-login')+'; g_csrf_token=TEST-ONLY-csrf')]);after=data(private('GET','/fixture/state'))
-        check(receipt,'current-PIN56-direct-bare-query-loss-genuine-session',reply[0]==200 and after['lookups']==before['lookups']+1 and after['sessions']==before['sessions']+1)
+        check(receipt,'direct-bare-query-completion-refused',reply[0]==400 and after['lookups']==before['lookups'] and after['sessions']==before['sessions'])
 
 def browser(receipt,selection,profile,work,output,backend,credential,edge,certificate):
     browser_event_start=len(edge.snapshot()['events']);connect=Connect(edge.port);connect.start();chrome=None;log=(output/'chrome.log').open('w');profile_dir=work/'chrome-profile'

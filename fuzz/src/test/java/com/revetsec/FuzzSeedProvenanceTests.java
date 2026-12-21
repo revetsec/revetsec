@@ -121,19 +121,19 @@ final class FuzzSeedProvenanceTests {
 			com.revetsec.json.JsonObject item = (com.revetsec.json.JsonObject) entry;
 			String relative = item.find("path").map(com.revetsec.json.JsonString.class::cast).map(com.revetsec.json.JsonString::getValue).orElseThrow(); Path file = fuzz.resolve(relative).normalize();
 			Assertions.assertTrue(file.startsWith(resources)); Assertions.assertTrue(expected.add(relative));
-			byte[] bytes = Files.readAllBytes(file); Assertions.assertEquals(4, bytes.length);
+			byte[] bytes = Files.readAllBytes(file); Assertions.assertTrue(bytes.length == 4 || bytes.length == 6, "six bytes add the grace period controls");
 			Assertions.assertEquals(item.find("bytes").map(com.revetsec.json.JsonNumber.class::cast).flatMap(com.revetsec.json.JsonNumber::getLongValueExact).orElseThrow().intValue(), bytes.length);
 			Assertions.assertEquals(item.find("sha256").map(com.revetsec.json.JsonString.class::cast).map(com.revetsec.json.JsonString::getValue).orElseThrow(), HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
 			com.revetsec.json.JsonArray controls = (com.revetsec.json.JsonArray) item.find("controls").orElseThrow();
-			Assertions.assertEquals(4, controls.getElements().size());
-			for (int i = 0; i < 4; i++) Assertions.assertEquals(((com.revetsec.json.JsonNumber) controls.getElements().get(i)).getValue().intValueExact(), Byte.toUnsignedInt(bytes[i]));
+			Assertions.assertEquals(bytes.length, controls.getElements().size());
+			for (int i = 0; i < bytes.length; i++) Assertions.assertEquals(((com.revetsec.json.JsonNumber) controls.getElements().get(i)).getValue().intValueExact(), Byte.toUnsignedInt(bytes[i]));
 			Assertions.assertFalse(item.find("meaning").map(com.revetsec.json.JsonString.class::cast).map(com.revetsec.json.JsonString::getValue).orElseThrow().isBlank());
 		}
 		Path root = resources.resolve("com/revetsec/oauth/server/IssuerRefreshFuzzTestsInputs");
 		try (Stream<Path> files = Files.walk(root)) {
 			actual.addAll(files.filter(Files::isRegularFile).map(fuzz::relativize).map(Path::toString).collect(Collectors.toSet()));
 		}
-		Assertions.assertEquals(expected, actual); Assertions.assertEquals(64, actual.size());
+		Assertions.assertEquals(expected, actual); Assertions.assertEquals(72, actual.size());
 	}
 
 	@Test

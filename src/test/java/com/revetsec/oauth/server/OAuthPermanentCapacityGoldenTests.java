@@ -19,7 +19,6 @@ package com.revetsec.oauth.server;
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
 import com.revetsec.StoreAdmission;
-import com.revetsec.internal.crypto.ClosedMigrationIntent;
 import com.revetsec.internal.crypto.SealedStateAccess;
 import com.revetsec.internal.crypto.SealedStateType;
 import com.revetsec.internal.encoding.Base64Url;
@@ -45,7 +44,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -116,37 +114,6 @@ final class OAuthPermanentCapacityGoldenTests {
         return tests;
     }
 
-    @TestFactory @NonNull List<@NonNull DynamicTest> frozenPermanentMigrationPreservesExactFloorsAndMaximalEpochs() {
-        List<DynamicTest> tests = new ArrayList<>();
-        for (Vector v : vectors()) for (int k : List.of(1, 64))
-            tests.add(DynamicTest.dynamicTest("CAP-04/closed/" + v.name() + "/K" + k, () -> {
-                StateSealer s = sealer(k); var next = target(v, s);
-                var old = new OAuthStoreRecordCodec(v.issuer(), s, 16384);
-                var source = v.entry(); var root = v.root();
-                String before = source.toSealedForm(), rootBefore = root.toSealedForm();
-                assertEquals(v.oldPayload(), assertDoesNotThrow(() -> old.open(source, CLOCK)));
-                assertEquals(v.oldExpected().replace(placeholder(), source.getVersion()), raw(source, s, 1));
-                var migration = new OAuthStoreMigrationCodec(next, 16384, ClosedMigrationIntent.fromExternalIntent(
-                        id(1), admission(), Set.of(ClosedMigrationIntent.Format.ISSUER_SCHEMA2)));
-                var pinned = assertDoesNotThrow(() -> migration.openRoot(root));
-                assertEquals(v.floor(), pinned.minimum()); assertEquals(property("authority"), pinned.authorityId());
-                var converted = assertDoesNotThrow(() -> migration.convert(source, pinned));
-                assertNotEquals(source.getVersion(), converted.getVersion());
-                assertEquals(source.getKey(), converted.getKey());
-                assertEquals(source.getRetainUntil(), converted.getRetainUntil());
-                assertEquals(v.targetExpected().replace(placeholder(), converted.getVersion()), raw(converted, s, 2));
-                assertEquals(wire(v.newP(), k), converted.toSealedForm().length());
-                var opened = assertDoesNotThrow(() -> next.open(converted, CLOCK));
-                assertEquals(v.floor(), opened.floor()); assertEquals(v.targetPayload(), opened.payload());
-                typed(v, opened.payload());
-                if (v.rootKind()) assertThrows(IllegalArgumentException.class, () -> OAuthIssuerRootV2.decode(opened.payload()).advance());
-                else assertThrows(IllegalArgumentException.class, () -> OAuthStoreFence.decode(opened.payload(), v.kind()).advance(NOW));
-                assertEquals(before, source.toSealedForm()); assertEquals(rootBefore, root.toSealedForm());
-                assertEquals(v.oldPayload(), assertDoesNotThrow(() -> old.open(source, CLOCK)));
-            }));
-        return tests;
-    }
-
     @TestFactory @NonNull List<@NonNull DynamicTest> structuralFitNeverOpensIncompatibleTimedAdmission() {
         List<DynamicTest> tests = new ArrayList<>();
         for (Vector v : vectors()) for (int k : List.of(1, 64))
@@ -211,13 +178,10 @@ final class OAuthPermanentCapacityGoldenTests {
         int oldP() { return Integer.parseInt(value("oldP")); }
         int newP() { return Integer.parseInt(value("newP")); }
         @NonNull Instant floor() { return Instant.ofEpochSecond(Long.parseLong(value("floorSeconds")), Integer.parseInt(value("floorNanos"))); }
-        @NonNull JsonObject oldPayload() { return parseHex(value("oldPayloadHex")); }
         @NonNull JsonObject targetPayload() { return parseHex(value("targetPayloadHex")); }
         @NonNull JsonObject targetRootPayload() { return parseHex(value("targetRootPayloadHex")); }
         @NonNull String oldExpected() { return unhex(value("oldExpectedHex")); }
         @NonNull String targetExpected() { return unhex(value("targetExpectedHex")); }
-        @NonNull OAuthStoreEntry entry() { return OAuthStoreEntry.fromStoredForm(key(), value("version"), OAuthStoreFormat.PERMANENT, value("sealed")); }
-        @NonNull OAuthStoreEntry root() { return OAuthStoreEntry.fromStoredForm(OAuthStoreKey.fromStoredForm(value("rootKey")), value("rootVersion"), OAuthStoreFormat.PERMANENT, value("rootSealed")); }
     }
     private static @NonNull List<@NonNull Vector> vectors() {
         List<Vector> result = new ArrayList<>();

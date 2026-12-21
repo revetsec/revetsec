@@ -1,6 +1,6 @@
 # Established issuer recovery
 
-This module provides an optional exercise using real PostgreSQL18 custom logical archives with `pg_dump -Fc` and atomic `pg_restore --single-transaction --exit-on-error`. It restores authentic encrypted rows, exact opaque versions and retention values into its owned database. Signing and sealing keys remain in the application's private directory outside the database snapshot. Add `--recovery` to the runner command in [README.md](README.md) to include these checks.
+This module exercises PostgreSQL 19 custom logical archives with `pg_dump -Fc` and atomic `pg_restore --single-transaction --exit-on-error`. It restores authentic encrypted rows, exact opaque versions and retention values into its owned database. Signing and sealing keys remain in the application's private directory outside the database snapshot. Add `--recovery` to the runner command in [README.md](README.md) to include these checks.
 
 ## Why the application must coordinate recovery
 

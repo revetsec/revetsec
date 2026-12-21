@@ -14,12 +14,12 @@
 # limitations under the License.
 
 # Run only with previously built local core, adapter and Playground artifacts.
-# SOKLET_JAR is the Maven Central Soklet 4.0.0 JAR; BROWSER_SECCOMP is the
+# SOKLET_JAR is the Maven Central Soklet 4.2.0 JAR; BROWSER_SECCOMP is the
 # private derived Playwright profile described in inspector-auth/linux/README.md.
 set -euo pipefail
 umask 077
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-SOKLET_JAR=${SOKLET_JAR:?Set SOKLET_JAR to the Maven Central Soklet 4.0.0 JAR}
+SOKLET_JAR=${SOKLET_JAR:?Set SOKLET_JAR to the Maven Central Soklet 4.2.0 JAR}
 BROWSER_SECCOMP=${BROWSER_SECCOMP:?Set BROWSER_SECCOMP to the derived browser seccomp profile}
 CORE_JAR=${CORE_JAR:-$ROOT/examples/playground/target/lib/$(python3 "$ROOT/verification/examples/artifact_names.py" "$ROOT/examples/pom.xml" core)}
 ADAPTER_JAR=${ADAPTER_JAR:-$ROOT/examples/playground/target/lib/$(python3 "$ROOT/verification/examples/artifact_names.py" "$ROOT/examples/pom.xml" adapter)}
@@ -78,13 +78,13 @@ TLS=$ROOT/src/test/resources/tls
 docker run --pull never --rm -d --name "$NS" --network none alpine:latest sleep 900 >/dev/null
 docker run --pull never --rm -d --name "$KC" --network "container:$NS" \
   -v "$TLS:/tls:ro" -v "$WORK/realm.json:/opt/keycloak/data/import/realm.json:ro" \
-  quay.io/keycloak/keycloak@sha256:a78d6b79572168cb25886b80a8b5b8d4ed4390743e3eecb810538683e209dd6b \
+  quay.io/keycloak/keycloak@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504 \
   start --db=dev-file --hostname-strict=false --http-enabled=false --https-port=8444 \
   --https-certificate-file=/tls/server.pem --https-certificate-key-file=/tls/server-key.pem \
   --import-realm >/dev/null
 docker run --pull never --rm -d --name "$NODE" --network "container:$NS" \
   -v "$WORK:/work" -v "$TLS/test-ca.pem:/shared/ca.crt:ro" \
-  -e NODE_EXTRA_CA_CERTS=/shared/ca.crt node:24.18.0-bookworm-slim sleep 900 >/dev/null
+  -e NODE_EXTRA_CA_CERTS=/shared/ca.crt node:26.15.1-bookworm-slim sleep 900 >/dev/null
 
 READY=0
 for _ in $(seq 1 80); do
@@ -99,7 +99,7 @@ if [ "$READY" != 1 ]; then echo KEYCLOAK_NOT_READY >&2; exit 1; fi
 docker run --pull never --rm -d --name "$EDGE" --network "container:$NS" \
   -v "$WORK/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$TLS:/tls:ro" \
   -e REVETSEC_TLS_CERT=/tls/server.pem -e REVETSEC_TLS_KEY=/tls/server-key.pem \
-  caddy@sha256:0c994536bddb66445885237f1a5dcc1916bccea922661c76b4e9fc24061f9b52 \
+  caddy@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7 \
   caddy run --config /etc/caddy/Caddyfile >/dev/null
 docker run --pull never --rm -d --name "$APP" --network "container:$NS" \
   -v "$PLAYGROUND_CLASSES:/app:ro" -v "$CORE_JAR:/lib/core.jar:ro" \
@@ -118,7 +118,7 @@ docker run --pull never --rm -d --name "$APP" --network "container:$NS" \
   -e PLAYGROUND_SAML_SIGNING_CERT_FILE=/keys/sp-encryption-rsa-2048-cert.pem \
   -e PLAYGROUND_SAML_DECRYPTION_KEY_FILE=/keys/sp-encryption-rsa-2048-key.pem \
   -e PLAYGROUND_SAML_DECRYPTION_CERT_FILE=/keys/sp-encryption-rsa-2048-cert.pem \
-  amazoncorretto@sha256:1a307926702559b0086a5c4d339eaafa9c992b3e8ba54201ac8ebbde31d22f0b \
+  amazoncorretto@sha256:8f4c6f07eb3e83f9969f04b686411b31b645c07c4bc15fa420b3e10996cad45b \
   java -Djavax.net.ssl.trustStore=/tls/truststore.p12 \
   -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=changeit \
   -cp /app:/lib/core.jar:/lib/adapter.jar:/lib/soklet.jar example.playground.Playground >/dev/null

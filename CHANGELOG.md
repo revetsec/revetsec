@@ -4,7 +4,7 @@ All notable changes to Revetsec are recorded in this file.
 
 Each release gets a `## X.Y.Z (YYYY-MM-DD)` heading with Added, Changed, Fixed, Security and Migration Notes sections as needed. A released security fix names its GHSA or CVE ID when assigned; pre-release hardening without an advisory names its review. Changes that reject previously accepted insecure input, or that remove an algorithm from a default, are listed under Security (see the security-tightening policy in [COMPATIBILITY.md](COMPATIBILITY.md)).
 
-## 1.2.0 (unreleased)
+## 1.2.0 (2026-12-21)
 
 This release fixes cases where Revetsec refused valid responses from real browsers and providers, keeps applications working through short provider outages, and makes rejections easier to diagnose. Some public API and stored issuer data changed; see [Migration Notes](#migration-notes).
 
@@ -45,6 +45,7 @@ This release fixes cases where Revetsec refused valid responses from real browse
   - `OAuthServerObserver.didRejectAssertion` reports why a client assertion or an identity assertion was refused. The client gets only the ordinary error.
 - OAuth issuer: a confidential client can send its secret in the form body (`client_secret_post`) at the token and revocation endpoints, as an alternative to HTTP Basic. The metadata advertises both. Introspection still accepts Basic only.
 - OAuth issuer: you can [withdraw a compromised signing key](docs/oauth-server-key-lifecycle.md#replace-a-compromised-signing-key) at once. List its ID in `OAuthIssuerKeySnapshot.Builder.compromisedKeyIds(...)` in the generation that stops publishing it. The issuer then refuses tokens signed with that key, and a standby key that is already published keeps issuing.
+- OAuth issuer: `refreshTokenGracePeriod(...)` lets a client repeat a refresh whose response it lost, or that it sent twice at once, without ending the grant. Within the period, 30 seconds by default and at most 60, the refresh token that the current one replaced gets a new pair and retires the current one. Any other used refresh token still ends the grant. Set the period to zero to end the grant on every reuse, as 1.1.0 did. See [Refresh tokens](docs/oauth-server-application-contracts.md#rotate-refresh-credentials).
 - SAML:
   - `getUntrustedIssuer()` on `SamlPostBindingMessage` and `SamlRedirectBindingMessage` helps an application that serves several identity providers from one URL to look up the connection. The value is unauthenticated, and validation still checks the signature, issuer and pending request. See [how to choose the connection](docs/saml-sp.md#choosing-the-connection).
   - Refused IdP metadata now says why. `SamlIdentityProviderMetadataResult.Rejected.getReason()` returns a fixed value such as `EXPIRED`, `ENTITY_NOT_FOUND` or `SIGNATURE_REFUSED` that contains nothing from the document.
@@ -170,7 +171,7 @@ This release fixes cases where Revetsec refused valid responses from real browse
 
 ### Migration Notes
 
-- Issuer interactions, codes and grants that 1.1.0 stored are refused. Start with a new issuer namespace; users must authorize again.
+- Issuer interactions, codes, grants and refresh tokens that 1.1.0 stored are refused. Start with a new issuer namespace; users must authorize again.
 - OAuth issuer stores have two new record kinds, `CONSUMED_ASSERTION` and `CLIENT_ACCESS_TOKEN`. A database schema that lists the kinds must accept them; the PostgreSQL examples do.
 - Rename `OAuthClientMetadataAddressResolver` to `OAuthServerAddressResolver`. Its method is unchanged.
 - A registration with `introspectionResources(...)` that can also get tokens no longer builds. Register the program twice, with different client IDs and secrets, and set `authorizationCodePermitted(false)` on the registration that introspects.

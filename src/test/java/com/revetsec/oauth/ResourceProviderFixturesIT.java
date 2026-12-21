@@ -59,7 +59,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Profile-only providers with fresh SAN-correct TLS and no global trust changes. */
 final class ResourceProviderFixturesIT implements AutoCloseable {
 	static final String NODE_IMAGE = System.getProperty("revetsec.nodeProviderImage", "revetsec-interop/node-oidc-provider:local");
-	static final String KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.8.1@sha256:a78d6b79572168cb25886b80a8b5b8d4ed4390743e3eecb810538683e209dd6b";
+	static final String KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.8.4@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504";
 	static final String RESOURCE = "https://resource.example.test/mcp";
 	static final String INTROSPECTION_RESOURCE = "https://resource.example.test/introspection";
 	static final URI CALLBACK = URI.create("http://localhost:8080/callback");
@@ -137,7 +137,7 @@ final class ResourceProviderFixturesIT implements AutoCloseable {
 			this.container.start();
 			if (node) {
 				var version = this.container.execInContainer("node", "-p", "require('/app/node_modules/oidc-provider/package.json').version");
-				assertEquals(0, version.getExitCode()); assertEquals("9.16.0", version.getStdout().trim());
+				assertEquals(0, version.getExitCode()); assertEquals("9.16.2", version.getStdout().trim());
 			}
 			assertEquals("127.0.0.1", requireNonNull(this.container.getContainerInfo().getNetworkSettings().getPorts()
 					.getBindings().get(new ExposedPort(innerPort)))[0].getHostIp());

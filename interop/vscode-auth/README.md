@@ -15,7 +15,7 @@ Use a new private workspace and already cached immutable images from `pins.json`
 - `runtime/caddy`: `/usr/bin/caddy` from the pinned Caddy image.
 - `runtime/system-ca.crt`: the public `/etc/ssl/certs/ca-certificates.crt` from the pinned browser image.
 - `runtime/seccomp.json`: the existing derived [browser sandbox profile](../inspector-auth/linux/README.md). Its digest must match the pin; no sandbox-disable flag is used.
-- `app/` and `app-manifest.json`: four packaged JARs from the [exact-source example build](../../examples/self-issued/README.md): self-issued example, core, Revetsec Soklet adapter and Soklet 4.0.0. The manifest is an array of `{ "name": "filename.jar", "sha256": "..." }` rows. Keep the build's source inventories, checks and artifact receipt alongside the run.
+- `app/` and `app-manifest.json`: four packaged JARs from the [exact-source example build](../../examples/self-issued/README.md): self-issued example, core, Revetsec Soklet adapter and Soklet 4.2.0. The manifest is an array of `{ "name": "filename.jar", "sha256": "..." }` rows. Keep the build's source inventories, checks and artifact receipt alongside the run.
 - `source/`: the exact core input from that build, supplying the pinned process/CDP/browser helpers. Keep its complete source inventory.
 
 Extract public runtime inputs only through owned stopped containers, then remove those containers. Do not copy another container's application state, credentials or trust files. Docker, Python and OpenSSL are required. The fixed synthetic metadata document is the unmodified dated VS Code capture; this is not a live production-origin metadata fetch or a claim of hostname ownership.

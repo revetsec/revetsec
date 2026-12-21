@@ -90,7 +90,7 @@ jobs:
       - name: Build fuzzers (${{ matrix.sanitizer }})
         id: build
         if: steps.storage.outputs.configured == 'true'
-        uses: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-build-fuzzers:v1@sha256:06bc64e8f7e98d7f974d5650486331a55667152ccb67b887632abc7cf9c91889
+        uses: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-build-fuzzers:v1@sha256:568e733036a22fb247a2fa22b2208d6179eb98bac5deed7d6f1f82278fc2af3e
         env:
           LANGUAGE: jvm
           SANITIZER: ${{ matrix.sanitizer }}
@@ -105,7 +105,7 @@ jobs:
       - name: Prune corpus (${{ matrix.sanitizer }})
         id: run
         if: steps.storage.outputs.configured == 'true'
-        uses: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers:v1@sha256:a0dd50326eb0dc912362a441304799d2fe3afff5442a718b9371715adef6d25d
+        uses: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers:v1@sha256:795ee5a8a517659a9b67dfa79e677ef9a4e632d7f561c44531e5a9a8d5a3e2f5
         env:
           LANGUAGE: jvm
           SANITIZER: ${{ matrix.sanitizer }}

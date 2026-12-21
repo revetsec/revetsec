@@ -164,9 +164,9 @@ final class JoseComparatorTests {
                         case "numeric-audience" -> CLAIMS.replace("\"aud\":\"" + AUDIENCE + "\"", "\"aud\":1");
                         default -> CLAIMS;
                     };
-                    // Nimbus 10.11's required-claim set checks presence: a present null exp is not timed.
-                    // Revetsec and jose4j reject it. Retain this exact parser/claims-policy difference.
-                    assertEquals(new Verdict(false, attack.equals("null-expiry"), false), compare(f,
+                    // Nimbus 10.11 accepted a present null exp (its required-claim set checked presence only);
+                    // Nimbus 10.11.1 rejects it, so all three libraries now reject every malformed case.
+                    assertEquals(new Verdict(false, false, false), compare(f,
                             jcaSign(f.algorithm(), f.privateKey(), header, claims)), f.id() + ":" + attack);
                 })));
     }

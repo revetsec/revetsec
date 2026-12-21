@@ -31,8 +31,9 @@ import static java.util.Objects.requireNonNull;
 /**
  * Application-owned R9/R10 Soklet carrier. Supply a trusted TLS/query-free-edge decision at startup; it is never inferred
  * from forwarding headers. The supplied server binds IPv4 loopback and must be reachable only through that edge.
- * The pinned framework drops a bare trailing question mark; the edge must reject every query-bearing raw
- * request target (including an empty query) before constructing a Soklet request.
+ * The pinned framework keeps a bare trailing question mark as an empty query, which the common application rejects;
+ * the edge must still reject every query-bearing raw request target (including an empty query) before constructing a
+ * Soklet request.
  * Real account/admission policy is injected into the common application. This adds no published core/adapter API.
  */
 @ThreadSafe

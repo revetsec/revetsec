@@ -25,7 +25,6 @@ import com.revetsec.internal.crypto.SealedStateType;
 import com.revetsec.internal.crypto.SealerV1;
 import com.revetsec.internal.crypto.UnsealException;
 import com.revetsec.internal.crypto.AuthenticatedRecord;
-import com.revetsec.internal.crypto.ClosedMigrationIntent;
 import com.revetsec.internal.encoding.EncodingException;
 import com.revetsec.internal.encoding.StrictUtf8;
 import org.jspecify.annotations.NonNull;
@@ -470,13 +469,6 @@ public final class StateSealer {
 			requireNonNull(clock);
 			SealerV1.requireContext(context);
 			return SealerV1.openRecord(sealed, recordOpeningLimit(sealer, type), sealer.keysByKeyId, type, context, clock.instant());
-		}
-
-		@Override
-		public @NonNull AuthenticatedRecord openForMigration(@NonNull StateSealer sealer, @NonNull SealedStateType type,
-				@NonNull String sealed, @NonNull String context, @NonNull ClosedMigrationIntent intent) throws UnsealException {
-			requireNonNull(sealer);
-			return SealerV1.openForMigration(sealed, recordOpeningLimit(sealer, type), sealer.keysByKeyId, type, context, intent);
 		}
 
 		@Override

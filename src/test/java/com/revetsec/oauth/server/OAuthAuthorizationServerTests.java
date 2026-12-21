@@ -367,7 +367,7 @@ final class OAuthAuthorizationServerTests {
  @TestFactory @NonNull Stream<@NonNull DynamicTest> trustedRevocationsInvalidateSubsequentProofs() {
   return Stream.of("grant","subject","issuer","refresh-replay","code-replay").map(which->test(which,()->{
    var f=new OAuthAuthorizationServerTests();f.initialized();String code=f.code();JsonObject one=json(assertInstanceOf(OAuthTokenResult.Succeeded.class,f.redeem(code)).getResponse());String token=one.find("access_token").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow();
-   switch(which){case "grant"->f.server.revokeGrant(f.contexts.get(0).getGrantValue());case "subject"->f.server.revokeSubject("subject");case "issuer"->f.server.revokeAllGrants();case "code-replay"->assertInstanceOf(OAuthTokenResult.Rejected.class,f.redeem(code));default->{String refresh=one.find("refresh_token").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow();assertInstanceOf(OAuthTokenResult.Succeeded.class,f.rotate(refresh));assertInstanceOf(OAuthTokenResult.Rejected.class,f.rotate(refresh));}}
+   switch(which){case "grant"->f.server.revokeGrant(f.contexts.get(0).getGrantValue());case "subject"->f.server.revokeSubject("subject");case "issuer"->f.server.revokeAllGrants();case "code-replay"->assertInstanceOf(OAuthTokenResult.Rejected.class,f.redeem(code));default->{String refresh=one.find("refresh_token").map(value -> ((com.revetsec.json.JsonString) value).getValue()).orElseThrow();assertInstanceOf(OAuthTokenResult.Succeeded.class,f.rotate(refresh));f.afterGracePeriod();assertInstanceOf(OAuthTokenResult.Rejected.class,f.rotate(refresh));}}
    assertInstanceOf(OAuthIssuerAccessTokenResult.Rejected.class,f.server.validateAccessTokenResult(bearer(token),RESOURCE));
   }));
  }
@@ -911,16 +911,56 @@ final class OAuthAuthorizationServerTests {
    @Override public void didFailToHandleEndpoint(@NonNull Endpoint kind,@NonNull OAuthServerException failure,@NonNull Duration elapsed){if(kind==Endpoint.TOKEN)events.add("failed:"+failure.getReason());}
   }).build();return events;
  }
+ /** Moves the clock past the default refresh-token grace period, so that a replaced token is a replay. */
+ private void afterGracePeriod(){this.clock.time=this.clock.time.plusSeconds(31);this.store.authorityNow=this.clock.time;}
  @Test void refreshReuseIsReportedOnceWithTheOrdinaryInvalidGrantAnswer() {
   List<String> events=observeTokenEndpoint();String first=text(issued(),"refresh_token");
   String second=text(json(assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(first)).getResponse()),"refresh_token");
-  OAuthTokenResult unknown=rotate("rsr1_"+BROWSER);events.clear();this.store.conflicts=1;
+  OAuthTokenResult unknown=rotate("rsr1_"+BROWSER);events.clear();this.store.conflicts=1;afterGracePeriod();
   OAuthTokenResult reuse=rotate(first);assertEquals(REFRESH_REUSE,assertInstanceOf(OAuthTokenResult.Rejected.class,reuse).getReason());
   assertEquals(INVALID_GRANT,assertInstanceOf(OAuthTokenResult.Rejected.class,unknown).getReason());assertEquals(seen(unknown),seen(reuse));
   assertEquals("{\"error\":\"invalid_grant\"}",seen(reuse).get(2));assertEquals(List.of("REFRESH_REUSE:400"),events);
   // The reuse ended the grant. The token that was never used is refused without being called a reuse.
   events.clear();assertEquals(seen(unknown),seen(rotate(second)));assertEquals(seen(unknown),seen(rotate(first)));
   assertEquals(List.of("INVALID_GRANT:400","REFRESH_REUSE:400"),events);
+ }
+ @Test void refreshGracePeriodLetsALostResponseBeRetriedThroughTheIssuer() {
+  // The default grace period, 30 seconds.
+  String first=text(issued(),"refresh_token");
+  String second=text(json(assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(first)).getResponse()),"refresh_token");
+  // The client never saw the second token and retries with the first one.
+  String third=text(json(assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(first)).getResponse()),"refresh_token");
+  assertNotEquals(second,third);
+  String fourth=text(json(assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(third)).getResponse()),"refresh_token");
+  assertNotNull(fourth);
+  // The first token's replacement is no longer current, so presenting it again is a replay.
+  assertEquals(REFRESH_REUSE,assertInstanceOf(OAuthTokenResult.Rejected.class,rotate(first)).getReason());
+  assertEquals(INVALID_GRANT,assertInstanceOf(OAuthTokenResult.Rejected.class,rotate(fourth)).getReason());
+ }
+ @Test void refreshGracePeriodIsThirtySecondsByDefaultAndZeroTurnsItOff() {
+  String first=text(issued(),"refresh_token");assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(first));
+  String other=text(json(assertInstanceOf(OAuthTokenResult.Succeeded.class,redeem(code())).getResponse()),"refresh_token");
+  assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(other));
+  this.clock.time=this.clock.time.plusSeconds(29);this.store.authorityNow=this.clock.time;
+  assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(first));
+  this.clock.time=this.clock.time.plusSeconds(1);this.store.authorityNow=this.clock.time;
+  assertEquals(REFRESH_REUSE,assertInstanceOf(OAuthTokenResult.Rejected.class,rotate(other)).getReason());
+  // Without a grace period, an immediate retry ends the grant.
+  this.server=builder().refreshTokenGracePeriod(Duration.ZERO).build();
+  String strict=text(json(assertInstanceOf(OAuthTokenResult.Succeeded.class,redeem(code())).getResponse()),"refresh_token");
+  assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(strict));
+  assertEquals(REFRESH_REUSE,assertInstanceOf(OAuthTokenResult.Rejected.class,rotate(strict)).getReason());
+ }
+ @Test void refreshGracePeriodIsCheckedByTheBuilder() {
+  for (Duration bad : List.of(Duration.ofSeconds(61),Duration.ofSeconds(-1))) {
+   var configured=builder().refreshTokenGracePeriod(bad);
+   assertEquals(List.of(ConfigurationDiagnostic.OAUTH_REFRESH_TOKEN_GRACE_PERIOD_INVALID),configured.configurationDiagnostics());
+   assertThrows(IllegalArgumentException.class,configured::build);
+  }
+  for (Duration good : java.util.Arrays.asList(Duration.ZERO,Duration.ofSeconds(60),null)) {
+   var configured=builder().refreshTokenGracePeriod(good);
+   assertTrue(configured.configurationDiagnostics().isEmpty());assertNotNull(configured.build());
+  }
  }
  @Test void refreshReuseNeedsTheBoundClientAndResourceAndAKnownCommit() {
   List<String> events=observeTokenEndpoint();String first=text(issued(),"refresh_token");assertInstanceOf(OAuthTokenResult.Succeeded.class,rotate(first));

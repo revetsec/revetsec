@@ -40,7 +40,7 @@ import java.util.Set;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Active schema-two issuer envelope; schema-one opening remains restricted to closed migration.
+ * Active schema-two issuer envelope. Schema-one records are refused.
  * Exact payload parsers remain separate from temporal/epoch admission and current external recovery evidence.
  */
 final class OAuthStoreRecordCodecV2 {

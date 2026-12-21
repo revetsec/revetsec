@@ -584,6 +584,8 @@ public final class Limits {
 	public static final Limit AS_REFRESH_TOKEN_IDLE_LIFETIME = Limit.fromDurations("Issuer refreshTokenIdleLifetime", Duration.ofHours(24), Duration.ofMinutes(5), Duration.ofDays(7));
 	/** Issuer refreshTokenAbsoluteLifetime: default Duration.ofDays(7), inclusive interval [Duration.ofHours(1), Duration.ofDays(30)]. */
 	public static final Limit AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME = Limit.fromDurations("Issuer refreshTokenAbsoluteLifetime", Duration.ofDays(7), Duration.ofHours(1), Duration.ofDays(30));
+	/** Issuer refreshTokenGracePeriod: default Duration.ofSeconds(30), inclusive interval [Duration.ZERO (off), Duration.ofSeconds(60)]. */
+	public static final Limit AS_REFRESH_TOKEN_GRACE_PERIOD = Limit.fromDurations("Issuer refreshTokenGracePeriod", Duration.ofSeconds(30), Duration.ZERO, Duration.ofSeconds(60));
 	/** Issuer clockSkew: default Duration.ofSeconds(30), inclusive interval [Duration.ZERO, Duration.ofSeconds(60)]. */
 	public static final Limit AS_CLOCK_SKEW = Limit.fromDurations("Issuer clockSkew", Duration.ofSeconds(30), Duration.ZERO, Duration.ofSeconds(60));
 	/** Issuer totalDeadline: default Duration.ofSeconds(10), inclusive interval [Duration.ofSeconds(1), Duration.ofSeconds(60)]. */
@@ -726,6 +728,7 @@ public final class Limits {
 			AS_IDENTITY_ISSUER_RESPONSE_BYTES,
 			AS_REFRESH_TOKEN_IDLE_LIFETIME,
 			AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME,
+			AS_REFRESH_TOKEN_GRACE_PERIOD,
 			AS_CLOCK_SKEW,
 			AS_TOTAL_DEADLINE,
 			AS_REQUEST_TIMEOUT,

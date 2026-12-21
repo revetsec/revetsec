@@ -1135,7 +1135,7 @@ final class OpenSamlSpComparatorTests {
         var validator = new SAML20AssertionValidator(
                 List.of(new AudienceRestrictionConditionValidator()),
                 List.of(new BearerSubjectConfirmationValidator()),
-                List.of(new AuthnStatementValidator()), null, trustEngine,
+                List.of(new AuthnStatementValidator()), List.of(), trustEngine,
                 new SAMLSignatureProfileValidator());
         Map<String, Object> parameters = new java.util.HashMap<>(Map.of(
                 SAML2AssertionValidationParameters.CLOCK_SKEW,

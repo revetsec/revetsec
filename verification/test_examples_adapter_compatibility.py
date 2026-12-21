@@ -23,7 +23,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest import mock
-from verification.examples import adapter_compatibility as bridge
+from verification.examples import adapter_compatibility as bridge, artifact_names
 
 class AdapterCompatibilityTests(unittest.TestCase):
     def setUp(self):
@@ -134,6 +134,9 @@ class AdapterCompatibilityTests(unittest.TestCase):
                     self.assertTrue(check)
                     self.assertEqual(["clean", "install"], command[-2:])
                     self.assertEqual(str(adapter / "pom.xml"), command[command.index("-f") + 1])
+                    self.assertIn("-Drevetsec.version=" + artifact_names.project_version(bridge.ROOT / "pom.xml"), command)
+                    pins = json.loads((bridge.ROOT / "examples/pins.json").read_text())
+                    self.assertIn("-Dsoklet.version=" + pins["framework"]["version"], command)
                     self.assertFalse(any("skipTests" in arg or "maven.test.skip" in arg for arg in command))
                     self.assertEqual(info, json.loads(receipt.read_text()))
                     if failed:

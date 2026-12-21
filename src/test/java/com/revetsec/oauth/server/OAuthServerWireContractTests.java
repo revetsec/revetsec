@@ -77,7 +77,7 @@ final class OAuthServerWireContractTests {
     assertEquals(duration ? row.getDefaultDuration() : row.getDefaultIntValue(), OAuthServerSettings.class.getDeclaredField(name).get(settings));
    }));
   }
-  assertEquals(164, tests.size()); return tests.stream();
+  assertEquals(170, tests.size()); return tests.stream();
  }
  private static OAuthServerSettings.@NonNull Builder set(OAuthServerSettings.@NonNull Builder builder, @NonNull String name, @Nullable Object value, boolean duration) throws Exception {
   try { return (OAuthServerSettings.Builder)requireNonNull(OAuthServerSettings.Builder.class

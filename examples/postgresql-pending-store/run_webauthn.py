@@ -63,7 +63,7 @@ def main() -> None:
     for name in ("java-home", "core-jar", "pyranid-jar", "driver-jar", "jspecify-jar", "jsr305-jar"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--soklet-jar", type=Path,
-                        help="Maven Central Soklet 4.0.0 JAR for the optional application lane")
+                        help="Maven Central Soklet 4.2.0 JAR for the optional application lane")
     for name in ("browser-node", "browser-chrome", "browser-openssl"):
         parser.add_argument("--" + name, type=Path,
                             help="absolute tool path for the optional durable Chrome browser lane")

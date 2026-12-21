@@ -1,6 +1,6 @@
 # Shared-clock store and consumer contracts
 
-TOTP, WebAuthn and the OAuth issuer share the store contract described here. TOTP records use the TTR3 format and WebAuthn records use WAR2. Neither has a conversion path from another format, and any other format fails closed. Persisted issuer records that predate their current format require the closed migration procedure before activation; compiling the API does not migrate a namespace or permit mixed old and new writers.
+TOTP, WebAuthn and the OAuth issuer share the store contract described here. TOTP records use the TTR3 format, WebAuthn records use WAR2 and issuer records use outer schema 2. None has a conversion path from another format, and any other format fails closed. Compiling the API does not migrate a namespace or permit mixed old and new writers.
 
 This document describes the store contract. Local fixture checks do not establish approved UTC accuracy, witness ownership, platform durability, old-writer exclusion or a production shared-store profile. The bounded volatile stores remain process-local examples.
 

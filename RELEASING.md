@@ -28,8 +28,8 @@ git push origin refs/tags/v1.2.0
 
 ## Set up Maven and signing
 
-Use Maven 3, Corretto 17 for core, its kits and the Servlet adapters, and
-Corretto 21 for the Soklet adapter. Point `REVETSEC_JAVADOC_HOME` at the
+Use Maven 3.9.x. Build core, both kits and the Servlet adapters with Corretto 17.
+Build the Soklet adapter with Corretto 21. Point `REVETSEC_JAVADOC_HOME` at the
 Corretto 26 JDK used by CI. Make the release OpenPGP key available to your GPG
 agent. Maven signs with the selected key. If you have several keys, pass
 `-Dgpg.keyname=YOUR_RELEASE_KEY_FINGERPRINT`. The public key is in
@@ -51,8 +51,16 @@ takes them from the environment.
 
 Build from clean checkouts of the tags. Use `git switch --detach v1.2.0` in
 each checkout before building that release. In the commands below, `WS` is
-the directory containing the four sibling code checkouts. Use the same
-local Maven repository throughout if you set `-Dmaven.repo.local`.
+the directory containing the four sibling code checkouts.
+
+Start with a fresh local Maven repository so a locally installed build of a
+dependency cannot take the place of the published JAR. Run this once in the
+release shell and keep the same repository for core, both kits and all adapters.
+
+```sh
+RELEASE_REPO=$(mktemp -d)
+export MAVEN_ARGS="${MAVEN_ARGS:-} -Dmaven.repo.local=$RELEASE_REPO"
+```
 
 First, set `JAVA_HOME` to Corretto 17 and run from the tagged core checkout.
 

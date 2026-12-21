@@ -71,6 +71,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
@@ -1372,7 +1373,7 @@ final class SourcePolicyTests {
 				if (type != null)
 					addMutableKinds(type, List.of(value), alternativeIds);
 			}
-			return alternativeIds;
+			return Collections.unmodifiableSet(alternativeIds);
 		}
 
 		/**

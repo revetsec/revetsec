@@ -2,9 +2,9 @@
 
 A strict, spec-exact OpenID Provider for Revetsec's Tier-1 interop legs, gating in CI's `integration` job (see `.github/workflows/ci.yml`). It is built from:
 
-- [`oidc-provider`](https://github.com/panva/node-oidc-provider) **9.16.0** (MIT, Copyright Filip Skokan), installed unmodified from registry.npmjs.org. `package-lock.json` pins it and its 39 transitive packages with integrity hashes;
+- [`oidc-provider`](https://github.com/panva/node-oidc-provider) **9.16.2** (MIT, Copyright Filip Skokan), installed unmodified from registry.npmjs.org. `package-lock.json` pins it and its 39 transitive packages with integrity hashes;
 - `server.js`, our own code (Apache-2.0): one test client, one test account, and an auto-login interaction handler;
-- `Dockerfile`: `node:24.24.0-alpine3.24`, pinned by multi-arch index digest, `npm ci --omit=dev --ignore-scripts`, run as the `node` user.
+- `Dockerfile`: `node:26.15.1-alpine3.25`, pinned by multi-arch index digest, `npm ci --omit=dev --ignore-scripts`, run as the `node` user.
 
 The image is built locally or in CI with `--load` and is never pushed to a registry.
 
@@ -49,6 +49,9 @@ captures retain their original version evidence.
 The 2026-12-16 refresh moved the base to Node 24.24.0 and `oidc-provider` to 9.16.0 (with `jose`
 6.2.19 and `koa` 3.3.0).
 
+The 2026-12-21 refresh moved the base to Node 26.15.1 (Active LTS) on Alpine 3.25 and
+`oidc-provider` to 9.16.2 (with `jose` 6.3.1 and `koa` 3.3.1).
+
 A separate test mode, `TEST_RESOURCE_MODE=m5`, makes resource indicators issue strict RFC 9068 JWT access tokens for the configured MCP resource and opaque tokens for a separate introspection resource. Code and client-credentials grants use the provider's real issuance paths. Signing keys rotate when the same local provider restarts; storage resets with that restart.
 
 The node provider rejects structured JWTs at its introspection and revocation endpoints (observed with 9.12.2). Tests preserve that rejection as a provider failure; audience-checked JSON introspection and revocation use the genuine opaque resource. Keycloak separately exercises JWT introspection. No provider implementation is patched or introspection audience check disabled. JWT introspection responses, PAR and DPoP remain later scope.
@@ -58,7 +61,7 @@ The separate `TEST_RESOURCE_MODE=playground` preset enables real public-client r
 Integration tests start only under Maven's `integration` profile. Prepare both provider images before running the profile, including on a fresh Docker installation:
 
 ```sh
-docker pull quay.io/keycloak/keycloak:26.8.1@sha256:a78d6b79572168cb25886b80a8b5b8d4ed4390743e3eecb810538683e209dd6b
+docker pull quay.io/keycloak/keycloak:26.8.4@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504
 docker build --pull=false -t revetsec-interop/node-oidc-provider:local interop/node-oidc-provider
 mvn -Pintegration -Dmaven.javadoc.skip=true verify
 ```

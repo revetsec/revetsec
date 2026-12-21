@@ -21,7 +21,7 @@ Moving the Keycloak pin (`../spike/tier1-spike.sh`, `KEYCLOAK_IMAGE`) is a delib
 
 ## OAuth and OIDC integration
 
-`src/test/java/com/revetsec/oauth/KeycloakOAuthIT.java` starts Keycloak 26.8.1 at the pinned image digest, binds its published port to 127.0.0.1, imports this realm and uses the checked-in test CA. Run it with `mvn -B -ntp -Pintegration -Dmaven.javadoc.skip=true verify`. The PAR case signs in using a dedicated confidential client that requires pushed requests and S256 PKCE, then completes the code exchange and UserInfo call. The realm enables registration so the signup case can send `prompt=create` over PAR, submit Keycloak’s registration form, and verify the new test user’s ID token and UserInfo. CI requires the named cases to run with zero skips, failures or errors.
+`src/test/java/com/revetsec/oauth/KeycloakOAuthIT.java` starts Keycloak 26.8.4 at the pinned image digest, binds its published port to 127.0.0.1, imports this realm and uses the checked-in test CA. Run it with `mvn -B -ntp -Pintegration -Dmaven.javadoc.skip=true verify`. The PAR case signs in using a dedicated confidential client that requires pushed requests and S256 PKCE, then completes the code exchange and UserInfo call. The realm enables registration so the signup case can send `prompt=create` over PAR, submit Keycloak’s registration form, and verify the new test user’s ID token and UserInfo. CI requires the named cases to run with zero skips, failures or errors.
 
 | Client | Tested behavior |
 |---|---|
@@ -42,7 +42,7 @@ The headless test browser submits the real login form, handles secure session co
 
 From the core checkout, build the candidate JAR with `mvn package` and pass its path to
 `bash interop/keycloak/run_backchannel_logout.sh target/revetsec-1.2.0.jar`.
-The runner uses the pinned Keycloak 26.8.1 and Amazon Corretto runtime image digests in the script.
+The runner uses the pinned Keycloak 26.8.4 and Amazon Corretto runtime image digests in the script.
 Pull both images once before running it locally.
 
 The probe signs in the realm user over TLS, exchanges the authorization code and stores the
@@ -79,7 +79,7 @@ compatibility relaxation of the SP's logout validation.
 
 `run_playground_browser.sh` starts a disposable browser fixture after the current core
 and Soklet adapter JARs and Playground classes have been built. Set `SOKLET_JAR` to the
-Soklet 4.0.0 JAR from Maven Central and `BROWSER_SECCOMP` to the private derived profile
+Soklet 4.2.0 JAR from Maven Central and `BROWSER_SECCOMP` to the private derived profile
 from [the browser setup](../inspector-auth/linux/README.md), then run
 `bash interop/keycloak/run_playground_browser.sh` from the core repository. The runner
 uses only locally cached images, prints a bounded JSON result, and removes its owned

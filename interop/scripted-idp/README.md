@@ -11,8 +11,8 @@ Build it locally, or in CI with `load: true` and `push: false`.
 
 ## Current scope
 
-The image uses Python 3.13.18 / Alpine 3.24, cryptography 50.0.2,
-signxml 5.2.0, cffi 2.1.1, pycparser 3.11 and certifi 2026.10.19. Wheel hashes
+The image uses Python 3.15.3 / Alpine 3.25, cryptography 51.0.1,
+signxml 5.6.1 (with tsp-client 1.3.0 and requests 2.34.2), cffi 2.1.1, pycparser 3.12 and certifi 2026.11.20. Wheel hashes
 are checked against PyPI. Validate any dependency update with the image build,
 `pip check`, the libxml2 pairing check and all producer selftests on both
 linux/amd64 and linux/arm64, and adopt new upstream releases only after a
@@ -230,20 +230,20 @@ hash changed when their producer support was added.
 
 ## Pins
 
-- **Base image:** `python:3.13-alpine3.24`, pinned by multi-arch index digest in `Dockerfile`.
+- **Base image:** `python:3.15-alpine3.25`, pinned by multi-arch index digest in `Dockerfile`.
 - **Python dependencies:** `requirements.in` lists the four direct pins. `requirements.txt`
-  is their full closure. It is hash-locked to the cp313 `musllinux_1_2` aarch64 and x86_64
+  is their full closure. It is hash-locked to the cp315 `musllinux_1_2` aarch64 and x86_64
   wheels only (no sdists), and is installed with
   `pip install --require-hashes --only-binary=:all: --no-deps`.
-- **lxml and xmlsec move together, in one manual PR.** The xmlsec 1.3.17 wheel statically
-  links libxml2 2.14.6 and is built against lxml 6.0.2.
+- **lxml and xmlsec move together, in one manual PR.** The xmlsec 1.3.18 wheel statically
+  links libxml2 2.14.6 and is built against lxml 6.2.1.
 
 To regenerate the hashes after changing `requirements.in`:
 
 ```sh
 for arch in aarch64 x86_64; do
-  pip download --only-binary=:all: --platform "musllinux_1_2_$arch" --python-version 3.13 \
-    --implementation cp --abi cp313 --abi abi3 --abi none -d "wheels/$arch" -r requirements.in
+  pip download --only-binary=:all: --platform "musllinux_1_2_$arch" --python-version 3.15 \
+    --implementation cp --abi cp315 --abi abi3 --abi none -d "wheels/$arch" -r requirements.in
 done
 shasum -a 256 wheels/*/*.whl
 ```

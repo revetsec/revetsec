@@ -3,8 +3,8 @@ updates:
   # Revetsec core has zero runtime dependencies; these entries watch build/test tooling only.
   # Every entry waits 7 days after a release before proposing it (cooldown), so a compromised or
   # yanked release is less likely to reach a PR.
-  # Include the standalone tooling and examples so shared versions move in one PR.
-  # Java contract-fixture POMs under src/test/resources are intentional test inputs.
+  # Include the standalone tooling, store kit, testkit and every example so shared versions move in
+  # one PR. Java contract-fixture POMs under src/test/resources are intentional test inputs.
   - package-ecosystem: maven
     directories:
       - "/"
@@ -15,11 +15,26 @@ updates:
       - "/verification/issuer-store"
       - "/testkit"
       - "/testkit/consumer"
+      - "/store-conformance"
+      - "/store-conformance/consumer"
+      - "/examples"
+      - "/examples/tools"
       - "/examples/barebones-oidc"
+      - "/examples/key-import"
+      - "/examples/passkeys-soklet"
+      - "/examples/password-hashing"
       - "/examples/playground"
+      - "/examples/postgresql-backchannel-logout"
       - "/examples/postgresql-pending-store"
+      - "/examples/provider-backend-tokens"
+      - "/examples/provider-backend-tokens-soklet"
+      - "/examples/rp-initiated-logout"
+      - "/examples/rp-initiated-logout-soklet"
       - "/examples/rsa-oidc"
+      - "/examples/saml-metadata-rollover"
       - "/examples/self-issued"
+      - "/examples/totp-soklet"
+      - "/examples/workload-identity"
     schedule:
       interval: weekly
     cooldown:
@@ -32,7 +47,8 @@ updates:
     ignore:
       # Revetsec artifacts are built from the source/pushed commits under test, not Central.
       - dependency-name: "com.revetsec:*"
-      # The examples deliberately use the Soklet 4.0 baseline. Move its API floor by hand.
+      # The examples use the Soklet 4.2 baseline, which examples/pins.json and the verification
+      # scripts also name. Move its API floor by hand, together with those files.
       - dependency-name: "com.soklet:soklet"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # The comparator and adapter fixtures deliberately compile against Servlet 6.1.
@@ -75,7 +91,8 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # The wheels are cp313, so only patch and digest updates of the python image are taken.
+      # The wheels are cp315, so only patch and digest updates of the python image are taken. A minor
+      # move needs requirements.txt regenerated for the new CPython ABI in the same PR.
       - dependency-name: "python"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
@@ -110,3 +127,45 @@ updates:
       # The test OP stays on a Node LTS line; major moves are deliberate, by hand.
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
+
+  # Independent SCIM qualification tester (interop/scim): hash-locked Python closure. scim2-tester and
+  # its profile disposition are bound to interop/scim/pins.json and python-pins.json; move it by hand
+  # in a PR that reruns the qualification. The container images in pins.json also move by hand.
+  - package-ecosystem: pip
+    directory: "/interop/scim"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      scim-tester-python:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "scim2-tester"
+
+  # Released MCP Inspector used by the released-client qualification (interop/inspector-auth). Its
+  # installed-tree identity is recorded by the harness, so merge an update only after rerunning it.
+  # The Playwright image in interop/inspector-auth/linux/Dockerfile is digest-only and moves by hand.
+  - package-ecosystem: npm
+    directory: "/interop/inspector-auth/client"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      released-inspector:
+        patterns: ["*"]
+
+  # OpenID Foundation conformance-suite containers. conformance/plans.json, run.py and OidfDriver are
+  # bound to the suite release, and mongo follows the suite's own compose file; move them together, by
+  # hand, after a live suite run.
+  - package-ecosystem: docker-compose
+    directory: "/conformance"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      oidf-conformance-suite:
+        patterns: ["*"]

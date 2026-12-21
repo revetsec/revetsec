@@ -131,22 +131,21 @@ def main():
         raise RuntimeError("Framework JAR is not " + pins["framework"]["coordinates"])
     if framework_artifact.pom_coordinates(framework_pom) != pins["framework"]["coordinates"]:
         raise RuntimeError("Framework POM is not " + pins["framework"]["coordinates"])
-    framework_path = repo / "com/soklet/soklet/4.0.0"
+    framework_version = pins["framework"]["version"]
+    framework_path = repo / "com/soklet/soklet" / framework_version
     framework_path.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(framework_jar, framework_path / "soklet-4.0.0.jar")
-    shutil.copy2(framework_pom, framework_path / "soklet-4.0.0.pom")
+    shutil.copy2(framework_jar, framework_path / f"soklet-{framework_version}.jar")
+    shutil.copy2(framework_pom, framework_path / f"soklet-{framework_version}.pom")
     # The examples' tests use the kit built from the same core source.
     run("testkit-install", command + ["-f", "testkit/pom.xml", "-DskipTests", "clean", "install"], core)
-    # Use the selected core build for both the pinned adapter tests and the examples.
+    # Run the older adapter's tests against the same core and Soklet versions as the examples.
     core_version = artifact_names.project_version(core / "pom.xml")
-    command += ["-Drevetsec.version=" + core_version]
-    # The adapter's Soklet dependency is provided scope, but javac still needs
-    # the published Central framework artifact in this private repository.
+    adapter_versions = ["-Drevetsec.version=" + core_version, "-Dsoklet.version=" + framework_version]
     compatibility = adapter_compatibility.prepare_adapter(core, adapter, pins["adapter"]["revision"])
     compatibility_path = args.work / "ADAPTER-COMPATIBILITY.json"
     compatibility_path.write_text(json.dumps(compatibility, indent=2) + "\n")
     try:
-        run("adapter-install", command + ["clean", "install"], adapter)
+        run("adapter-install", command + adapter_versions + ["clean", "install"], adapter)
     finally:
         adapter_compatibility.assert_adapter_unchanged(adapter, compatibility)
         compatibility_path.write_text(json.dumps(compatibility, indent=2) + "\n")

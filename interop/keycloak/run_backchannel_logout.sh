@@ -41,13 +41,13 @@ tls="$root/src/test/resources/tls"
 docker run --pull never -d --name "$kc" --network none \
   -v "$tls:/tls:ro" -v "$work/realm.json:/opt/keycloak/data/import/realm.json:ro" \
   -e KC_BOOTSTRAP_ADMIN_USERNAME=fixture -e KC_BOOTSTRAP_ADMIN_PASSWORD=fixture-password \
-  quay.io/keycloak/keycloak@sha256:a78d6b79572168cb25886b80a8b5b8d4ed4390743e3eecb810538683e209dd6b \
+  quay.io/keycloak/keycloak@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504 \
   start --db=dev-file --hostname-strict=false --http-enabled=false --https-port=8444 \
   --https-certificate-file=/tls/server.pem --https-certificate-key-file=/tls/server-key.pem --import-realm >/dev/null
 docker run --pull never -d --name "$rp" --network "container:$kc" \
   -v "$work/BackChannelLogoutProbe.java:/test/BackChannelLogoutProbe.java:ro" \
   -v "$core_jar:/test/core.jar:ro" -v "$tls/truststore.p12:/test/truststore.p12:ro" \
-  amazoncorretto@sha256:1a307926702559b0086a5c4d339eaafa9c992b3e8ba54201ac8ebbde31d22f0b \
+  amazoncorretto@sha256:8f4c6f07eb3e83f9969f04b686411b31b645c07c4bc15fa420b3e10996cad45b \
   java -Djavax.net.ssl.trustStore=/test/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit \
   -cp /test/core.jar /test/BackChannelLogoutProbe.java >/dev/null
 for ((i=0;i<150;i++)); do

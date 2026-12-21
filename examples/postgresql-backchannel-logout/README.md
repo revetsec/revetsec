@@ -37,4 +37,4 @@ mvn -Dmaven.test.skip=true -Dmaven.javadoc.skip=true install
 mvn -f examples/postgresql-backchannel-logout/pom.xml verify
 ```
 
-The tests complete an OIDC code exchange, admit the verified login, and deliver signed logout tokens. Additional cases cover overlapping callbacks and logout, fresh sign-ins, exact selectors, separate registrations and issuers, long provider session IDs, duplicates, empty matches and transaction rollback. CI runs them on PostgreSQL 18.4.
+The tests complete an OIDC code exchange, admit the verified login, and deliver signed logout tokens. Additional cases cover overlapping callbacks and logout, fresh sign-ins, exact selectors, separate registrations and issuers, long provider session IDs, duplicates, empty matches and transaction rollback. CI runs them on PostgreSQL 19.0.

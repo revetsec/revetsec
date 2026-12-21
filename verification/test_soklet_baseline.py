@@ -33,7 +33,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PINS = json.loads((ROOT / "examples/pins.json").read_text())
 CONFIG_PATHS = (
-    ".github/workflows/ci.yml", ".github/workflows/scim-interop.yml", "pom.xml",
+    ".github/workflows/ci.yml", ".github/workflows/scim-interop.yml", "pom.xml", "examples/pom.xml",
     "examples/barebones-oidc/pom.xml", "examples/playground/pom.xml",
     "examples/self-issued/pom.xml", "examples/rsa-oidc/pom.xml",
     "examples/passkeys-soklet/pom.xml", "examples/totp-soklet/pom.xml",
@@ -91,8 +91,12 @@ def check_configuration(files, pins):
         raise AssertionError("Framework minimum Java must remain above core Java 17")
     if pins["framework"]["repository"] != "https://repo.maven.apache.org/maven2":
         raise AssertionError("Framework repository must be canonical Maven Central")
-    if pins["framework"]["coordinates"] != "com.soklet:soklet:4.0.0":
+    if pins["framework"]["coordinates"] != "com.soklet:soklet:4.2.0":
         raise AssertionError("Framework coordinates drift")
+    examples_pom = ET.fromstring(files["examples/pom.xml"])
+    version = examples_pom.findtext("{*}properties/{*}soklet.version")
+    if version != pins["framework"]["version"] or "com.soklet:soklet:" + version != pins["framework"]["coordinates"]:
+        raise AssertionError("Examples framework version drift")
     if any("sha" in key.lower() for key in pins["framework"]):
         raise AssertionError("Framework pin must name Central coordinates, not a checksum")
     for path, expected in (("pom.xml", core_release), ("examples/rsa-oidc/pom.xml", core_release),
@@ -150,10 +154,11 @@ class SokletBaselineConfigurationTests(unittest.TestCase):
 
     def test_guard_detects_independent_pin_and_central_artifact_drift(self):
         replacements = (
+            ("examples/pom.xml", "<soklet.version>4.2.0", "<soklet.version>4.0.1", "framework version"),
             (".github/workflows/ci.yml", PINS["adapter"]["revision"], "a" * 40, "checkout pin"),
-            (".github/workflows/ci.yml", "-Dartifact=com.soklet:soklet:4.0.0", "-Dartifact=com.soklet:soklet:4.0.1",
+            (".github/workflows/ci.yml", "-Dartifact=com.soklet:soklet:4.2.0", "-Dartifact=com.soklet:soklet:4.0.1",
              "coordinates"),
-            (".github/workflows/scim-interop.yml", "-Dartifact=com.soklet:soklet:4.0.0",
+            (".github/workflows/scim-interop.yml", "-Dartifact=com.soklet:soklet:4.2.0",
              "-Dartifact=com.soklet:soklet:4.0.1", "coordinates"),
             (".github/workflows/ci.yml", "--strict-checksums ", "", "published checksums"),
             (".github/workflows/scim-interop.yml", "--strict-checksums ", "", "published checksums"),
@@ -186,7 +191,7 @@ class SokletBaselineConfigurationTests(unittest.TestCase):
 
     def test_guard_rejects_reintroduced_framework_checksum_pin(self):
         path = ".github/workflows/scim-interop.yml"
-        pin = '\n          echo "' + "a" * 64 + '  $artifact/soklet-4.0.0.jar" | sha256sum --check --strict\n'
+        pin = '\n          echo "' + "a" * 64 + '  $artifact/soklet-4.2.0.jar" | sha256sum --check --strict\n'
         with self.assertRaisesRegex(AssertionError, "checksum pin"):
             check_configuration({**self.files, path: self.files[path] + pin}, PINS)
         with self.assertRaisesRegex(AssertionError, "not a checksum"):
@@ -219,9 +224,9 @@ class SokletBaselineRunnerTests(unittest.TestCase):
         for name in ("core", "framework", "adapter", "pyranid", "driver", "jspecify", "jsr305"):
             self.jars[name] = self.work / (name + ".jar")
             self.jars[name].write_bytes(name.encode())
-        write_framework_jar(self.jars["framework"], "4.0.0")
+        write_framework_jar(self.jars["framework"], "4.2.0")
         self.framework_pom = self.work / "framework.pom"
-        write_framework_pom(self.framework_pom, "4.0.0")
+        write_framework_pom(self.framework_pom, "4.2.0")
         self.framework_pin = PINS["framework"]
         self.maven = self.work / "mvn"
         self.maven.touch()
@@ -345,8 +350,8 @@ class FrameworkArtifactTests(unittest.TestCase):
         self.work = Path(self.temporary.name)
 
     def test_reads_embedded_and_declared_coordinates(self):
-        write_framework_jar(self.work / "soklet.jar", "4.0.0")
-        write_framework_pom(self.work / "soklet.pom", "4.0.0")
+        write_framework_jar(self.work / "soklet.jar", "4.2.0")
+        write_framework_pom(self.work / "soklet.pom", "4.2.0")
         self.assertEqual(self.artifact.jar_coordinates(self.work / "soklet.jar"), PINS["framework"]["coordinates"])
         self.assertEqual(self.artifact.pom_coordinates(self.work / "soklet.pom"), PINS["framework"]["coordinates"])
 

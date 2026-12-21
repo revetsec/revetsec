@@ -768,6 +768,118 @@
         1
       ],
       "meaning": "wrong-owner used replay is harmless before exact replay terminates the family; client slot 1; resource slot 1; scope slot 1"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerRefreshFuzzTestsInputs/refreshFamilyAndStatusTransitionsRemainAtomic/client0-resource0-scenario01-grace-retry.bin",
+      "bytes": 6,
+      "sha256": "2f7124cc50e450d0fc84f9abef409cc57960e51e5e2fa9ac67dd80b26442e181",
+      "controls": [
+        0,
+        0,
+        1,
+        0,
+        1,
+        0
+      ],
+      "meaning": "within the default grace period the replaced token is a retry that retires its replacement; replaying it again terminates the family; client slot 0; resource slot 0; scope slot 0"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerRefreshFuzzTestsInputs/refreshFamilyAndStatusTransitionsRemainAtomic/client0-resource0-scenario01-grace-after-period.bin",
+      "bytes": 6,
+      "sha256": "a1a79264fc1b0c0e400e73e9ac564868f6b0b099a2e8a36cf70b4f3fc327a5d1",
+      "controls": [
+        0,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      "meaning": "replaying the replaced token after the default grace period terminates the family; client slot 0; resource slot 0; scope slot 0"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerRefreshFuzzTestsInputs/refreshFamilyAndStatusTransitionsRemainAtomic/client1-resource1-scenario01-grace-retry.bin",
+      "bytes": 6,
+      "sha256": "d029ad93978df7e6ee64f4f3b5e5be70df48ce3cbee6d56fd5651ff4bcfa7323",
+      "controls": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        0
+      ],
+      "meaning": "within the default grace period the replaced token is a retry that retires its replacement; replaying it again terminates the family; client slot 1; resource slot 1; scope slot 1"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerRefreshFuzzTestsInputs/refreshFamilyAndStatusTransitionsRemainAtomic/client1-resource1-scenario01-grace-after-period.bin",
+      "bytes": 6,
+      "sha256": "dfea2964b5deedea7b1ef077de529c3959e6788bdbb3441e70c77a1ae875bb48",
+      "controls": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "meaning": "replaying the replaced token after the default grace period terminates the family; client slot 1; resource slot 1; scope slot 1"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerRefreshFuzzTestsInputs/refreshFamilyAndStatusTransitionsRemainAtomic/client0-resource1-scenario15-grace-retry.bin",
+      "bytes": 6,
+      "sha256": "a76f85372e0ea04a04e723a1ed81960974c578d27d7a3f2142e19c7e18a24588",
+      "controls": [
+        0,
+        1,
+        15,
+        0,
+        1,
+        0
+      ],
+      "meaning": "a wrong-client refusal leaves the default grace period retry available; client slot 0; resource slot 1; scope slot 0"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerRefreshFuzzTestsInputs/refreshFamilyAndStatusTransitionsRemainAtomic/client0-resource1-scenario15-grace-after-period.bin",
+      "bytes": 6,
+      "sha256": "96d7d8d9367d31477329d88a9394c3ed929c9186ec5fdecf6e67bef7e261b486",
+      "controls": [
+        0,
+        1,
+        15,
+        0,
+        1,
+        1
+      ],
+      "meaning": "after the default grace period a used-token replay terminates the family; client slot 0; resource slot 1; scope slot 0"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerRefreshFuzzTestsInputs/refreshFamilyAndStatusTransitionsRemainAtomic/client1-resource0-scenario15-grace-retry.bin",
+      "bytes": 6,
+      "sha256": "d881a93b480d9e225fce045e2eabae0127d725d14c111573c2c3fa30ad3a1eb4",
+      "controls": [
+        1,
+        0,
+        15,
+        1,
+        1,
+        0
+      ],
+      "meaning": "a wrong-client refusal leaves the default grace period retry available; client slot 1; resource slot 0; scope slot 1"
+    },
+    {
+      "path": "src/test/resources/com/revetsec/oauth/server/IssuerRefreshFuzzTestsInputs/refreshFamilyAndStatusTransitionsRemainAtomic/client1-resource0-scenario15-grace-after-period.bin",
+      "bytes": 6,
+      "sha256": "346d78a91974904bc0b1bbc8dec4d01b686fd191295fc9915d90336687acd0f7",
+      "controls": [
+        1,
+        0,
+        15,
+        1,
+        1,
+        1
+      ],
+      "meaning": "after the default grace period a used-token replay terminates the family; client slot 1; resource slot 0; scope slot 1"
     }
   ]
 }

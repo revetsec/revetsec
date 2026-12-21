@@ -15,7 +15,7 @@ import zipfile
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "verification/examples"))
-from artifact_names import project_jar
+from artifact_names import example_jars, project_jar
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = Path(__file__).resolve().parent
@@ -23,7 +23,7 @@ CADDY_IMAGE = "sha256:0c994536bddb66445885237f1a5dcc1916bccea922661c76b4e9fc2406
 JAVA_IMAGE = "sha256:b468c3fc688b14450571494f588bd939378e7fd542ed5a73f8efc13f17872a87"
 NODE_IMAGE = "sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d"
 ALPINE_IMAGE = "sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b"
-FRAMEWORK_COORDINATES = "com.soklet:soklet:4.0.0"
+FRAMEWORK_COORDINATES = "com.soklet:soklet:4.2.0"
 
 
 def framework_coordinates(jar):
@@ -156,7 +156,7 @@ def main():
         "core": ROOT / "target" / project_jar(ROOT / "pom.xml"),
         "common": ROOT / "examples/provider-backend-tokens/target/revetsec-provider-backend-tokens-1.0.0.jar",
         "carrier": ROOT / "examples/provider-backend-tokens-soklet/target/provider-backend-tokens-soklet-1.0.0.jar",
-        "framework": ROOT / "examples/provider-backend-tokens-soklet/target/lib/soklet-4.0.0.jar",
+        "framework": ROOT / "examples/provider-backend-tokens-soklet/target/lib" / example_jars()["framework"],
     }
     test_classes = ROOT / "examples/provider-backend-tokens-soklet/target/test-classes"
     sources = [

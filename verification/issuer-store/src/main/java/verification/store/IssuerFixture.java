@@ -65,6 +65,8 @@ final class IssuerFixture {
             .stateSealer(sealer(secrets,sealingMode))
             .maximumStoreRecordBytes(16384)
             .grantPolicy((context,budget)->decision()).refreshTokensEnabled(true).clock(Clock.fixed(now,ZoneOffset.UTC))
+            // The race and lost-response tests require the first reuse to end the grant.
+            .refreshTokenGracePeriod(java.time.Duration.ZERO)
             .clockSkew(java.time.Duration.ZERO) // Credential skew only; shared authority has its fixed worker-health profile.
             .totalDeadline(java.time.Duration.ofSeconds(30)).build();
     }

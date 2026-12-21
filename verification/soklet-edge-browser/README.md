@@ -71,9 +71,10 @@ cleanup. Public CA/leaf certificates are the only retained certificate material.
 pure parser plants, an actual slow-progress budget plant, two genuine current-engine bare-query effect plants and two
 TLS/tunnel guard plants must fail named assertions with green controls. Import,
 compile, setup and timeout failures do not count as detection. The genuine query
-plants demonstrate why the raw guard is required: pinned Soklet drops a bare
-query before creating Request, allowing an otherwise authorized logout close or
-signed provider completion when the edge guard is removed. No recipe/framework
+plants remove the raw edge guard and must be caught because the edge forwards a
+bare-query request. Soklet 4.2.0 keeps a bare `?` as an empty query, which the
+recipes refuse; Soklet 4.0.0 dropped it before creating Request, which allowed an
+otherwise authorized logout close or signed provider completion. No recipe/framework
 fix or production failing-before claim is made.
 
 These component receipts do not certify a deployed ingress, durable stores,

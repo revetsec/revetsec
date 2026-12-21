@@ -382,6 +382,7 @@ final class FrozenLimitsTests {
 			amounts("AS_IDENTITY_ISSUER_RESPONSE_BYTES", "Issuer identity provider response bytes", Unit.BYTES, 65536, 65536, 65536),
 			durations("AS_REFRESH_TOKEN_IDLE_LIFETIME", "Issuer refreshTokenIdleLifetime", Duration.ofHours(24), Duration.ofMinutes(5), Duration.ofDays(7), ZERO_REJECTED),
 			durations("AS_REFRESH_TOKEN_ABSOLUTE_LIFETIME", "Issuer refreshTokenAbsoluteLifetime", Duration.ofDays(7), Duration.ofHours(1), Duration.ofDays(30), ZERO_REJECTED),
+			durations("AS_REFRESH_TOKEN_GRACE_PERIOD", "Issuer refreshTokenGracePeriod", Duration.ofSeconds(30), Duration.ZERO, Duration.ofSeconds(60), ZERO_ALLOWED),
 			durations("AS_CLOCK_SKEW", "Issuer clockSkew", Duration.ofSeconds(30), Duration.ZERO, Duration.ofSeconds(60), ZERO_ALLOWED),
 			durations("AS_TOTAL_DEADLINE", "Issuer totalDeadline", Duration.ofSeconds(10), Duration.ofSeconds(1), Duration.ofSeconds(60), ZERO_REJECTED),
 			durations("AS_REQUEST_TIMEOUT", "Issuer requestTimeout", Duration.ofSeconds(5), Duration.ofSeconds(1), Duration.ofSeconds(30), ZERO_REJECTED),
@@ -407,17 +408,17 @@ final class FrozenLimitsTests {
 	/**
 	 * The approved rows that permit zero (M1 plan, "Limits registry": "Zero is allowed only for maximum staleness and
 	 * renewBefore"; G8-10 adds the JOSE clock skew as the third; AS1-C1 adds CIMD maximum freshness as the fourth; 1.2.0 adds
-	 * discovery maximum staleness).
+	 * discovery maximum staleness and the refresh-token grace period).
 	 */
 	private static final Set<String> ZERO_ROWS = Set.of("JWKS_MAXIMUM_STALENESS", "DISCOVERY_MAXIMUM_STALENESS", "CLIENT_CREDENTIALS_RENEW_BEFORE",
-			"JOSE_CLOCK_SKEW", "CIMD_MAXIMUM_FRESHNESS", "AS_CLOCK_SKEW", "AS_PUBLIC_METADATA_HTTP_CACHE_MAX_AGE",
+			"JOSE_CLOCK_SKEW", "CIMD_MAXIMUM_FRESHNESS", "AS_CLOCK_SKEW", "AS_REFRESH_TOKEN_GRACE_PERIOD", "AS_PUBLIC_METADATA_HTTP_CACHE_MAX_AGE",
 			"SCIM_FILTER_NUMBER_EXPONENT_MAGNITUDE");
 
 	// Gates 5 and 8: the registry holds exactly the approved rows, as public constants, in the transcribed order.
 	@Test
 	void theRegistryHoldsExactlyTheApprovedRowsInOrder() throws IllegalAccessException {
 		List<String> approved = APPROVED_ROWS.stream().map(Row::getConstant).toList();
-		Assertions.assertEquals(122, approved.size(), "1.2.0 adds discovery maximum staleness, the supplied client assertion size, SAML identifier scopes, two imported TOTP secret limits, the sealed passkey sign-in age, three DPoP limits, the client access-token lifetime, three for client assertions and four for identity assertions");
+		Assertions.assertEquals(123, approved.size(), "1.2.0 adds discovery maximum staleness, the refresh-token grace period, the supplied client assertion size, SAML identifier scopes, two imported TOTP secret limits, the sealed passkey sign-in age, three DPoP limits, the client access-token lifetime, three for client assertions and four for identity assertions");
 
 		Map<String, Limit> constants = constants();
 		IdentityHashMap<Limit, String> names = new IdentityHashMap<>();
@@ -438,7 +439,7 @@ final class FrozenLimitsTests {
 	// Every approved zero row is explicitly transcribed, including the M9 exponent magnitude.
 	@Test
 	void zeroIsAllowedForExactlyTheApprovedZeroRows() throws IllegalAccessException {
-		Assertions.assertEquals(8, ZERO_ROWS.size());
+		Assertions.assertEquals(9, ZERO_ROWS.size());
 		Assertions.assertEquals(ZERO_ROWS, APPROVED_ROWS.stream().filter(Row::isZeroAllowed).map(Row::getConstant)
 				.collect(Collectors.toSet()));
 		Assertions.assertEquals(ZERO_ROWS, constants().entrySet().stream()

@@ -239,9 +239,9 @@ final class ConfigurationDiagnosticsTests {
                 "TOTP/REQUIRED", 5L,
                 "WEBAUTHN/REQUIRED", 6L,
                 "OAUTH/REQUIRED", 9L,
-                "OAUTH/INVALID", 30L,
+                "OAUTH/INVALID", 31L,
                 "OAUTH/INCOMPATIBLE", 12L), families);
-        assertEquals(62, ConfigurationDiagnostic.values().length);
+        assertEquals(63, ConfigurationDiagnostic.values().length);
     }
 
     @Test void selectedBuilderDiagnosticMethodsHaveExactPublicShape() {

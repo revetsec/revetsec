@@ -157,7 +157,7 @@ final class OAuthIssuanceRecordTests {
 		assertEquals(with(json(token), "status", JsonString.fromValue("REVOKED")).getMembers(), json(revoked).getMembers());
 		assertThrows(IllegalArgumentException.class, () -> revoked.terminated(LIMITS, 255));
 		assertThrows(IllegalArgumentException.class, () -> used(OAuthOneUseAssertion.Purpose.CLIENT_AUTHENTICATION).terminated(LIMITS, 255));
-		assertThrows(IllegalArgumentException.class, () -> token.refreshUsed(LIMITS, 255));
+		assertThrows(IllegalArgumentException.class, () -> token.refreshUsed("B".repeat(42) + "A", Instant.EPOCH, LIMITS, 255));
 	}
 	@Test void machineTokenLifetimeHasItsOwnRangeAndTheSameMargin() {
 		Duration shortest = Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME.getFloorDuration(), longest = Limits.AS_CLIENT_ACCESS_TOKEN_LIFETIME.getCapDuration();

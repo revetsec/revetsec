@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "verification/examp
 from artifact_names import example_jars
 
 def digest(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
-FRAMEWORK_COORDINATES='com.soklet:soklet:4.0.0'
+FRAMEWORK_COORDINATES='com.soklet:soklet:4.2.0'
 def framework_coordinates(jar):
  """Return the groupId:artifactId:version that Maven embedded in the framework JAR, or None."""
  try:

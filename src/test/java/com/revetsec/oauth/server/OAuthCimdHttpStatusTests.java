@@ -177,7 +177,8 @@ final class OAuthCimdHttpStatusTests {
  @TestFactory @NonNull Stream<@NonNull DynamicTest> statusFailureCannotTriggerBoundReplayInvalidation(){
   return REJECTED.stream().flatMap(status->Stream.of(false,true).map(refresh->DynamicTest.dynamicTest(status+" refresh="+refresh,()->{
    Fixture f=new Fixture();String code=f.code();var issued=assertInstanceOf(OAuthTokenResult.Succeeded.class,f.redeem(code)).getResponse();String credential=refresh?value(issued,"refresh_token"):code;
-   if(refresh)assertInstanceOf(OAuthTokenResult.Succeeded.class,f.rotate(credential));var rows=Map.copyOf(f.store.rows);f.status=status;
+   // Two rotations make the first token older than the grace period's one retry, so presenting it again is a replay.
+   if(refresh)assertInstanceOf(OAuthTokenResult.Succeeded.class,f.rotate(value(assertInstanceOf(OAuthTokenResult.Succeeded.class,f.rotate(credential)).getResponse(),"refresh_token")));var rows=Map.copyOf(f.store.rows);f.status=status;
    Supplier<Object> call=()->refresh?f.rotate(credential):f.redeem(credential);localError(rejection(assertDoesNotThrow(call::get),OAuthServerException.Reason.INVALID_CLIENT),400,"invalid_client");assertEquals(rows,f.store.rows);
    f.status=200;localError(rejection(assertDoesNotThrow(call::get),refresh?OAuthServerException.Reason.REFRESH_REUSE:OAuthServerException.Reason.INVALID_GRANT),400,"invalid_grant");assertNotEquals(rows,f.store.rows);
   })));

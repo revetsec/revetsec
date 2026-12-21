@@ -111,8 +111,8 @@ def exercise(port,credential,process,receipt):
         elif bad=="header-value": headers += [("X-Pad","x"*4097)]
         reply=request("POST",path,body,headers)
         if bad=="empty-query":
-            check("documented-empty-query-information-loss",reply[0]==200 and state()["sessions"]==before["sessions"]+1,reply[0])
-            receipt["externalProfileGaps"]=[{"id":"SOKLET-EMPTY-QUERY","required":"Authenticated TLS edge rejects every raw query-bearing provider-route target, including barequestionmark","observed":"PinnedSokletdropsbarequestionmark;valid signed/nonce/CSRFfixturecompleteswhenedgeguardisabsent","qualified":False}]
+            # Soklet 4.2.0 keeps a bare question mark as an empty query, which the recipe refuses.
+            check("empty-query-refused-before-provider-work",reply[0]==400 and state()["lookups"]==before["lookups"] and state()["sessions"]==before["sessions"],reply[0])
         else:
             check(bad+"-refused-before-provider-work",400<=reply[0]<500 and state()["lookups"]==before["lookups"] and state()["sessions"]==before["sessions"],reply[0])
     # Body-prefix mutant sees a valid form exactly at the cap; the original sees byte cap+1.

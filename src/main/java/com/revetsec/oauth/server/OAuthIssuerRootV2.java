@@ -47,13 +47,6 @@ final class OAuthIssuerRootV2 {
 		this.minimum = minimum;
 	}
 
-	static @NonNull OAuthIssuerRootV2 fromLegacy(@NonNull OAuthStoreFence legacy, @NonNull String authorityId) {
-		requireNonNull(legacy);
-		OAuthStoreFence issuer = OAuthStoreFence.decode(
-				OAuthStoreRecordCodecV2.parse(legacy.toPayload(), 512), OAuthStoreKey.Kind.ISSUER_STATE);
-		return new OAuthIssuerRootV2(issuer.incarnation(), issuer.epoch(), authorityId, issuer.highWater());
-	}
-
 	static @NonNull OAuthIssuerRootV2 initial(@NonNull String incarnation, @NonNull String authorityId,
 			@NonNull Instant minimum) {
 		return new OAuthIssuerRootV2(incarnation, 0, authorityId, minimum);

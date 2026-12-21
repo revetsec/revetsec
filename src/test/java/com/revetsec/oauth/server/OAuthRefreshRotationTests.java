@@ -384,10 +384,125 @@ final class OAuthRefreshRotationTests {
   var t=new OAuthRefreshRotationTests();String old=refresh(t.issued());t.rotate(old);var key=t.refreshKey(old);var p=IssuerTestRecords.open(t.codec,requireNonNull(t.store.rows.get(key)),Clock.fixed(NOW,ZoneOffset.UTC));String id=OAuthServerCredential.refreshDigest(old);
   return Stream.concat(p.getMembers().keySet().stream().flatMap(name->Stream.of(false,true).map(isNull->DynamicTest.dynamicTest(name+" null="+isNull,()->assertThrows(RuntimeException.class,()->OAuthAuthorizationRecord.decode(OAuthStoreKey.Kind.REFRESH_TOKEN,id,changed(p,name,isNull?JsonNull.defaultInstance():null),LIMITS,255))))),Stream.of(DynamicTest.dynamicTest("extra",()->assertThrows(IllegalArgumentException.class,()->OAuthAuthorizationRecord.decode(OAuthStoreKey.Kind.REFRESH_TOKEN,id,changed(p,"extra",JsonBoolean.fromValue(true)),LIMITS,255)))));
  }
+ private @NonNull OAuthRefreshRotation graced(@NonNull Duration grace) {
+  return new OAuthRefreshRotation(this.coordinator,this.codec,LIMITS,this.retention,new OAuthTokenResponse.Encoder(ISSUER,"key",signer(),32768,16384),
+   Duration.ofMinutes(5),true,Duration.ofDays(1),grace,3,255);
+ }
+ private @NonNull OAuthTokenResponse rotate(@NonNull OAuthRefreshRotation engine,@NonNull String token) {
+  return engine.rotate(refreshRequest(token,Map.of()),(id,b)->Optional.of(client()),resources(),allow(),deadline());
+ }
+ private void at(@NonNull Instant time) { this.clock.time=time; this.store.authorityNow=time; }
+ private @NonNull String head() { return record(OAuthStoreKey.Kind.GRANT).text("refreshId"); }
+ private static @NonNull String digest(@NonNull String credential) { return OAuthServerCredential.refreshDigest(credential); }
+ @Test void gracePeriodLetsTheReplacedTokenRetryAndRetiresItsReplacement() {
+  var engine=graced(Duration.ofSeconds(30));
+  String t0=refresh(issued());
+  at(NOW.plusSeconds(60)); String t1=refresh(rotate(engine,t0));
+  assertEquals(digest(t1),refreshRecord(t0).text("successor"));
+  assertEquals(NOW.plusSeconds(60).getEpochSecond(),refreshRecord(t0).number("used"));
+  // The response with t1 was lost: the client presents t0 again and gets a new pair. t1 is retired, not left usable.
+  at(NOW.plusSeconds(70)); var retry=rotate(engine,t0); String t2=refresh(retry);
+  assertNotEquals(t1,t2); assertEquals(digest(t2),head());
+  assertEquals(4,requireNonNull(this.store.lastTransaction).getMutations().size());
+  assertEquals(digest(t1),refreshRecord(t0).text("successor"));
+  assertEquals("USED",refreshRecord(t1).text("status")); assertEquals(digest(t2),refreshRecord(t1).text("successor"));
+  assertEquals("ACTIVE",refreshRecord(t2).text("status"));
+  assertEquals(RESOURCE,((JsonString)validate(token(retry)).find("aud").orElseThrow()).getValue());
+  var grant=record(OAuthStoreKey.Kind.GRANT);
+  assertNull(refreshRecord(t0).retryEnd(grant,Duration.ofSeconds(30)));
+  assertEquals(Instant.ofEpochSecond(NOW.plusSeconds(70).getEpochSecond()).plusSeconds(30),refreshRecord(t1).retryEnd(grant,Duration.ofSeconds(30)));
+  assertNull(refreshRecord(t1).retryEnd(grant,Duration.ZERO));
+  // Two refreshes at once: the token just replaced may retry as well. An older one is a replay and ends the family.
+  at(NOW.plusSeconds(75)); String t3=refresh(rotate(engine,t1));
+  assertEquals(digest(t3),head());
+  reused(()->rotate(engine,t0));
+  assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
+  invalid(()->rotate(engine,t3));
+ }
+ @Test void gracePeriodEndsAtTheWholeSecondOfTheReplacementPlusThePeriod() {
+  var engine=graced(Duration.ofSeconds(30));
+  String t0=refresh(issued());
+  Instant replaced=NOW.plusSeconds(60); at(replaced); rotate(engine,t0);
+  Instant end=replaced.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(30);
+  // A commit must fall before the end even with the store's time uncertainty, so test well inside the period.
+  at(end.minusSeconds(1)); String t2=refresh(rotate(engine,t0));
+  assertEquals(digest(t2),head());
+ }
+ @Test void afterTheGracePeriodTheReplacedTokenIsAReplayThatEndsTheFamily() {
+  var engine=graced(Duration.ofSeconds(30));
+  String t0=refresh(issued());
+  Instant replaced=NOW.plusSeconds(60); at(replaced); String t1=refresh(rotate(engine,t0));
+  at(replaced.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(30));
+  reused(()->rotate(engine,t0));
+  assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
+  invalid(()->rotate(engine,t1));
+ }
+ @Test void withoutAGracePeriodAnImmediateRetryIsAReplay() {
+  var engine=graced(Duration.ZERO);
+  String t0=refresh(issued());
+  at(NOW.plusSeconds(60)); String t1=refresh(rotate(engine,t0));
+  at(NOW.plusSeconds(61)); reused(()->rotate(engine,t0));
+  invalid(()->rotate(engine,t1));
+ }
+ @Test void aRetryFromAnotherClientIsRefusedAndLeavesTheFamilyIntact() {
+  var engine=graced(Duration.ofSeconds(30));
+  String t0=refresh(issued());
+  at(NOW.plusSeconds(60)); String t1=refresh(rotate(engine,t0));
+  at(NOW.plusSeconds(61));
+  invalid(()->engine.rotate(refreshRequest(t0,Map.of("client_id","other")),(id,b)->Optional.of(client("other","v1",false)),resources(),allow(),deadline()));
+  assertEquals("ACTIVE",record(OAuthStoreKey.Kind.GRANT).text("status")); assertEquals(digest(t1),head());
+  String t2=refresh(rotate(engine,t1)); assertEquals(digest(t2),head());
+ }
+ @Test void aRetryAfterTheGrantWasRevokedIsRefused() {
+  var engine=graced(Duration.ofSeconds(30));
+  String t0=refresh(issued());
+  at(NOW.plusSeconds(60)); rotate(engine,t0);
+  var grant=record(OAuthStoreKey.Kind.GRANT);replace(OAuthStoreKey.Kind.GRANT,changed(payload(OAuthStoreKey.Kind.GRANT),"status",JsonString.fromValue("REVOKED")));
+  assertEquals("REVOKED",record(OAuthStoreKey.Kind.GRANT).text("status"));
+  assertNull(refreshRecord(t0).retryEnd(record(OAuthStoreKey.Kind.GRANT),Duration.ofSeconds(30)));
+  assertNotNull(refreshRecord(t0).retryEnd(grant,Duration.ofSeconds(30)));
+  at(NOW.plusSeconds(61)); reused(()->rotate(engine,t0));
+ }
+ @Test void gracePeriodIsBetweenZeroAndSixtySeconds() {
+  assertDoesNotThrow(()->graced(Duration.ZERO)); assertDoesNotThrow(()->graced(Duration.ofSeconds(60)));
+  assertThrows(IllegalArgumentException.class,()->graced(Duration.ofSeconds(60).plusNanos(1)));
+  assertThrows(IllegalArgumentException.class,()->graced(Duration.ofNanos(-1)));
+ }
+ @Test void replacedRefreshRecordsNameTheirSuccessorAndWhen() {
+  var engine=graced(Duration.ofSeconds(30));
+  String t0=refresh(issued());
+  at(NOW.plusSeconds(60)); String t1=refresh(rotate(engine,t0));
+  String id=digest(t0), next=digest(t1);
+  JsonObject used=IssuerTestRecords.open(this.codec,requireNonNull(this.store.rows.get(refreshKey(t0))),Clock.fixed(this.clock.time,ZoneOffset.UTC));
+  JsonObject active=IssuerTestRecords.open(this.codec,requireNonNull(this.store.rows.get(refreshKey(t1))),Clock.fixed(this.clock.time,ZoneOffset.UTC));
+  assertEquals(next,((JsonString)used.find("successor").orElseThrow()).getValue());
+  assertTrue(active.find("successor").isEmpty()); assertTrue(active.find("used").isEmpty());
+  for (JsonObject bad : List.of(changed(used,"successor",null),changed(used,"used",null),changed(used,"successor",JsonString.fromValue(id)),
+    changed(used,"successor",JsonString.fromValue("!".repeat(43))),changed(used,"used",used.find("expires").orElseThrow()),
+    changed(used,"used",JsonString.fromValue("0"))))
+   assertThrows(IllegalArgumentException.class,()->OAuthAuthorizationRecord.decode(OAuthStoreKey.Kind.REFRESH_TOKEN,id,bad,LIMITS,255));
+  for (JsonObject bad : List.of(changed(active,"successor",JsonString.fromValue(id)),changed(active,"used",used.find("used").orElseThrow())))
+   assertThrows(IllegalArgumentException.class,()->OAuthAuthorizationRecord.decode(OAuthStoreKey.Kind.REFRESH_TOKEN,next,bad,LIMITS,255));
+  assertDoesNotThrow(()->OAuthAuthorizationRecord.decode(OAuthStoreKey.Kind.REFRESH_TOKEN,id,used,LIMITS,255));
+  // Issuance checks that the grant fits in its longest form. A replaced refresh token has the grant's identifiers and
+  // epochs but fewer members, so it always fits when its grant does, even at the smallest record size.
+  JsonObject grant=payload(OAuthStoreKey.Kind.GRANT);
+  assertTrue(used.toJson().length()+"REFRESH_TOKEN".length()<grant.toJson().length()+"GRANT".length()-200);
+  byte[] k=new byte[32];for(int n=0;n<k.length;n++)k[n]=(byte)(n+1);
+  var sealer=StateSealer.withActiveKey(SealingKey.fromBase64("k",Base64.getEncoder().encodeToString(k))).clock(Clock.fixed(NOW,ZoneOffset.UTC)).build();
+  var grantEntry=entry(OAuthStoreKey.Kind.GRANT); var refreshEntry=requireNonNull(this.store.rows.get(refreshKey(t0)));
+  int smallest=1024;
+  for(;;smallest++){
+   var codec=new OAuthStoreRecordCodec(ISSUER,sealer,smallest);
+   try{codec.sealAdmitted(grantEntry.getKey(),grantEntry.getRetainUntil(),this.clock.time,grant.toJson());break;}catch(IllegalArgumentException tooSmall){assertTrue(smallest<3800);}
+  }
+  var fitting=new OAuthStoreRecordCodec(ISSUER,sealer,smallest);
+  assertDoesNotThrow(()->fitting.sealAdmitted(refreshEntry.getKey(),refreshEntry.getRetainUntil(),this.clock.time,used.toJson()));
+ }
  @Test void recordTransitionsRejectWrongKindsReconsumptionWideningAndSameHead() {
   String old=refresh(issued());var g=record(OAuthStoreKey.Kind.GRANT);var r=refreshRecord(old);var a=record(OAuthStoreKey.Kind.ACCESS_TOKEN);
-  assertThrows(IllegalArgumentException.class,()->a.refreshUsed(LIMITS,255));assertThrows(IllegalArgumentException.class,()->g.rotated(g.text("refreshId"),LIMITS,255));assertThrows(IllegalArgumentException.class,()->r.rotated(OTHER,LIMITS,255));
-  assertThrows(IllegalArgumentException.class,()->g.terminated(LIMITS,255).rotated(OTHER,LIMITS,255));assertThrows(IllegalArgumentException.class,()->r.refreshUsed(LIMITS,255).refreshUsed(LIMITS,255));
+  assertThrows(IllegalArgumentException.class,()->a.refreshUsed(OTHER,NOW,LIMITS,255));assertThrows(IllegalArgumentException.class,()->g.rotated(g.text("refreshId"),LIMITS,255));assertThrows(IllegalArgumentException.class,()->r.rotated(OTHER,LIMITS,255));
+  assertThrows(IllegalArgumentException.class,()->g.terminated(LIMITS,255).rotated(OTHER,LIMITS,255));assertThrows(IllegalArgumentException.class,()->r.refreshUsed(OTHER,NOW,LIMITS,255).refreshUsed(BROWSER,NOW,LIMITS,255));
   assertThrows(IllegalArgumentException.class,()->OAuthAuthorizationRecord.access(OTHER,g,NOW,NOW.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(300),g.horizon(),Set.of("admin"),LIMITS,255));
   assertThrows(IllegalArgumentException.class,()->OAuthAuthorizationRecord.access(OTHER,g,NOW,NOW.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(300),g.horizon(),Set.of(),LIMITS,255));
  }

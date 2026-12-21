@@ -136,8 +136,15 @@ final class IssuerRefreshFuzzModel {
 				Tokens second = fixture.rotateSucceeded(first.refresh(), RequestMode.EXACT);
 				fixture.assertRejected(first.refresh(), RequestMode.WRONG_CLIENT);
 				fixture.assertActive(second.access(), fixture.scopes);
-				fixture.assertRejected(first.refresh(), RequestMode.EXACT);
-				fixture.assertInactive(second.access());
+				if (fixture.graced && !fixture.afterPeriod) {
+					// Within the grace period the replaced token is a retry, also after another client was refused.
+					Tokens third = fixture.rotateSucceeded(first.refresh(), RequestMode.EXACT);
+					fixture.assertActive(second.access(), fixture.scopes); fixture.assertActive(third.access(), fixture.scopes);
+				} else {
+					if (fixture.graced) fixture.passGracePeriod();
+					fixture.assertRejected(first.refresh(), RequestMode.EXACT);
+					fixture.assertInactive(second.access());
+				}
 			}
 		}
 	}
@@ -182,12 +189,15 @@ final class IssuerRefreshFuzzModel {
 		private final @NonNull OAuthAuthorizationServer server;
 		private final @NonNull ArrayList<@NonNull OAuthGrantContext> contexts = new ArrayList<>();
 		private @NonNull PolicyMode policy = PolicyMode.EXACT;
+		/** Byte 4 selects the default 30-second grace period instead of none; byte 5 replays after it instead of after a retry. */
+		private final boolean graced, afterPeriod;
 
 		private Fixture(byte @NonNull [] input) throws Exception {
 			int clientIndex = M6FuzzOracle.choice(input, 0, 2), resourceIndex = M6FuzzOracle.choice(input, 1, 2);
 			this.clientId = CLIENTS.get(clientIndex); this.otherClient = CLIENTS.get(1 - clientIndex);
 			this.resource = RESOURCES.get(resourceIndex); this.otherResource = RESOURCES.get(1 - resourceIndex);
 			this.scopes = M6FuzzOracle.choice(input, 3, 2) == 0 ? Set.of("read") : Set.of("read", "write");
+			this.graced = M6FuzzOracle.choice(input, 4, 2) == 1; this.afterPeriod = M6FuzzOracle.choice(input, 5, 2) == 1;
 			byte[] material = new byte[32]; for (int index = 0; index < material.length; index++) material[index] = (byte) (index + 1);
 			StateSealer sealer = StateSealer.withActiveKey(SealingKey.fromBase64("test", Base64.getEncoder().encodeToString(material))).build();
 			OAuthIssuerKeySnapshot keys = OAuthIssuerKeySnapshot.withActiveKey(OAuthIssuerSigningKey.fromRsaKeyPair("key",
@@ -198,7 +208,7 @@ final class IssuerRefreshFuzzModel {
 				.clientRepository((id, budget) -> CLIENTS.contains(id) ? Optional.of(client(id)) : Optional.empty())
 				.store(this.store).stateSealer(sealer).signingKeys(OAuthIssuerKeyProvider.fromSnapshot(keys)).resources(resources()).clock(this.clock)
 				.accessTokenLifetime(Duration.ofSeconds(60)).refreshTokenIdleLifetime(Duration.ofSeconds(300))
-				.refreshTokenAbsoluteLifetime(Duration.ofHours(1)).refreshTokensEnabled(true)
+				.refreshTokenAbsoluteLifetime(Duration.ofHours(1)).refreshTokensEnabled(true).refreshTokenGracePeriod(this.graced ? null : Duration.ZERO)
 				.grantPolicy((context, budget) -> {
 					this.contexts.add(context);
 					if (this.policy == PolicyMode.DENY && context.getGrantType().equals("refresh_token")) return OAuthAuthorizationDecision.deniedInstance();
@@ -279,9 +289,22 @@ final class IssuerRefreshFuzzModel {
 		private void assertUsedReplayInvalidatesFamily(@NonNull Tokens first) throws Exception {
 			Tokens second = rotateSucceeded(first.refresh(), RequestMode.EXACT);
 			assertActive(second.access(), this.scopes);
+			List<String> accesses = new ArrayList<>(List.of(first.access(), second.access())); String current = second.refresh();
+			if (this.graced && this.afterPeriod) passGracePeriod();
+			else if (this.graced) {
+				// The retry gets a new pair and retires the second token; the first token no longer qualifies.
+				Tokens third = rotateSucceeded(first.refresh(), RequestMode.EXACT);
+				assertActive(second.access(), this.scopes); assertActive(third.access(), this.scopes);
+				accesses.add(third.access()); current = third.refresh();
+			}
 			assertRejected(first.refresh(), RequestMode.EXACT);
-			assertInactive(first.access()); assertInactive(second.access());
-			assertRejected(second.refresh(), RequestMode.EXACT);
+			for (String access : accesses) assertInactive(access);
+			assertRejected(current, RequestMode.EXACT);
+		}
+
+		/** The default grace period ends 30 seconds after the whole second of the last rotation; access tokens live 60. */
+		private void passGracePeriod() {
+			this.clock.now = this.clock.now.plusSeconds(30); this.store.authorityTime = this.clock.now;
 		}
 
 		private @NonNull String grant() { return this.contexts.get(0).getGrantValue(); }

@@ -144,7 +144,7 @@ public final class OAuthAuthorizationServer {
   this.codes=new OAuthCodeRedemption(this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,refresh,
    this.settings.refreshTokenIdleLifetime,this.settings.refreshTokenAbsoluteLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
   this.rotations=new OAuthRefreshRotation(this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,refresh,
-   this.settings.refreshTokenIdleLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
+   this.settings.refreshTokenIdleLifetime,this.settings.refreshTokenGracePeriod,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
   this.machineTokens=new OAuthClientCredentialsIssuance(this.coordinator,codec,this.limits,machineRetention,encoder,this.settings.clientAccessTokenLifetime,
    this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
   OAuthIdentityAssertionPolicy identityPolicy=b.identityAssertionPolicy;
@@ -1084,6 +1084,25 @@ public final class OAuthAuthorizationServer {
    * @since 1.0.0
    */
   @CheckReturnValue public @NonNull Builder refreshTokenAbsoluteLifetime(@Nullable Duration value) {this.settings.refreshTokenAbsoluteLifetime(value);return this;}
+  /**
+   * Sets how long a refresh token that was just replaced still works, so that a client whose response was lost, or which
+   * refreshed twice at once, is not signed out.
+   * Default: 30 seconds; inclusive range: zero, which turns the grace period off, through 60 seconds. Null restores the default.
+   * Bounds and combined constraints are checked by {@link #build()}, not by this setter.
+   * <p>
+   * Only the token that the family's current refresh token replaced qualifies, and only within this period after that
+   * replacement, measured in whole seconds of store time. Presenting it issues a new access token and a new refresh token
+   * and retires the current one, exactly as a normal refresh would, with the same client authentication, resource,
+   * scope, expiry and grant-policy checks. Any other used token, or this one after the period, is a replay: the whole family
+   * ends and the request gets {@code invalid_grant}, as with a period of zero.
+   * <p>
+   * A longer period gives a thief who copied the replaced token more time to use it without ending the family. A change
+   * applies to the next refresh of every grant.
+   * @param value the setting in duration units, or null to restore the default
+   * @return this builder
+   * @since 1.2.0
+   */
+  @CheckReturnValue public @NonNull Builder refreshTokenGracePeriod(@Nullable Duration value) {this.settings.refreshTokenGracePeriod(value);return this;}
   /**
    * Sets issuer JWT-validation skew and its contribution to physical retention.
    * Default: 30 seconds; inclusive range: zero through 60 seconds. Null restores the default.

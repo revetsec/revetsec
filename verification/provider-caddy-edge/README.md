@@ -11,7 +11,8 @@ and rejects every provider-route target containing `?` before reverse proxy disp
 Checking `{orig_query}` is insufficient because it is empty for a bare delimiter.
 The private calibration copy makes exactly that mistake: it must still reject
 `?x=1`, then fail the named non-dispatch assertion when a valid signed Google
-completion with a bare `?` reaches PIN56 and creates a session.
+completion with a bare `?` is forwarded to the application. Soklet 4.2.0 keeps that
+`?` as an empty query and the recipe refuses it, but the edge must not forward it.
 
 After building the current core and provider example artifacts and test classes:
 
@@ -21,7 +22,7 @@ python3 verification/provider-caddy-edge/run.py --output /absolute/new/output
 
 The control covers raw HTTP/1.1 and HTTP/2 on all ten fixed provider routes, both
 bare and nonempty queries, exact dispatch and provider-state nonmutation, normal
-query-free Google completions on both protocols, direct PIN56 failing-before,
+query-free Google completions on both protocols, a direct bare-query completion that the recipe refuses,
 private CA/SAN verification, untrusted CA, wrong hostname, foreign Host and private
 fixture-header spoofing. Receipts retain only statuses, counts and hashes. Generated
 credentials, tokens, cookies, bodies, private keys and raw process logs are removed.

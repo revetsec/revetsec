@@ -4,7 +4,7 @@
 """Owned loopback acceptance of the restrictive Playground service-client profile."""
 import argparse, hashlib, http.client, json, os, pathlib, secrets, socket, subprocess, time, zipfile
 
-FRAMEWORK_COORDINATES = "com.soklet:soklet:4.0.0"
+FRAMEWORK_COORDINATES = "com.soklet:soklet:4.2.0"
 DIGESTED = ("application", "core", "adapter")
 
 def digest(path):

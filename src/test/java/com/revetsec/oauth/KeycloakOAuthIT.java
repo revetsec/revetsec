@@ -76,9 +76,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
-/** Offline Keycloak 26.8.1 integration against the pinned local image and test-only realm. */
+/** Offline Keycloak 26.8.4 integration against the pinned local image and test-only realm. */
 final class KeycloakOAuthIT {
-	private static final String IMAGE = "quay.io/keycloak/keycloak:26.8.1@sha256:a78d6b79572168cb25886b80a8b5b8d4ed4390743e3eecb810538683e209dd6b";
+	private static final String IMAGE = "quay.io/keycloak/keycloak:26.8.4@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504";
 	private static final URI CALLBACK = URI.create("http://localhost:8080/callback");
 	private static final String CLIENT_SECRET = "test-only-client-secret-not-a-real-secret";
 	private static final String SIGNED_SECRET = "test-only-signed-userinfo-secret-not-a-real-secret";
@@ -156,10 +156,11 @@ final class KeycloakOAuthIT {
 		assertTrue(form.find(), "Expected the device consent form");
 		String action = attribute(form.group().substring(0, form.group().indexOf('>') + 1), "action");
 		Matcher inputs = INPUT.matcher(form.group(1));
+		// Send every hidden field: Keycloak 26.8.4 names its form code session_code, where earlier versions used code.
 		String consent = "accept=Yes";
 		while (inputs.find()) {
 			String input = inputs.group();
-			if (input.contains("name=\"code\"")) consent += "&code=" + encode(attribute(input, "value"));
+			if (input.contains("type=\"hidden\"")) consent += "&" + encode(attribute(input, "name")) + "=" + encode(attribute(input, "value"));
 		}
 		page = followProviderRedirects(browser, sendProviderForm(browser, page.uri(), action, consent));
 		assertEquals(200, page.statusCode());

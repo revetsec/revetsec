@@ -18,12 +18,10 @@ package com.revetsec.internal.webauthn;
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
 import com.revetsec.StateUnsealResult;
-import com.revetsec.internal.crypto.ClosedMigrationIntent;
 import com.revetsec.internal.crypto.SealedStateAccess;
 import com.revetsec.internal.crypto.SealedStateType;
 import com.revetsec.internal.crypto.SealerV1;
 import com.revetsec.internal.crypto.UnsealException;
-import com.revetsec.internal.encoding.Base64Url;
 import com.revetsec.testing.ScriptedWebAuthnStore;
 import com.revetsec.webauthn.*;
 import org.jspecify.annotations.NonNull;
@@ -105,7 +103,7 @@ final class WebAuthnSealerCapacityRollbackTests {
  @TestFactory @NonNull Stream<@NonNull DynamicTest> otherSealingDomainsAndGeneralOpeningKeepConfiguredLengthCap(){return Stream.of(SealedStateType.values()).map(type->DynamicTest.dynamicTest(type.name(),()->{
   var high=sealer("k",16384,false);var low=sealer("k",1024,false);String text="p".repeat(2000),context=type==SealedStateType.AS_RECORD?"revetsec/as-record/v2:test":"context";
   String sealed=SealedStateAccess.get().seal(high,type,text,context,NOW.plusSeconds(60));assertTrue(sealed.length()>1024);var failure=assertThrows(UnsealException.class,()->SealedStateAccess.get().unseal(low,type,sealed,context,CLOCK));assertEquals(UnsealException.Kind.INVALID,failure.getKind());assertThrows(IllegalArgumentException.class,()->SealedStateAccess.get().seal(low,type,text,context,NOW.plusSeconds(60)));
-  if(type==SealedStateType.AS_RECORD){assertThrows(UnsealException.class,()->SealedStateAccess.get().openRecord(low,type,sealed,context,CLOCK));var i=ClosedMigrationIntent.fromExternalIntent(Base64Url.encode(pattern(32)),new ScriptedWebAuthnStore(NOW).admission(),Set.of(ClosedMigrationIntent.Format.ISSUER_SCHEMA2));assertThrows(UnsealException.class,()->SealedStateAccess.get().openForMigration(low,type,sealed,context,i));}
+  if(type==SealedStateType.AS_RECORD){assertThrows(UnsealException.class,()->SealedStateAccess.get().openRecord(low,type,sealed,context,CLOCK));}
  }));}
  @Test void fixedWebAuthnCeilingIsExactly16384AndStillTyped() throws Exception {
   var high=sealer("k",16384,false);var low=sealer("k",1024,false);int length=0;while(SealerV1.sealedLength(1,length)<16384)length++;assertEquals(16384,SealerV1.sealedLength(1,length));String text="x".repeat(length),context="revetsec/wa-record/v2:fixed-test";

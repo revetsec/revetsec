@@ -83,21 +83,21 @@
     }
   },
   "postgres": {
-    "observedVersion": "16.15-alpine3.24",
-    "image": "postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea",
+    "observedVersion": "16.16-alpine3.25",
+    "image": "postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
     "license": "PostgreSQL",
-    "source": "https://github.com/docker-library/postgres/tree/9d15534160ade17f2b6c455a39ee967c49b1937d/16/alpine3.24"
+    "source": "https://github.com/docker-library/postgres/tree/5f4fd2610c1a678ef1bc7ec2962e39f32d895387/16/alpine3.25"
   },
   "java": {
     "requiredMajor": 21,
-    "image": "amazoncorretto:21-al2023@sha256:1a307926702559b0086a5c4d339eaafa9c992b3e8ba54201ac8ebbde31d22f0b",
+    "image": "amazoncorretto:21-al2023@sha256:8f4c6f07eb3e83f9969f04b686411b31b645c07c4bc15fa420b3e10996cad45b",
     "license": "GPL-2.0 with Classpath exception plus bundled component notices",
-    "source": "https://github.com/corretto/corretto-docker/tree/6937b7b0baee86178e3b2d8ccb18bb9eb26cbbad/21/jdk/al2023"
+    "source": "https://github.com/corretto/corretto-docker/tree/08587c32cf4240f931347e175fd46c8c60a4c1ce/21/jdk/al2023"
   },
   "caddy": {
-    "version": "2.11.6",
-    "image": "caddy:2.11.6@sha256:3422ce6de165df66534f9b9ba50efaf457114ec961763cc52f5dbdaac2972d73",
+    "version": "2.11.9",
+    "image": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7",
     "license": "Apache-2.0",
-    "source": "https://github.com/caddyserver/caddy/releases/tag/v2.11.6"
+    "source": "https://github.com/caddyserver/caddy/releases/tag/v2.11.9"
   }
 }

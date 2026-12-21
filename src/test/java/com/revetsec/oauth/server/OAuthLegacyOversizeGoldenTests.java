@@ -18,8 +18,6 @@ package com.revetsec.oauth.server;
 
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
-import com.revetsec.StoreAdmission;
-import com.revetsec.internal.crypto.ClosedMigrationIntent;
 import com.revetsec.internal.crypto.SealedStateAccess;
 import com.revetsec.internal.crypto.SealedStateType;
 import com.revetsec.internal.crypto.SealerV1;
@@ -31,7 +29,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
 import java.io.ByteArrayInputStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -45,7 +42,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -148,55 +144,6 @@ final class OAuthLegacyOversizeGoldenTests {
         return tests;
     }
 
-    @TestFactory @NonNull List<@NonNull DynamicTest> closedConversionRefusesWithoutTrimmingOrReturningLegacyData() {
-        List<DynamicTest> tests = new ArrayList<>();
-        for (Vector v : admitted()) for (int k : List.of(1, 64))
-            tests.add(DynamicTest.dynamicTest("CAP-03/closed/" + v.name() + "/K" + k, () -> {
-                StateSealer s = targetSealer(k);
-                var old = new OAuthStoreRecordCodec(property("issuer"), s, 16384);
-                var next = target(s);
-                var migration = new OAuthStoreMigrationCodec(next, 16384, ClosedMigrationIntent.fromExternalIntent(
-                        id(1), StoreAdmission.fromIdentifiers(id(2), id(3)), Set.of(ClosedMigrationIntent.Format.ISSUER_SCHEMA2)));
-                var source = v.entry();
-                var root = root();
-                String sourceBytes = source.toSealedForm(), rootBytes = root.toSealedForm();
-                String sourceVersion = source.getVersion(), rootVersion = root.getVersion();
-                var sourcePayload = assertDoesNotThrow(() -> old.open(source, CLOCK));
-                assertEquals(v.payload(), sourcePayload);
-                assertEquals(v.payload().toJson(), semantic(v, sourcePayload).toPayload());
-                var pinned = assertDoesNotThrow(() -> migration.openRoot(root));
-                assertEquals(MINIMUM, pinned.minimum());
-                assertEquals(id(2), pinned.authorityId());
-                // A real successful conversion under the same selected target prevents a vacuous refusal oracle.
-                var fitting = new Vector(0);
-                var control = assertDoesNotThrow(() -> migration.convert(fitting.entry(), pinned));
-                assertEquals(fitting.payload(), assertDoesNotThrow(() -> next.open(control, CLOCK)).payload());
-                assertEquals(wire(fitting.newP(), k), control.toSealedForm().length());
-                if (v.newP() > 12170) {
-                    assertThrows(IllegalArgumentException.class, () -> migration.convert(source, pinned));
-                } else {
-                    var converted = assertDoesNotThrow(() -> migration.convert(source, pinned));
-                    assertNotEquals(sourceVersion, converted.getVersion());
-                    assertEquals(source.getKey(), converted.getKey());
-                    assertEquals(source.getRetainUntil(), converted.getRetainUntil());
-                    assertEquals(v.targetExpected().replace(v.placeholder(), converted.getVersion()), raw(converted, s, 2));
-                    assertEquals(v.payload(), next.open(converted, CLOCK).payload());
-                    assertEquals(MINIMUM, next.open(converted, CLOCK).floor());
-                    assertEquals(k, Byte.toUnsignedInt(Base64.getUrlDecoder().decode(converted.toSealedForm())[1]));
-                }
-                // The codec returns only a prepared replacement. It owns no store or publication capability.
-                assertEquals(sourceBytes, source.toSealedForm());
-                assertEquals(sourceVersion, source.getVersion());
-                assertEquals(rootBytes, root.toSealedForm());
-                assertEquals(rootVersion, root.getVersion());
-                assertEquals(v.payload(), assertDoesNotThrow(() -> old.open(source, CLOCK)));
-                assertEquals(80, semantic(v, v.payload()).scopes(LIMITS).size());
-                assertEquals("s".repeat(v.stateLength()), semantic(v, v.payload()).text("state"));
-                assertEquals(v.retention(), source.getRetainUntil());
-            }));
-        return tests;
-    }
-
     private record Vector(int index) {
         @NonNull String value(@NonNull String key) { return property("v." + this.index + '.' + key); }
         @NonNull String name() { return value("name"); }
@@ -220,10 +167,6 @@ final class OAuthLegacyOversizeGoldenTests {
     private static @NonNull List<@NonNull Vector> admitted() { return vectors().stream().filter(Vector::oldAdmitted).toList(); }
     private static @NonNull OAuthAuthorizationRecord semantic(@NonNull Vector v, @NonNull JsonObject payload) {
         return OAuthAuthorizationRecord.decode(OAuthStoreKey.Kind.INTERACTION, v.value("id"), payload, LIMITS, 1024);
-    }
-    private static @NonNull OAuthStoreEntry root() {
-        return OAuthStoreEntry.fromStoredForm(OAuthStoreKey.fromStoredForm(property("rootKey")),
-                property("rootVersion"), OAuthStoreFormat.PERMANENT, property("rootSealed"));
     }
     private static @NonNull StateSealer oldSealer() {
         return StateSealer.withActiveKey(SealingKey.fromBase64("o", OLD_MASTER)).maximumSealedLength(16384).clock(CLOCK).build();
@@ -252,7 +195,6 @@ final class OAuthLegacyOversizeGoldenTests {
     private static byte @NonNull [] utf8(@NonNull String s) { return s.getBytes(StandardCharsets.UTF_8); }
     private static @NonNull String unhex(@NonNull String s) { return new String(HexFormat.of().parseHex(s), StandardCharsets.UTF_8); }
     private static @NonNull String property(@NonNull String name) { return Objects.requireNonNull(PROPERTIES.getProperty(name), name); }
-    private static @NonNull String id(int n) { return Base64Url.encode(ByteBuffer.allocate(32).putInt(n).array()); }
     private static byte @NonNull [] loadBytes() {
         try (var in = Objects.requireNonNull(OAuthLegacyOversizeGoldenTests.class.getResourceAsStream(RESOURCE))) { return in.readAllBytes(); }
         catch (Exception e) { throw new ExceptionInInitializerError(e); }

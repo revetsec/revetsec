@@ -27,10 +27,11 @@ import java.util.*;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Unpublished carrier for the common local-first logout application. The selected framework loses a bare trailing
- * question mark. Enable the startup capability only behind an authenticated/private HTTPS edge that rejects every
- * raw query delimiter on POST/logout before Soklet parsing, including an empty query. Return state queries remain
- * permitted on the fixed GET callback. Never infer edge trust from arbitrary forwarding request headers.
+ * Unpublished carrier for the common local-first logout application. The selected framework keeps a bare trailing
+ * question mark as an empty query, which the common application refuses on POST/logout. Enable the startup capability
+ * only behind an authenticated/private HTTPS edge that rejects every raw query delimiter on POST/logout before Soklet
+ * parsing, including an empty query. Return state queries remain permitted on the fixed GET callback. Never infer edge
+ * trust from arbitrary forwarding request headers.
  */
 @ThreadSafe
 public final class SokletLogoutRecipe {

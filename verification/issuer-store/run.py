@@ -22,11 +22,11 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-IMAGE = 'sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a'
-# com.pyranid:pyranid:4.9.0, verified against the Maven Central artifact.
-PYRANID_SHA = 'e29b07bf48dcb47e80d7d1564cc84ef9558663331383fd52f04baea6b7b68a4f'
-# org.postgresql:postgresql:42.7.14, verified against the Maven Central artifact.
-DRIVER_SHA = '73914527305a40cce504b0d3d90b23caf565136912d607ae8ae7c5895512332c'
+IMAGE = 'sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6'
+# com.pyranid:pyranid:4.10.1, verified against the Maven Central artifact.
+PYRANID_SHA = 'ccac8232583b4925e3e8e1ae826a8ab55e29ff7038c5590b773a0815a1ea9279'
+# org.postgresql:postgresql:42.7.15, verified against the Maven Central artifact.
+DRIVER_SHA = '9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881'
 
 
 def exact(stream, count):

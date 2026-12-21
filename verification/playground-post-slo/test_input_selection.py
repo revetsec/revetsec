@@ -25,14 +25,14 @@ class InputSelectionTests(unittest.TestCase):
   paths = {name: (module / 'target' if name == 'application' else libs) / names[name]
            for name in ('application', 'core', 'adapter')}
   for name,p in paths.items():p.write_bytes(('private-placeholder-'+name).encode())
-  framework=libs/'soklet-4.0.0.jar';version={'other-version':'4.0.1'}.get(value if kind=='framework' else '','4.0.0')
+  framework=libs/'soklet-4.2.0.jar';version={'other-version':'4.0.1'}.get(value if kind=='framework' else '','4.2.0')
   if kind=='framework' and value=='no-coordinates':framework.write_bytes(b'private-placeholder-framework')
   else:
    with zipfile.ZipFile(framework,'w') as archive:archive.writestr('META-INF/maven/com.soklet/soklet/pom.properties','groupId=com.soklet\nartifactId=soklet\nversion='+version+'\n')
   command=[sys.executable,'-B',str(Path(__file__).with_name('run.py')),'--examples-root',str(examples),'--java-home',str(root),'--repository',str(root),'--output',str(root/'evidence')]
   for name,p in paths.items():command+=['--'+name+'-sha256',value if name==kind else hashlib.sha256(p.read_bytes()).hexdigest()]
   result=subprocess.run(command,capture_output=True,text=True,timeout=5)
-  expected='Selected FRAMEWORK artifact is not com.soklet:soklet:4.0.0 before resources' if kind=='framework' else 'Selected '+kind.upper()+' artifact mismatch before resources'
+  expected='Selected FRAMEWORK artifact is not com.soklet:soklet:4.2.0 before resources' if kind=='framework' else 'Selected '+kind.upper()+' artifact mismatch before resources'
   self.assertEqual(2,result.returncode);self.assertIn(expected,result.stderr);self.assertFalse((root/'evidence').exists())
  def test_core(self):self.variants('core',['0'*64,'A'*64,'invalid'])
  def test_adapter(self):self.variants('adapter',['0'*64,'A'*64,'invalid'])

@@ -126,7 +126,8 @@ async function failingBefore(){
   const body=Buffer.from('begin=1','ascii'),started=await direct('POST','/google/begin',body,{'Content-Type':'application/x-www-form-urlencoded','Origin':'https://app.example'}),token=await googleToken(started),request=completion(started,token),before=await state();
   const reply=await direct('POST','/google/complete?',request.body,request.headers),after=await state();
   receipt.failingBefore={status:reply.status,lookupsDelta:after.lookups-before.lookups,sessionsDelta:after.sessions-before.sessions};
-  check('current-PIN56-direct-bare-query-valid-completion',reply.status===200&&after.lookups===before.lookups+1&&after.sessions===before.sessions+1,receipt.failingBefore);
+  // Soklet 4.2.0 keeps the bare question mark as an empty query, which the recipe refuses; 4.0.0 dropped it.
+  check('direct-bare-query-valid-completion-refused',reply.status===400&&after.lookups===before.lookups&&after.sessions===before.sessions,receipt.failingBefore);
 }
 
 const routes=[

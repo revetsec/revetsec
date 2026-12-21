@@ -155,7 +155,8 @@ final class OAuthClientAssertionTests {
 		// Without a good assertion a used code or token ends nothing either.
 		refused(INVALID_CLIENT, f.token(codeFields(code), f.assertion().key(ClientAssertionFixture.OTHER_KEY, TestJws.Algorithm.ES256).signed()));
 		refused(INVALID_CLIENT, f.revoke(Map.of("token", refresh), second)); assertTrue(f.active(rotated));
-		// The client itself still ends its grant that way.
+		// The client itself still ends its grant that way, once the grace period is over.
+		f.store.authorityNow = f.store.authorityNow.plusSeconds(31);
 		assertInstanceOf(OAuthTokenResult.Rejected.class, f.token(refreshFields(refresh), f.assertion().signed())); assertFalse(f.active(rotated));
 	}
 	/** Two servers share only the store. Whichever commits first uses the assertion up for both. */

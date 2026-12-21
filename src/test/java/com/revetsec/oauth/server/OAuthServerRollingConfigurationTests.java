@@ -229,7 +229,8 @@ final class OAuthServerRollingConfigurationTests {
   return Stream.of("version","redirect","scope-remove","resource-remove","refresh").flatMap(edit->Stream.of("replay","revocation").map(way->DynamicTest.dynamicTest(edit+" "+way,()->{
    Fixture f=new Fixture();Tokens one=f.issue(f.old),two=f.tokens(assertInstanceOf(OAuthTokenResult.Succeeded.class,f.rotate(f.old,one.refresh())).getResponse());
    var before=Map.copyOf(f.store.rows);f.client=client(edit);var next=f.engine(baseline());
-   if(way.equals("replay"))refused(f.rotate(next,one.refresh()));
+   // Past the grace period, the replaced token is a replay.
+   if(way.equals("replay")){f.store.authorityNow=f.store.authorityNow.plusSeconds(31);refused(f.rotate(next,one.refresh()));}
    else assertInstanceOf(OAuthRevocationResult.Succeeded.class,next.revokeResult("POST",null,bytes(form(Map.of("client_id","client","token",two.refresh()))),headers()));
    if(edit.equals("version")&&way.equals("replay")){assertEquals(before,f.store.rows);f.active(next,two.access());}
    else{assertEquals("REVOKED",f.grant(one.grant()).text("status"));f.inactive(next,two.access());}

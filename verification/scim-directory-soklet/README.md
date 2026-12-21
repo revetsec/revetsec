@@ -9,7 +9,7 @@ its manifest also declares those dependencies.
 
 Build the example with its matching core/adapter/framework dependencies. Supply
 each artifact path, and the expected SHA-256 of the application, core and adapter
-JARs. The Soklet JAR must carry the `com.soklet:soklet:4.0.0` Maven coordinates:
+JARs. The Soklet JAR must carry the `com.soklet:soklet:4.2.0` Maven coordinates:
 
     python3 verification/scim-directory-soklet/run.py \
       --application-jar examples/playground/target/playground-1.0.0.jar \
@@ -18,7 +18,7 @@ JARs. The Soklet JAR must carry the `com.soklet:soklet:4.0.0` Maven coordinates:
       --core-sha256 EXPECTED_CORE_SHA256 \
       --adapter-jar examples/playground/target/lib/revetsec-soklet-1.0.0.jar \
       --adapter-sha256 EXPECTED_ADAPTER_SHA256 \
-      --framework-jar examples/playground/target/lib/soklet-4.0.0.jar \
+      --framework-jar examples/playground/target/lib/soklet-4.2.0.jar \
       --annotations-jar /path/to/jspecify-1.0.1.jar \
       --java-home /path/to/jdk21 \
       --output /private/tmp/scim-directory-owned-run
@@ -27,7 +27,7 @@ The output directory must be new. The runner generates private ephemeral service
 credentials, records fixed case/status observations, and terminates its owned JVM
 in a finally block. It does not archive Authorization values or response bodies.
 Repeat on Java 27 with another new output directory. Java 17 cannot run the pinned
-Soklet 4.0 carrier.
+Soklet 4.2 carrier.
 
 The 44 native observations cover alpha/beta and alias routing, administrator/limited/
 reader policy, denied privilege/query/cookie/header channels, password privacy,

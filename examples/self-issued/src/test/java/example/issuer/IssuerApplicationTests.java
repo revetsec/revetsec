@@ -166,8 +166,19 @@ final class IssuerApplicationTests {
   String form=form(Map.of("grant_type","refresh_token","client_id","demo-public","resource",app.config.resource.toString(),"refresh_token",refresh));
   var rotated=app.token(request(app,HttpMethod.POST,"/token",form,null));assertEquals(200,rotated.getStatusCode());String next=scalar(text(rotated),"access_token");
   assertInstanceOf(OAuthIssuerAccessTokenResult.Succeeded.class,app.server.validateAccessTokenResult(bearer(next),app.config.resource.toString()));
+  String nextForm=form(Map.of("grant_type","refresh_token","client_id","demo-public","resource",app.config.resource.toString(),"refresh_token",scalar(text(rotated),"refresh_token")));
+  var again=app.token(request(app,HttpMethod.POST,"/token",nextForm,null));assertEquals(200,again.getStatusCode());String last=scalar(text(again),"access_token");
+  // The first token is two rotations old, so even within the grace period presenting it again is a replay.
   assertEquals(400,app.token(request(app,HttpMethod.POST,"/token",form,null)).getStatusCode());
-  for(String access:List.of(scalar(first,"access_token"),next))assertInstanceOf(OAuthIssuerAccessTokenResult.Rejected.class,app.server.validateAccessTokenResult(bearer(access),app.config.resource.toString()));
+  for(String access:List.of(scalar(first,"access_token"),next,last))assertInstanceOf(OAuthIssuerAccessTokenResult.Rejected.class,app.server.validateAccessTokenResult(bearer(access),app.config.resource.toString()));
+ }
+ @Test void aRefreshWhoseResponseWasLostCanBeRetriedWithinTheGracePeriod() throws Exception {
+  var app=app();String refresh=scalar(issued(app,"mcp:discover mcp:whoami"),"refresh_token");
+  String form=form(Map.of("grant_type","refresh_token","client_id","demo-public","resource",app.config.resource.toString(),"refresh_token",refresh));
+  var lost=app.token(request(app,HttpMethod.POST,"/token",form,null));assertEquals(200,lost.getStatusCode());
+  var retried=app.token(request(app,HttpMethod.POST,"/token",form,null));assertEquals(200,retried.getStatusCode());
+  String access=scalar(text(retried),"access_token");assertNotEquals(scalar(text(lost),"access_token"),access);
+  assertInstanceOf(OAuthIssuerAccessTokenResult.Succeeded.class,app.server.validateAccessTokenResult(bearer(access),app.config.resource.toString()));
  }
  @Test void resourceOnlyIntrospectionAndRevocationUseCurrentIssuerState() throws Exception {
   var app=app();String access=scalar(issued(app,"mcp:discover"),"access_token");

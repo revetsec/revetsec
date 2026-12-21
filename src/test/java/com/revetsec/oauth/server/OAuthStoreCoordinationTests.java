@@ -446,7 +446,7 @@ class OAuthStoreCoordinationTests {
 		assertEquals(NOW, coordinator(1).begin(deadline()).effectiveNow());
 	}
 	@TestFactory @NonNull Stream<@NonNull DynamicTest> authenticatedMalformedIssuerPayloadsAreConfigurationFaults() {
-		String good = OAuthIssuerRootV2.fromLegacy(OAuthStoreFence.initialIssuer(NONCE,NOW),this.store.admission.getAuthorityId()).toPayload();
+		String good = OAuthIssuerRootV2.initial(NONCE,this.store.admission.getAuthorityId(),NOW).toPayload();
 		return Stream.of("{}", good.replace("\"schema\":2", "\"schema\":1"), good.replace("\"schema\":2", "\"schema\":null"),
 			good.replace("\"epoch\":0", "\"epoch\":-1"), good.replace("\"epoch\":0", "\"epoch\":1.5"),
 			good.replace("\"epoch\":0", "\"epoch\":\"0\""), good.replace("\"epoch\":0", "\"epoch\":9223372036854775808"),

@@ -18,6 +18,8 @@ for optional verification fixtures.
 
 ### What's new in 1.2
 
+**Upgrading from 1.1.0?** Read the [migration notes](CHANGELOG.md#migration-notes) before deploying. Some public APIs changed. Applications that issue OAuth tokens need a new issuer namespace and users must authorize again. Applications that store passkeys with Revetsec need a storage reset and users must register their passkeys again.
+
 Version 1.2.0 fixes passkey registration in Safari and on iPhone and iPad, disabling users from Microsoft Entra ID over SCIM, and sign-in with several providers, including GitHub Apps. It is recommended for everyone on 1.0 or 1.1. It also adds:
 
 - Sign-in and token validation [keep working](docs/oauth-client.md) while a provider's discovery address is briefly unavailable.

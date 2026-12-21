@@ -25,7 +25,7 @@ class SelectedArtifactTests(unittest.TestCase):
         self.common = self.examples / "provider-backend-tokens/target/revetsec-provider-backend-tokens-1.0.0.jar"
         self.carrier = self.examples / "provider-backend-tokens-soklet/target/provider-backend-tokens-soklet-1.0.0.jar"
         self.core = self.common.parent / "lib" / example_jars(self.examples / "pom.xml")["core"]
-        self.framework = self.carrier.parent / "lib/soklet-4.0.0.jar"
+        self.framework = self.carrier.parent / "lib/soklet-4.2.0.jar"
         self.core_hash = hashlib.sha256(self.core.read_bytes()).hexdigest()
 
     def invoke(self, root, output, core_hash):
@@ -63,7 +63,7 @@ class SelectedArtifactTests(unittest.TestCase):
                 output = Path(work) / "refused"
                 result = self.invoke(Path(work) / "examples", output, self.core_hash)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("Selected framework is not com.soklet:soklet:4.0.0", result.stderr)
+                self.assertIn("Selected framework is not com.soklet:soklet:4.2.0", result.stderr)
                 self.assertFalse(output.exists())
 
     def test_manifest_cannot_add_an_unselected_runtime(self):

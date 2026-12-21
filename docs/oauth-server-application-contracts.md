@@ -687,9 +687,20 @@ same deadline; UNKNOWN releases nothing and permits no guessed rollback or autom
 
 Fully bound used-refresh replay remains recognizable through H, including after its original idle or family
 expiry. It atomically revokes the whole grant and every access/refresh descendant. A racing rotation loser
-reloads USED and revokes the winner. There is no retry grace or re-emission of a prior response. The result and
-the observer report `REFRESH_REUSE`; see [Rejected token requests](#rejected-token-requests). Used rows,
-code and grant retain through H; access rows retain through their own expiry plus the configured margins.
+reloads USED and revokes the winner. The result and the observer report `REFRESH_REUSE`; see
+[Rejected token requests](#rejected-token-requests). Used rows, code and grant retain through H; access rows
+retain through their own expiry plus the configured margins.
+
+`refreshTokenGracePeriod(...)` makes one exception, for a client whose response was lost or that refreshed twice at
+once. It is 30 seconds by default, at most 60, and zero turns it off. A used row names the token that replaced it and the whole second of
+store time at which that happened. Within the period after that second, the token that the current one replaced is a
+retry: it passes every check of a normal refresh (client authentication, resource, scopes, expiry and the grant
+policy), and one atomic commit retires the current token and creates a new refresh token and access token. The
+issuer never sends a previous response again. Every other used token, and this one after the period, is a replay as
+above. A commit must be known to fall inside the period, so a retry in its last moment can fail as unavailable; the
+next attempt is then a replay. A thief who copied the replaced token can use it within the period without ending the
+grant, and the legitimate client's next refresh then retires the thief's token in turn, so choose the shortest
+period that covers your clients' retries.
 
 ### Issue tokens to machine clients
 
@@ -987,7 +998,7 @@ Application store implementations must honor budgets; no library thread forcibly
 
 ### Preserve floors, fences and commit outcomes
 
-The internal coordinator authenticates permanent issuer and subject revocation fences with random incarnation and checked monotonic epoch; grants and status records bind both. The schema-2 issuer root binds its admitted authority and immutable exact minimum `L`. Its outer floor equals `L`; subject and authorization records carry their own authenticated entity floors. Ordinary time passage never rewrites the issuer root. Healthy coherent store observations supply time; worker clocks are checked only for health and never advance `L` or entity floors. Every transaction retains exact issuer/entity versions and absences. A timed lower bound includes the selected authority observation and all relevant floors; the exclusive upper bound remains no later than the original applicable credential/policy expiry. Unsupported or future legacy floors close timed admission without clamping. Normal decoders reject outer schema 1; its authentication and conversion remain restricted to closed migration.
+The internal coordinator authenticates permanent issuer and subject revocation fences with random incarnation and checked monotonic epoch; grants and status records bind both. The schema-2 issuer root binds its admitted authority and immutable exact minimum `L`. Its outer floor equals `L`; subject and authorization records carry their own authenticated entity floors. Ordinary time passage never rewrites the issuer root. Healthy coherent store observations supply time; worker clocks are checked only for health and never advance `L` or entity floors. Every transaction retains exact issuer/entity versions and absences. A timed lower bound includes the selected authority observation and all relevant floors; the exclusive upper bound remains no later than the original applicable credential/policy expiry. Unsupported or future legacy floors close timed admission without clamping. Decoders reject outer schema 1, and Revetsec has no conversion from it.
 
 Fresh issuer initialization is an explicit trusted deployment action using an ABSENT condition. A missing established issuer fence fails closed. Subject creation is likewise separate from established subject reads and revocation. An authoritative missing row cannot establish that a namespace is unused: the operator must know that it has never held grants or been restored. Restore recovery must advance the issuer fence before traffic resumes. Encryption detects substitution and corruption; it cannot detect rollback of an authentic database backup.
 
@@ -1036,6 +1047,7 @@ The issuer rounds this down to a whole second. The `exp` claim, `expires_in` and
 | Lower any of the four | The lower value applies at the next refresh. H stays, so some records are kept longer than needed. Raising the value again is safe. |
 | Change `refreshTokenIdleLifetime` | The next replacement refresh token gets the current value, but never outlives the absolute expiry. A refresh token that was already issued keeps its expiry. |
 | Change `refreshTokenAbsoluteLifetime` | None. Only new grants use it. |
+| Change `refreshTokenGracePeriod` | The next refresh of every grant uses the current value. |
 
 For example, with the default settings a grant has a margin of 100 seconds. If you raise all three margin settings
 to their maximum, 420 seconds in total, access tokens get shorter in the last 320 seconds of a seven-day grant,

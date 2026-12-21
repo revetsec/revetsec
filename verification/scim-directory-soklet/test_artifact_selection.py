@@ -18,7 +18,7 @@ class SelectionTests(unittest.TestCase):
                 baseline+=["--"+name+"-jar",str(file),"--"+name+"-sha256",hashlib.sha256(file.read_bytes()).hexdigest()]
             framework=root/"framework.jar"
             with zipfile.ZipFile(framework,"w") as archive:
-                archive.writestr("META-INF/maven/com.soklet/soklet/pom.properties","groupId=com.soklet\nartifactId=soklet\nversion=4.0.0\n")
+                archive.writestr("META-INF/maven/com.soklet/soklet/pom.properties","groupId=com.soklet\nartifactId=soklet\nversion=4.2.0\n")
             other=root/"other-framework.jar"
             with zipfile.ZipFile(other,"w") as archive:
                 archive.writestr("META-INF/maven/com.soklet/soklet/pom.properties","groupId=com.soklet\nartifactId=soklet\nversion=4.0.1\n")

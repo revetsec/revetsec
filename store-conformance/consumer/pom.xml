@@ -71,7 +71,7 @@
       </configuration></execution></executions>
     </plugin>
     <plugin>
-      <artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version>
+      <artifactId>maven-surefire-plugin</artifactId><version>3.7.0</version>
       <configuration><useModulePath>false</useModulePath><failIfNoTests>true</failIfNoTests>
         <includes><include>example/stores/*Tests.java</include></includes>
       </configuration>
@@ -80,8 +80,8 @@
   <profiles><profile>
     <id>postgresql</id>
     <dependencies>
-      <dependency><groupId>com.pyranid</groupId><artifactId>pyranid</artifactId><version>4.9.0</version><scope>test</scope></dependency>
-      <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.14</version><scope>test</scope></dependency>
+      <dependency><groupId>com.pyranid</groupId><artifactId>pyranid</artifactId><version>4.10.1</version><scope>test</scope></dependency>
+      <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.15</version><scope>test</scope></dependency>
     </dependencies>
     <build>
       <testResources><testResource>

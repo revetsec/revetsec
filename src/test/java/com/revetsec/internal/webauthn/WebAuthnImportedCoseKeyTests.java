@@ -123,6 +123,6 @@ final class WebAuthnImportedCoseKeyTests {
 			for (List<byte[]> order : orders(rest))
 				result.add(Stream.concat(Stream.of(first), order.stream()).toList());
 		}
-		return result;
+		return List.copyOf(result);
 	}
 }
