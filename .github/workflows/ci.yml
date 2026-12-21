@@ -60,15 +60,19 @@ jobs:
       - &maven-path
         name: Locate Maven repository
         id: maven
-        run: printf 'repository=%s\n' "$HOME/.m2/repository" >> "$GITHUB_OUTPUT"
+        # New Maven versions can select different default lifecycle plugins.
+        run: |
+          printf 'repository=%s\n' "$HOME/.m2/repository" >> "$GITHUB_OUTPUT"
+          mvn -B --version | awk '/^Apache Maven / { print "version=" $3 }' >> "$GITHUB_OUTPUT"
 
       - &maven-dependencies
         name: Cache Maven dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.maven.outputs.repository }}
-          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          key: &maven-key ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.maven.outputs.version }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
           restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.maven.outputs.version }}-
             ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
             setup-java-${{ runner.os }}-x64-maven-
 
@@ -136,8 +140,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.maven.outputs.repository }}
-          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
           restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-
             ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
             setup-java-${{ runner.os }}-x64-maven-
 
@@ -273,10 +278,24 @@ jobs:
           https://services.gradle.org/distributions/gradle-9.8.2-bin.zip
 
       - name: Install core into an isolated local repository
-        run: >-
+        id: maven-attempt
+        shell: bash .github/scripts/maven-cache-attempt.sh {0}
+        run: &install-consumer-core >-
           mvn -B -ntp -Dmaven.repo.local="${RUNNER_TEMP}/consumer-repository"
           -Dmaven.repo.local.tail="$HOME/.m2/repository"
           -Dmaven.javadoc.skip=true -DskipTests clean install
+
+      - &restore-after-429
+        name: Check for dependencies saved by the other JDK
+        if: steps.maven-attempt.outputs.rate_limited == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: *maven-key
+
+      - name: Retry the isolated core installation
+        if: steps.maven-attempt.outputs.rate_limited == 'true'
+        run: *install-consumer-core
 
       - name: Verify installed POM, JAR, Maven and Gradle consumers, and jdeps module list
         env:
@@ -327,8 +346,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.maven.outputs.repository }}
-          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('fuzz/pom.xml', 'pom.xml', '.mvn/**') }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.maven.outputs.version }}-${{ hashFiles('fuzz/pom.xml', 'pom.xml', '.mvn/**') }}
           restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.maven.outputs.version }}-
             ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
             ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
             setup-java-${{ runner.os }}-x64-maven-
@@ -602,12 +622,20 @@ jobs:
 
       # Maven checks the download against Central's published checksums (--strict-checksums).
       - name: Resolve Soklet 4.0.0 from Maven Central
-        run: |
+        id: maven-attempt
+        shell: bash .github/scripts/maven-cache-attempt.sh {0}
+        run: &resolve-soklet |
           mvn -B -ntp --strict-checksums org.apache.maven.plugins:maven-dependency-plugin:3.11.0:get \
             -Dartifact=com.soklet:soklet:4.0.0 -Dtransitive=false \
             -DremoteRepositories=central::default::https://repo.maven.apache.org/maven2
           test -f "$HOME/.m2/repository/com/soklet/soklet/4.0.0/soklet-4.0.0.jar"
           test -f "$HOME/.m2/repository/com/soklet/soklet/4.0.0/soklet-4.0.0.pom"
+
+      - *restore-after-429
+
+      - name: Retry resolving Soklet 4.0.0
+        if: steps.maven-attempt.outputs.rate_limited == 'true'
+        run: *resolve-soklet
 
       - name: Build exact artifacts and verify both unpublished examples
         run: |

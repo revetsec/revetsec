@@ -34,14 +34,18 @@ jobs:
       # Reuse the test dependencies without saving a partial cache.
       - name: Locate Maven repository
         id: maven
-        run: printf 'repository=%s\n' "$HOME/.m2/repository" >> "$GITHUB_OUTPUT"
+        # New Maven versions can select different default lifecycle plugins.
+        run: |
+          printf 'repository=%s\n' "$HOME/.m2/repository" >> "$GITHUB_OUTPUT"
+          mvn -B --version | awk '/^Apache Maven / { print "version=" $3 }' >> "$GITHUB_OUTPUT"
 
       - name: Restore Maven dependencies
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.maven.outputs.repository }}
-          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-${{ hashFiles('**/pom.xml', '.mvn/**') }}
           restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-${{ steps.maven.outputs.version }}-
             ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
             setup-java-${{ runner.os }}-x64-maven-
 
