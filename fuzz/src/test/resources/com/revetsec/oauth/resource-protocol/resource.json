@@ -1,0 +1,6 @@
+{
+  "resource": "https://api.example/mcp",
+  "authorization_servers": ["https://accounts.example"],
+  "scopes_supported": ["read"],
+  "dpop_signing_alg_values_supported": ["ES256"]
+}

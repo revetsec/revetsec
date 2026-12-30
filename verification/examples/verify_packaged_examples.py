@@ -33,8 +33,10 @@ except ModuleNotFoundError:  # Also support importing the builder from repositor
 
 ROOT = Path(__file__).resolve().parents[2]
 PINS = json.loads((ROOT / "examples/pins.json").read_text())
-# The files that decide what each pinned source builds. Examples use core's test kit in their tests.
-ARTIFACT_PATHS = {"core": ["pom.xml", "src/main", "testkit/pom.xml", "testkit/src/main"],
+# The files that decide what each pinned source builds. The full reactor uses both kits in test scope.
+ARTIFACT_PATHS = {"core": ["pom.xml", "src/main", "testkit/pom.xml", "testkit/src/main",
+                           "store-conformance/pom.xml", "store-conformance/src/main",
+                           "src/test/java/com/revetsec/conformance/store"],
                   "adapter": ["pom.xml", "src/main"]}
 
 
@@ -136,8 +138,9 @@ def main():
     framework_path.mkdir(parents=True, exist_ok=True)
     shutil.copy2(framework_jar, framework_path / f"soklet-{framework_version}.jar")
     shutil.copy2(framework_pom, framework_path / f"soklet-{framework_version}.pom")
-    # The examples' tests use the kit built from the same core source.
+    # The examples' tests use both kits built from the same core source.
     run("testkit-install", command + ["-f", "testkit/pom.xml", "-DskipTests", "clean", "install"], core)
+    run("store-kit-install", command + ["-f", "store-conformance/pom.xml", "-DskipTests", "clean", "install"], core)
     # Run the older adapter's tests against the same core and Soklet versions as the examples.
     core_version = artifact_names.project_version(core / "pom.xml")
     adapter_versions = ["-Drevetsec.version=" + core_version, "-Dsoklet.version=" + framework_version]
@@ -153,13 +156,47 @@ def main():
     compatibility_path.write_text(json.dumps(compatibility, indent=2) + "\n")
     result = {"pins": pins, "builtWithJava": str(args.java_home),
               "adapterCompatibility": compatibility, "examples": {}}
-    (args.work / "examples").mkdir()
-    shutil.copy2(ROOT / "examples/pom.xml", args.work / "examples/pom.xml")
-    for name in ("barebones-oidc", "playground"):
-        example = args.work / "examples" / name
+    result["examples"] = verify_standalone(args.work, args.java_home, run, command,
+                                            core / "target" / artifact_names.project_jar(core / "pom.xml"),
+                                            adapter / "target" / artifact_names.project_jar(adapter / "pom.xml"),
+                                            framework_jar)
+    (args.work / "RESULT.json").write_text(json.dumps(result, indent=2) + "\n")
+    print("Verified all selected standalone examples and their runtime artifacts.")
+
+
+def verify_standalone(work, java_home, run, command, core_jar, adapter_jar, framework_jar):
+    """Build dependent examples against JARs in the private work repository only."""
+    if "-Dmaven.repo.local=" + str(work / "repository") not in command:
+        raise ValueError("Standalone examples require an isolated repository")
+    results = {}
+    (work / "examples").mkdir()
+    shutil.copy2(ROOT / "examples/pom.xml", work / "examples/pom.xml")
+    # Install local parents and upstream examples for subsequent standalone builds. Compare
+    # every resolved JAR to that exact build, including transitive example dependencies.
+    install = ["-Dmaven.install.skip=false", "install"]
+    run("examples-parent", command + ["-N", *install], work / "examples")
+    soklet = (core_jar, adapter_jar, framework_jar)
+    parent = ROOT / "examples/pom.xml"
+    issuer = artifact_names.example_jars(parent, "self-issued")["application"]
+    backend = artifact_names.example_jars(parent, "revetsec-provider-backend-tokens")["application"]
+    packaged = work / "examples"
+    for name, expected in {
+        "barebones-oidc": soklet,
+        "playground": soklet,
+        "self-issued": soklet,
+        "account-lifecycle": (*soklet, packaged / "self-issued/target" / issuer),
+        "delegated-refresh": (core_jar,),
+        "authentication-step-up": (core_jar,),
+        "passkeys-soklet": soklet,
+        "provider-backend-tokens": (core_jar,),
+        "provider-backend-tokens-soklet": (core_jar, framework_jar,
+                                           packaged / "provider-backend-tokens/target" / backend),
+    }.items():
+        example = work / "examples" / name
         shutil.copytree(ROOT / "examples" / name, example,
                         ignore=shutil.ignore_patterns("target", "__pycache__"))
-        run(name + "-verify", command + ["clean", "verify"], example)
+        goals = install if name in {"self-issued", "provider-backend-tokens"} else ["verify"]
+        run(name + "-verify", command + ["clean", *goals], example)
         test_dependencies = example / "target/test-classpath.txt"
         run(name + "-test-classpath", command + ["dependency:build-classpath", "-DincludeScope=test",
             "-Dmdep.outputFile=" + str(test_dependencies)], example)
@@ -170,28 +207,24 @@ def main():
         source_list.write_text("\n".join(str(path) for path in [
             *sorted((example / "src/main/java").rglob("*.java")),
             *sorted((example / "src/test/java").rglob("*.java")), checker]) + "\n")
-        run(name + "-explicit-nullability", [str(args.java_home / "bin/java"), "-cp",
+        run(name + "-explicit-nullability", [str(java_home / "bin/java"), "-cp",
             audit_classpath.read_text(), str(checker), str(source_list), str(audit_classpath),
             str(example / "target/nullability-audit.json"), "21"], example)
         dependencies = [Path(x) for x in (example / "target/runtime-classpath.txt").read_text().strip().split(os.pathsep)]
-        expected = {artifact_names.project_jar(core / "pom.xml"), artifact_names.project_jar(adapter / "pom.xml"),
-                    "soklet-" + pins["framework"]["version"] + ".jar"}
-        if len(dependencies) != 3 or {x.name for x in dependencies} != expected:
+        selected = {path.name: path for path in expected}
+        if len(dependencies) != len(selected) or {path.name for path in dependencies} != set(selected):
             raise RuntimeError("Unexpected runtime dependencies for " + name)
-        for built in (core, adapter):
-            name_in_repo = artifact_names.project_jar(built / "pom.xml")
-            resolved = next(path for path in dependencies if path.name == name_in_repo)
-            if sha(resolved) != sha(built / "target" / name_in_repo):
-                raise RuntimeError("Runtime differs from the selected build: " + name_in_repo)
-        framework_dependency = next(x for x in dependencies if x.name.startswith("soklet-"))
-        if framework_artifact.jar_coordinates(framework_dependency) != pins["framework"]["coordinates"]:
-            raise RuntimeError("Runtime framework artifact is not " + pins["framework"]["coordinates"])
+        for resolved in dependencies:
+            original = selected[resolved.name]
+            if sha(resolved) != sha(original):
+                raise RuntimeError("Runtime differs from the selected build: " + resolved.name)
+            if original == framework_jar and framework_artifact.jar_coordinates(resolved) != PINS["framework"]["coordinates"]:
+                raise RuntimeError("Runtime framework artifact is not " + PINS["framework"]["coordinates"])
         artifacts = [*dependencies, *sorted((example / "target").glob("*.jar"))]
-        result["examples"][name] = {"directory": str(example), "runtimeDependencies": [str(x) for x in dependencies],
+        results[name] = {"directory": str(example), "runtimeDependencies": [str(x) for x in dependencies],
                                     "nullability": json.loads((example / "target/nullability-audit.json").read_text()),
                                     "artifacts": {str(x): sha(x) for x in artifacts}}
-    (args.work / "RESULT.json").write_text(json.dumps(result, indent=2) + "\n")
-    print("Both examples built and tested; runtime has only core, adapter and declared Soklet dependency JARs.")
+    return results
 
 
 if __name__ == "__main__":

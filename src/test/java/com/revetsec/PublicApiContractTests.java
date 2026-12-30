@@ -119,6 +119,8 @@ final class PublicApiContractTests {
 	 * only by validators.
 	 */
 	static final Set<String> VERIFIED_TYPES = Set.of(
+			"com.revetsec.oidc.BackendIdentity",
+			"com.revetsec.oidc.BackendIdTokenResult$Succeeded",
 			"com.revetsec.jose.Jwt",
 			"com.revetsec.jose.JwtClaims",
 			"com.revetsec.jose.JwtValidationResult$Succeeded",
@@ -126,6 +128,7 @@ final class PublicApiContractTests {
 			"com.revetsec.oauth.AccessTokenValidationResult$Succeeded",
 			"com.revetsec.oauth.DpopAccessTokenResult$Succeeded",
             "com.revetsec.oauth.server.OAuthIssuerAccessTokenResult$Succeeded",
+            "com.revetsec.oauth.server.OAuthIssuerCallerResult$User",
 			"com.revetsec.oauth.server.OAuthIdentityAssertionContext",
 			"com.revetsec.oidc.IdToken",
 			"com.revetsec.oidc.OidcAuthentication",
@@ -160,12 +163,14 @@ final class PublicApiContractTests {
 	 * validation. Each entry is a reviewed decision.
 	 */
 	static final Set<String> VERIFIED_TYPE_SOURCES = Set.of(
+			"com.revetsec.oidc.BackendIdTokenResult$Succeeded",
             "com.revetsec.oauth.AccessTokenValidator",
             "com.revetsec.oauth.JwtAccessTokenValidator",
             "com.revetsec.oauth.TokenIntrospectionClient",
             "com.revetsec.oauth.AccessTokenValidationResult$Succeeded",
             "com.revetsec.oauth.DpopAccessTokenResult$Succeeded",
             "com.revetsec.oauth.server.OAuthIssuerAccessTokenResult$Succeeded",
+            "com.revetsec.oauth.server.OAuthIssuerCallerResult$User",
 			"com.revetsec.oauth.server.OAuthIdentityAssertionContext",
 			"com.revetsec.jose.JwtValidator",
 			"com.revetsec.jose.JwtValidationResult$Succeeded",

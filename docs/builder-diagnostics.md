@@ -30,8 +30,8 @@ For TOTP, the required settings are `credentialNamespace`, `recoveryEpoch`,
 builder is created. Invalid setting values are checked by their setters.
 
 The OAuth issuer reports its missing required fields, refresh without a
-revocation route, invalid or duplicate routes, invalid configured resources, a
-resource that serves both users and machine clients,
+revocation route, invalid or duplicate routes, invalid configured resources,
+undeclared overlaps and missing or differently spelled shared identifiers,
 individual bounds for every numeric setting, compatible-time and sealer-fit
 rules, the numeric HTTP loopback opt-in, the runtime floor of CIMD and of identity
 assertions, and identity assertions together with CIMD but without client

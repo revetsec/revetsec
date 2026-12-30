@@ -47,6 +47,8 @@ public final class SecurityToken {
 	 * @since 1.2.0
 	 */
 	public static @NonNull SecurityToken fromAccessToken(@NonNull AccessToken token) {
+		if (token.getDpopKey().isPresent() || token.getTokenType().equalsIgnoreCase("DPoP"))
+			throw new IllegalArgumentException("A sender-constrained token cannot be exchanged.");
 		return new SecurityToken(SecurityTokenType.accessTokenInstance(), token.getValue());
 	}
 

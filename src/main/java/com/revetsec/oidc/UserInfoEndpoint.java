@@ -37,7 +37,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 
-/** One credentialed GET, followed by strict format and subject-bound validation. */
+/** One credentialed GET with a single optional nonce retry and subject-bound validation. */
 @ThreadSafe
 final class UserInfoEndpoint {
 	private final HttpExchange exchange;
@@ -46,6 +46,14 @@ final class UserInfoEndpoint {
 	private final OidcObserver observer;
 	private final UserInfoAttemptGate attempts;
 	UserInfoEndpoint(@NonNull HttpExchange exchange, @NonNull Duration requestTimeout, @NonNull Clock clock, @NonNull OidcObserver observer, @NonNull UserInfoAttemptGate attempts) {
+		this(exchange, requestTimeout, clock, observer, attempts, false, false);
+	}
+
+	private final @Nullable DpopRequestSigner proofSigner;
+
+	UserInfoEndpoint(@NonNull HttpExchange exchange, @NonNull Duration requestTimeout, @NonNull Clock clock,
+			@NonNull OidcObserver observer, @NonNull UserInfoAttemptGate attempts, boolean dpop, boolean loopback) {
+		this.proofSigner = dpop ? OidcTransactionAccess.get().userInfoSigner(clock, loopback) : null;
 		InstantSource time = () -> OAuthClock.read(clock);
 		this.clock = time.withZone(ZoneOffset.UTC);
 		this.exchange = exchange; this.requestTimeout = requestTimeout; this.observer = observer; this.attempts = attempts;
@@ -56,8 +64,11 @@ final class UserInfoEndpoint {
 	}
 	@NonNull String authorization(@NonNull TokenResponse tokens) {
 		requireFresh(tokens);
-		try { return tokens.getAccessToken().getAuthorizationHeaderValue(); }
-		catch (IllegalStateException invalid) { throw OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_ACCESS_TOKEN_INVALID); }
+		try {
+			if (this.proofSigner == null) return tokens.getAccessToken().getAuthorizationHeaderValue();
+			OidcTransactionAccess.get().checkUserInfoToken(tokens);
+			return "DPoP " + tokens.getAccessToken().getValue();
+		} catch (IllegalStateException | IllegalArgumentException invalid) { throw OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_ACCESS_TOKEN_INVALID); }
 	}
 	@NonNull OidcUserInfo fetch(@NonNull OidcProviderMetadata metadata, @NonNull JwksSource keys, @NonNull TokenResponse tokens,
 			@NonNull String issuer, @NonNull String subject,
@@ -72,30 +83,9 @@ final class UserInfoEndpoint {
 		String header = authorization(tokens);
 		UserInfoAttemptGate.Attempt attempt = this.attempts.acquire(deadline, this.requestTimeout);
 		try {
-			URI safe = OidcProviderCache.reduced(uri);
-			ObserverDispatch.dispatch(this.observer, observer -> observer.willRequestEndpoint(OAuthEndpoint.USERINFO, safe));
-			long started = System.nanoTime(); RawResponse response;
-			try {
-				response = this.exchange.executeAfterCheck(new HttpExchangeRequest(uri, ResponseProfile.USERINFO, null,
-						Map.of("Authorization", header), 256 * 1_024, 16 * 1_024, this.requestTimeout), deadline,
-						() -> requireFresh(tokens));
-			} catch (HttpExchangeException cause) {
-				OAuthException mapped = OidcTransactionAccess.get().endpointExchangeFailure(cause);
-				this.attempts.failed(attempt, mapped, cause.isCallerDeadlineTimeout());
-				Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
-				ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(OAuthEndpoint.USERINFO, safe, mapped, elapsed));
-				throw mapped;
-			}
+			RawResponse response = request(uri, header, tokens, deadline, attempt);
 			byte[] body = response.body();
 			try {
-				OAuthException statusFailure = response.status() == 200 ? null
-						: OidcTransactionAccess.get().endpointStatusFailure(response.status(),
-								RetryAfter.parseWithClock(response.headers(), this.clock::instant).orElse(null));
-				if (statusFailure != null && statusFailure.isTemporaryCondition()) this.attempts.failed(attempt, statusFailure);
-				else this.attempts.healthy(attempt);
-				Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
-				ObserverDispatch.dispatch(this.observer, observer -> observer.didRequestEndpoint(OAuthEndpoint.USERINFO, safe, response.status(), elapsed));
-				if (statusFailure != null) throw statusFailure;
 				String essence = java.util.Objects.requireNonNull(response.mediaType()).getEssence();
 				if (!essence.equals(signedAlgorithm == null ? "application/json" : "application/jwt"))
 					throw OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_FORMAT_MISMATCH);
@@ -108,6 +98,47 @@ final class UserInfoEndpoint {
 			finally { Arrays.fill(body, (byte) 0); }
 		} finally {
 			this.attempts.abandon(attempt);
+		}
+	}
+	private @NonNull RawResponse request(@NonNull URI uri, @NonNull String header, @NonNull TokenResponse tokens,
+			@NonNull Deadline deadline, UserInfoAttemptGate.@NonNull Attempt attempt) {
+		URI safe = OidcProviderCache.reduced(uri);
+		DpopSignedRequest signed = this.proofSigner == null ? null
+				: OidcTransactionAccess.get().signUserInfo(this.proofSigner, tokens, uri, deadline);
+		for (;;) {
+			UserInfoAttemptGate.requireActive(deadline);
+			Map<String, String> headers = signed == null ? Map.of("Authorization", header)
+					: Map.of("Authorization", header, "DPoP", signed.getDpopHeaderValue());
+			ObserverDispatch.dispatch(this.observer, observer -> observer.willRequestEndpoint(OAuthEndpoint.USERINFO, safe));
+			long started = System.nanoTime();
+			RawResponse response;
+			try {
+				response = this.exchange.executeAfterCheck(new HttpExchangeRequest(uri, ResponseProfile.USERINFO, null,
+						headers, 256 * 1_024, 16 * 1_024, this.requestTimeout), deadline, () -> requireFresh(tokens));
+			} catch (HttpExchangeException cause) {
+				OAuthException mapped = OidcTransactionAccess.get().endpointExchangeFailure(cause);
+				this.attempts.failed(attempt, mapped, cause.isCallerDeadlineTimeout());
+				Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+				ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(OAuthEndpoint.USERINFO, safe, mapped, elapsed));
+				throw mapped;
+			}
+			Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+			ObserverDispatch.dispatch(this.observer, observer -> observer.didRequestEndpoint(OAuthEndpoint.USERINFO, safe, response.status(), elapsed));
+			DpopResponseResult processed = signed == null ? null : signed.processResponseResult(response.status(), response.headers().map());
+			if (processed instanceof DpopResponseResult.RetryPrepared retry) {
+				requireFresh(tokens);
+				signed = retry.getRequest();
+				continue;
+			}
+			if (processed instanceof DpopResponseResult.Rejected failure && failure.getReason() == DpopResponseResult.Reason.TOKEN_EXPIRED)
+				throw OidcValidationException.fromReason(OidcValidationException.Reason.USERINFO_ACCESS_TOKEN_EXPIRED);
+			OAuthException statusFailure = response.status() == 200 ? null
+					: OidcTransactionAccess.get().userInfoStatusFailure(response.status(),
+							RetryAfter.parseWithClock(response.headers(), this.clock::instant).orElse(null), processed);
+			if (statusFailure != null && statusFailure.isTemporaryCondition()) this.attempts.failed(attempt, statusFailure);
+			else this.attempts.healthy(attempt);
+			if (statusFailure != null) throw statusFailure;
+			return response;
 		}
 	}
 }

@@ -4,6 +4,24 @@ All notable changes to Revetsec are recorded in this file.
 
 Each release gets a `## X.Y.Z (YYYY-MM-DD)` heading with Added, Changed, Fixed, Security and Migration Notes sections as needed. A released security fix names its GHSA or CVE ID when assigned; pre-release hardening without an advisory names its review. Changes that reject previously accepted insecure input, or that remove an algorithm from a default, are listed under Security (see the security-tightening policy in [COMPATIBILITY.md](COMPATIBILITY.md)).
 
+## 1.3.0 (unreleased)
+
+### Added
+
+- OAuth and OpenID Connect clients can [request and use DPoP-bound credentials](docs/oauth-client.md#use-proof-bound-credentials). The OAuth issuer can [check proofs and bind tokens](docs/oauth-server-application-contracts.md#require-client-proofs).
+- Applications can [coordinate delegated refresh](examples/delegated-refresh/README.md) and [require stronger authentication for one action](examples/authentication-step-up/README.md).
+- The [test kit](testkit/README.md) supports proof-bound logins, SCIM requests and signed SAML POST responses. The [store kit](store-conformance/README.md) adds delegated refresh and replay-cache suites.
+- The examples cover [account suspension and reactivation](examples/account-lifecycle/README.md) and [passkey signals](examples/passkeys-soklet/README.md#review-credentials-on-a-device).
+- Client applications can [parse protected-resource challenges and metadata](docs/oauth-client.md#protected-resource-discovery). Discovery performs no I/O.
+- [Google web and Apple native ID tokens](examples/provider-backend-tokens/README.md) have separate `BackendIdTokenValidator` profiles for a claimed login attempt.
+- OAuth issuers can [share one resource](docs/oauth-server-application-contracts.md#share-a-resource-between-users-and-machines) between users and machine clients. Declare exact overlaps with `sharedResources` and use `validateCallerResult` for mixed routes.
+
+### Security
+
+- The 1.3.0 issuer review changed disabled-mode behavior. An explicit `dpop_jkt` at authorization or `DPoP` header on a token POST now returns `invalid_request`. Install proof-capable readers and configure issuer support before sending these requests. A `dpop_jkt` form field at the token, revocation or introspection endpoint now returns `invalid_request` whether DPoP is enabled or disabled. Version 1.2.0 ignored it and processed an otherwise valid revocation. Public refresh families need a fresh authorization to acquire a binding.
+- Follow the [migration and rollback guide](docs/migration-1.3.0.md) to retain key continuity and avoid concurrent renewal during deployment.
+- Before enabling sharing, prevent new user subjects equal to their own client ID on that resource and drain any ambiguous tokens and cached decisions. Conflicting existing grants end on code redemption or refresh.
+
 ## 1.2.0 (2026-12-21)
 
 This release fixes cases where Revetsec refused valid responses from real browsers and providers, keeps applications working through short provider outages, and makes rejections easier to diagnose. Some public API and stored issuer data changed; see [Migration Notes](#migration-notes).

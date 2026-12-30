@@ -98,14 +98,17 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertEqual(text(execution, "m:phase"), "verify")
         self.assertIn("sign", [text(goal, ".") for goal in execution.findall("m:goals/m:goal", NS)])
 
-    def test_release_deploy_uploads_for_manual_publication(self):
+    def test_release_deploy_prepares_a_local_bundle_by_default(self):
         kits = [ET.parse(POM.parent / name / "pom.xml").getroot() for name in ("store-conformance", "testkit")]
         for project in (self.project, *kits):
             with self.subTest(artifact=text(project, "m:artifactId")):
                 release = project.find("m:profiles/m:profile[m:id='release']", NS)
                 self.assertIsNotNone(release)
                 self.assertIsNone(release.find("m:activation", NS))
-                self.assertEqual(text(project, "m:properties/m:central.skipUpload"), "false")
+                self.assertEqual(text(project, "m:properties/m:central.skipUpload"), "true")
+                build = self.project.find("m:build", NS) if project is self.project else release
+                javadoc = plugin(build, "maven-javadoc-plugin")
+                self.assertIn("--no-fonts", [text(i, ".") for i in javadoc.findall(".//m:additionalOption", NS)])
                 central = plugin(release, "central-publishing-maven-plugin")
                 self.assertEqual(text(central, "m:extensions"), "true")
                 self.assertEqual(text(central, "m:configuration/m:publishingServerId"), "central-portal")

@@ -82,6 +82,8 @@ means `com.revetsec` itself.
 | `KeyImportsFuzzTests` (root) | `publicImportPathsAreBoundedAndAgreeWithArmor` | DER or PEM bytes | Arbitrary bounded DER and armor through the public import methods either yield a selected key profile, checked separately with JCA, or one fixed failure. Certificate parsing does not establish trust. |
 | | `ordinaryFixturePairsAgreeWithIndependentJca` | control bytes | Ordinary OpenSSL fixtures supply RSA, P-256, P-384 and Ed25519 keys for the public pair methods; a key mismatch or a zero budget cannot pass a pair check. |
 
+The [fixed resource protocol examples](src/test/resources/com/revetsec/oauth/resource-protocol) are also checked by `ResourceProtocolRegressionTests`. These synthetic fields and JSON are independent of the library writers. They exercise separate and combined challenge fields, exact resource identity, zero age, nonce routing and raw path projection.
+
 ### OAuth, OIDC and resource server
 
 | Class (package) | Method | Input | What it checks |
@@ -839,3 +841,9 @@ docker run --rm --platform linux/amd64 \
   checks them all in parallel; it then retries them one at a time, and they pass.
 - **Seed counts.** libFuzzer leaves empty seeds out of its count, so a target can report fewer
   seeds than its zip holds.
+
+## 1.3.0 protocol regression fixtures
+
+`ProtocolContractFuzzTests` uses a finite set of synthetic variants for `challengeFields`, `stepUpRequirements`, `resourceDocument`, `nonceFields`, `targetUri`, `issuerProof` and `providerIdentity`. The first byte selects one fixture. No arbitrary wire text or network destinations are supplied by the input. `ResourceProtocolRegressionTests` also checks the saved examples as ordinary unit tests. Both suites work with the main-sources-only profile.
+
+On JDK 21 run `mvn -B -ntp -f fuzz/pom.xml clean verify` for the full saved corpus. Run one method with `mvn -B -ntp -f fuzz/pom.xml -Dtest='ProtocolContractFuzzTests#challengeFields' test` in regression mode. These checks demonstrate the listed contracts and do not provide exploratory coverage.

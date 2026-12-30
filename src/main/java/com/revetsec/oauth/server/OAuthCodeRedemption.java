@@ -42,10 +42,19 @@ final class OAuthCodeRedemption {
  private final @NonNull Duration accessLifetime, refreshIdle, refreshAbsolute;
  private final boolean refreshEnabled;
  private final int attempts, subjectLimit;
+ private final @NonNull Set<@NonNull String> shared;
  OAuthCodeRedemption(@NonNull OAuthStoreCoordinator coordinator, @NonNull OAuthStoreRecordCodec codec,
    @NonNull OAuthServerIngressLimits limits, @NonNull OAuthGrantRetention retention, OAuthTokenResponse.@NonNull Encoder encoder,
    @NonNull Duration accessLifetime, boolean refreshEnabled, @NonNull Duration refreshIdle, @NonNull Duration refreshAbsolute,
    int attempts, int subjectLimit) {
+  this(coordinator, codec, limits, retention, encoder, accessLifetime, refreshEnabled, refreshIdle, refreshAbsolute, attempts, subjectLimit, Set.of());
+ }
+ OAuthCodeRedemption(@NonNull OAuthStoreCoordinator coordinator, @NonNull OAuthStoreRecordCodec codec,
+   @NonNull OAuthServerIngressLimits limits, @NonNull OAuthGrantRetention retention, OAuthTokenResponse.@NonNull Encoder encoder,
+   @NonNull Duration accessLifetime, boolean refreshEnabled, @NonNull Duration refreshIdle, @NonNull Duration refreshAbsolute,
+   int attempts, int subjectLimit,
+   @NonNull Set<@NonNull String> shared) {
+  this.shared = shared;
   this.coordinator = requireNonNull(coordinator); this.codec = requireNonNull(codec); this.limits = requireNonNull(limits);
   this.retention = requireNonNull(retention); this.encoder = requireNonNull(encoder);
   this.accessLifetime = OAuthGrantRetention.duration(accessLifetime, Duration.ofSeconds(30), Duration.ofMinutes(15));
@@ -88,10 +97,12 @@ final class OAuthCodeRedemption {
      || (request.value("redirect_uri") != null && !grant.text("redirect").equals(request.value("redirect_uri")))) throw invalid();
    if (!OAuthAuthorizationRecord.equalDigest(code.text("challenge"), verifier)) throw OAuthServerClientAdmission.failure(PKCE_MISMATCH);
    if (!code.matchesIssuer(session.issuer()) || !grant.matchesSubject(session.subject(grant.text("subject")))) throw invalid();
+   request.checkProof(client, code.binding(), session);
    String status = code.text("status");
    if (status.equals("USED")) {
     if ((!grant.text("status").equals("ACTIVE") && !grant.text("status").equals("REVOKED"))
       || code.horizon().isBefore(grant.horizon())) throw new OAuthStoreFailure(CORRUPT_STATE);
+    request.markProof(session, deadline);
     session.requireBefore(code.retention()); session.requireBefore(grant.retention());
     if (grant.text("status").equals("REVOKED")) { if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) throw invalid(); }
     else if (session.commitRejection(List.of(put(session, grantKey, prepared(() -> grant.terminated(this.limits, this.subjectLimit))))) == OAuthStoreCommitStatus.COMMITTED) throw invalid();
@@ -101,8 +112,10 @@ final class OAuthCodeRedemption {
    if (!code.expires().equals(grant.expires())) throw new OAuthStoreFailure(CORRUPT_STATE);
    if (!session.effectiveNow().isBefore(code.expires())) throw invalid();
    session.requireBefore(code.expires());
+   request.markProof(session, deadline);
    Set<String> approved = grant.scopes(this.limits), current = server.get(grant.text("resource"));
-   if (current == null || !current.containsAll(approved)) {
+   if (current == null || !current.containsAll(approved)
+     || (this.shared.contains(grant.text("resource")) && grant.text("subject").equals(grant.text("clientId")))) {
     if (terminate(session, codeKey, code, grantKey, grant)) throw invalid(); else continue;
    }
    // The registration or document can change after consent. The code is refused while it no longer permits what the user approved.
@@ -118,6 +131,7 @@ final class OAuthCodeRedemption {
    Instant expires = prepared(() -> OAuthGrantRetention.expiry(session.effectiveNow(), this.accessLifetime));
    session.requireBefore(expires);
    boolean refreshAllowed = this.refreshEnabled && client.isRefreshTokenPermitted() && grant.refresh() && decision.isRefreshTokenPermitted();
+   OAuthServerRequest.Binding binding = request.binding(client, refreshAllowed);
    String refreshCredential = refreshAllowed ? prepared(() -> OAuthServerCredential.refresh(this.codec.freshVersion())) : null;
    String refreshId = refreshCredential == null ? null : OAuthServerCredential.refreshDigest(refreshCredential);
    Instant grantExpiry = refreshAllowed ? prepared(() -> OAuthGrantRetention.expiry(session.effectiveNow(), this.refreshAbsolute)) : expires;
@@ -125,13 +139,19 @@ final class OAuthCodeRedemption {
    Instant horizon = calculatedHorizon.isBefore(code.expires()) ? code.expires() : calculatedHorizon;
    Instant codeHorizon = horizon;
    OAuthAuthorizationRecord active = prepared(() -> grant.activated(grantExpiry, horizon, this.retention.maximumAccessLifetime(), selected,
-    refreshId, this.limits, this.subjectLimit).issuedTo(selectedClient.clientHash(), this.limits, this.subjectLimit));
+    refreshId, this.limits, this.subjectLimit).issuedTo(selectedClient.clientHash(), this.limits, this.subjectLimit)
+    .boundTo(binding.refresh(), this.limits, this.subjectLimit));
    String jti = prepared(this.codec::freshVersion); OAuthStoreKey accessKey = this.codec.key(OAuthStoreKey.Kind.ACCESS_TOKEN, jti);
    if (session.read(accessKey).isPresent()) continue;
+   if (active.binding() != null) {
+    try { this.codec.requireGrantCapacity(active); }
+    catch (IllegalArgumentException oversized) { throw OAuthServerClientAdmission.failure(CONFIGURATION); }
+   }
    List<OAuthStoreTransaction.Mutation> mutations = new ArrayList<>();
    mutations.add(put(session, codeKey, prepared(() -> code.consumed(codeHorizon, this.limits, this.subjectLimit)))); mutations.add(put(session, grantKey, active));
    OAuthAuthorizationRecord access = prepared(() -> OAuthAuthorizationRecord.access(jti, active, issued, expires,
-    this.retention.accessRetention(expires), this.limits, this.subjectLimit)); mutations.add(put(session, accessKey, access));
+    this.retention.accessRetention(expires), this.limits, this.subjectLimit)
+    .boundTo(binding.access(), this.limits, this.subjectLimit)); mutations.add(put(session, accessKey, access));
    if (refreshId != null) {
     OAuthStoreKey refreshKey = this.codec.key(OAuthStoreKey.Kind.REFRESH_TOKEN, refreshId);
     if (session.read(refreshKey).isPresent()) continue;

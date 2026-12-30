@@ -483,4 +483,15 @@ final class OAuthAuthorizationLedgerTests {
   @Override public @NonNull ZoneId getZone(){return ZoneOffset.UTC;}
   @Override public @NonNull Clock withZone(@NonNull ZoneId zone){requireNonNull(zone);return this;}
  }
+
+	@Test void expiryTieKeepsTheIndependentCredentialReason() {
+	 initialized();
+	 var session=this.coordinator.begin(deadline());
+	 var edge=NOW.plusSeconds(1);
+	 session.requireBefore(edge);
+	 session.requireProofBefore(edge);
+	 this.store.beforeCommit=()->this.store.authorityNow=edge;
+	 assertEquals(OAuthServerAdmissionFailure.Reason.INVALID_GRANT,
+	   assertThrows(OAuthServerAdmissionFailure.class,session::barrier).reason());
+	}
 }

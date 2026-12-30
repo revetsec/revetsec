@@ -13,11 +13,83 @@ show("review", step === "review");
 show("account", step === "account");
 let upgradeAbort = null;
 
+// Signals are voluntary, per page, and never establish the result of a server operation.
+const optIn = document.getElementById("signal-opt-in");
+const signalStatus = document.getElementById("signal-status");
+let signalEpoch = 0;
+let peers;
+try {
+  if (typeof BroadcastChannel === "function") {
+    peers = new BroadcastChannel("passkey-demo-changes");
+    peers.onmessage = () => { signalEpoch++; };
+  }
+} catch { /* Without cross-tab invalidation, skip the optional update. */ }
+
+function invalidateSignals() {
+  signalEpoch++;
+  try { peers?.postMessage("changed"); } catch { peers = null; }
+}
+
+function current(snapshot, epoch) {
+  const ids = snapshot?.credentialIds;
+  const encoded = (v) => typeof v === "string" && /^[A-Za-z0-9_-]+$/.test(v) &&
+    v.length % 4 !== 1 && btoa(atob(v.replace(/-/g, "+").replace(/_/g, "/")))
+      .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === v;
+  return peers && optIn?.checked && epoch === signalEpoch && page.dataset.step === "account" &&
+    snapshot?.complete === true && snapshot.rpId === page.dataset.rp && snapshot.rpId === location.hostname &&
+    snapshot.userId === page.dataset.handle && encoded(snapshot.userId) &&
+    snapshot.generation && snapshot.generation === page.dataset.generation &&
+    snapshot.context && snapshot.context === page.dataset.context && /^[0-9]+$/.test(snapshot.revision) &&
+    Array.isArray(ids) && ids.length === snapshot.count && new Set(ids).size === ids.length && ids.every(encoded);
+}
+
+async function signal(kind, removed, expectedEpoch = signalEpoch) {
+  if (!optIn?.checked || expectedEpoch !== signalEpoch || !peers || !window.PublicKeyCredential ||
+      step !== "account" || !page.dataset.context) return;
+  const epoch = ++signalEpoch;
+  const api = window.PublicKeyCredential;
+  const method = kind === "details" ? "signalCurrentUserDetails"
+    : typeof api.signalAllAcceptedCredentials === "function" ? "signalAllAcceptedCredentials"
+    : removed ? "signalUnknownCredential" : null;
+  signalStatus.textContent = "Browser update skipped.";
+  if (!method || typeof api[method] !== "function") return;
+  try {
+    const read = async () => (await call("/credentials/list", { "X-Passkey-Signal": kind })).json();
+    const first = await read();
+    if (!current(first, epoch)) return;
+    const fresh = await read();
+    if (!current(fresh, epoch) || first.revision !== fresh.revision ||
+        first.credentialIds.slice().sort().join(".") !== fresh.credentialIds.slice().sort().join(".")) return;
+    const { rpId, userId, name, displayName, credentialIds } = fresh;
+    if (removed && (first.removed !== removed || fresh.removed !== removed || credentialIds.includes(removed))) return;
+    let args;
+    if (kind === "details") {
+      if (!name || !displayName || name !== first.name || displayName !== first.displayName) return;
+      args = { rpId, userId, name, displayName };
+    } else if (method === "signalUnknownCredential") {
+      args = { rpId, credentialId: removed };
+    } else {
+      // The demo has no independent recovery guarantee for every last-key removal.
+      if (!credentialIds.length) return;
+      args = { rpId, userId, allAcceptedCredentialIds: credentialIds };
+    }
+    if (!current(fresh, epoch)) return;
+    await api[method](args);
+    if (epoch === signalEpoch) signalStatus.textContent = "Update requested. Check your passkey provider for changes.";
+  } catch { /* Browser updates are best effort. Keep the server result. */ }
+}
+
+optIn?.addEventListener("change", invalidateSignals);
+window.addEventListener?.("pagehide", invalidateSignals);
+document.getElementById("signal-list")?.addEventListener("click", () => signal("review"));
+document.getElementById("signal-details")?.addEventListener("click", () => signal("details"));
+
 function report(message) {
   status.textContent = message;
 }
 
 async function call(path, extraHeaders = {}, body = null) {
+  if (path !== "/credentials/list") invalidateSignals();
   const headers = { "X-CSRF-Token": csrf, ...extraHeaders };
   if (body !== null) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {
@@ -127,6 +199,15 @@ document.getElementById("logout").addEventListener("click", () => action(async (
   await call("/logout");
   window.location.reload();
 }));
+async function removeConfirmed(path, headers, id, item) {
+  const pending = call(path, headers);
+  const epoch = signalEpoch;
+  const result = await (await pending).text();
+  report(result);
+  item.remove();
+  if (result === "Passkey removed." && /^[A-Za-z0-9_-]+$/.test(id)) await signal("removal", id, epoch);
+}
+
 async function showCredentials() {
   const credentials = (await (await call("/credentials/list")).json()).credentials;
   const list = document.getElementById("credentials");
@@ -148,16 +229,14 @@ async function showCredentials() {
     remove.addEventListener("click", () => action(async () => {
       if (await ceremony("/credentials/self-remove/start", "/credentials/self-remove/finish",
           false, { "X-Credential-Id": id })) {
-        report(await (await call("/credentials/self-remove", { "X-Credential-Id": id })).text());
-        item.remove();
+        await removeConfirmed("/credentials/self-remove", { "X-Credential-Id": id }, id, item);
       }
     }));
     const recoveryRemove = document.createElement("button");
     recoveryRemove.textContent = step === "review" ? "Remove" : "Management/recovery remove";
     recoveryRemove.addEventListener("click", () => action(async () => {
-      report(await (await call("/credentials/remove",
-        { "X-Credential-Id": id, ...(step === "review" ? {} : managementHeaders()) })).text());
-      item.remove();
+      await removeConfirmed("/credentials/remove",
+        { "X-Credential-Id": id, ...(step === "review" ? {} : managementHeaders()) }, id, item);
     }));
     if (step === "review") item.append(label, recoveryRemove);
     else item.append(label, remove, recoveryRemove);

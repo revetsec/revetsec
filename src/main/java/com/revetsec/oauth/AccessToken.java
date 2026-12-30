@@ -16,6 +16,7 @@
 
 package com.revetsec.oauth;
 
+import com.google.errorprone.annotations.CheckReturnValue;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -34,11 +35,35 @@ import static java.util.Objects.requireNonNull;
  */
 @Immutable
 public final class AccessToken {
+	private final @Nullable DpopKey dpopKey;
+
+	/** Returns the associated grant key when present.
+	 * @return the associated grant key when present
+	 * @since 1.3.0
+	 */
+	@CheckReturnValue public @NonNull Optional<@NonNull DpopKey> getDpopKey() { return Optional.ofNullable(this.dpopKey); }
+
+	/** Restores a stored token with its key. The application checks stored expiry and grant status.
+	 * @param value secret token value
+	 * @param key the original grant key
+	 * @return the paired token
+	 * @since 1.3.0
+	 */
+	@CheckReturnValue public static @NonNull AccessToken fromValue(@NonNull String value, @NonNull DpopKey key) {
+		if (requireNonNull(value).isEmpty()) throw new IllegalArgumentException("A token must be nonempty.");
+		return new AccessToken(value, "DPoP", null, requireNonNull(key));
+	}
+
 	private final @NonNull String value;
 	private final @NonNull String tokenType;
 	private final @Nullable Instant expiresAt;
 
 	AccessToken(@NonNull String value, @NonNull String tokenType, @Nullable Instant expiresAt) {
+		this(value, tokenType, expiresAt, null);
+	}
+
+	AccessToken(@NonNull String value, @NonNull String tokenType, @Nullable Instant expiresAt, @Nullable DpopKey key) {
+		this.dpopKey = key;
 		if (requireNonNull(value).isEmpty() || requireNonNull(tokenType).isEmpty())
 			throw new IllegalArgumentException("An access token and type must not be empty.");
 		this.value = value;
@@ -87,12 +112,12 @@ public final class AccessToken {
 	 * @since 1.0.0
 	 */
 	public @NonNull String getAuthorizationHeaderValue() {
-		if (!isBearer() || !isSafeBearerToken(this.value))
+		if (this.dpopKey != null || !isBearer() || !isSafeBearerToken(this.value))
 			throw new IllegalStateException("This token cannot be sent as a Bearer Authorization header.");
 		return "Bearer " + this.value;
 	}
 
-	private static boolean isSafeBearerToken(@NonNull String value) {
+	static boolean isSafeBearerToken(@NonNull String value) {
 		int index = 0;
 		while (index < value.length()) {
 			char c = value.charAt(index);

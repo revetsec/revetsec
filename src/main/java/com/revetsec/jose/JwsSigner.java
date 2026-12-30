@@ -381,7 +381,19 @@ public final class JwsSigner {
 
 	private @NonNull String toCompactSerialization(@NonNull String type, @Nullable String keyId,
 			byte @Nullable [] certificateSha256Thumbprint, byte @NonNull [] claimsUtf8, @NonNull Deadline deadline) {
-		if (!(type.equals("client-authentication+jwt") || type.equals("JWT") || type.equals("at+jwt")))
+		return serialize(type, keyId, certificateSha256Thumbprint, claimsUtf8, deadline, null);
+	}
+
+	@NonNull String signDpopProof(@NonNull JsonObject jwk, @NonNull JsonObject claims, @NonNull Deadline deadline) {
+		if (this.algorithm != JwsAlgorithm.ES256 || !jwk.getMembers().keySet().equals(java.util.Set.of("crv", "kty", "x", "y")))
+			throw invalidInput();
+		return serialize("dpop+jwt", null, null, JsonCodec.toUtf8Bytes(claims), deadline, jwk);
+	}
+
+	private @NonNull String serialize(@NonNull String type, @Nullable String keyId, byte @Nullable [] certificateSha256Thumbprint,
+			byte @NonNull [] claimsUtf8, @NonNull Deadline deadline, @Nullable JsonObject proofKey) {
+		if (!(type.equals("client-authentication+jwt") || type.equals("JWT") || type.equals("at+jwt")
+				|| (proofKey != null && type.equals("dpop+jwt"))))
 			throw invalidInput();
 		if (keyId != null && (keyId.isEmpty() || keyId.length() > JwkParser.MAXIMUM_KEY_ID_LENGTH))
 			throw invalidInput();
@@ -406,6 +418,7 @@ public final class JwsSigner {
 			if (thumbprint != null) headerBytes += 12L + jsonStringBytes(thumbprint);
 			if (encodedLength(headerBytes) > MAXIMUM_HEADER_LENGTH) throw invalidInput();
 			JsonObject.Builder builder = JsonObject.builder().put("alg", wireAlgorithm).put("typ", type);
+			if (proofKey != null) builder.put("jwk", proofKey);
 			if (keyId != null) builder.put("kid", keyId);
 			if (thumbprint != null) builder.put("x5t#S256", thumbprint);
 			header = JsonCodec.toUtf8Bytes(builder.build());
@@ -503,7 +516,13 @@ public final class JwsSigner {
 			JsonObject json = this.claims.toJsonObject();
 			// Bound the expanded tree before the general JSON writer allocates its output. Shared subtrees can
 			// otherwise expand exponentially despite the immutable JSON model's depth limit.
-			claimsLength(json, deadline);
+			try {
+				claimsLength(json, deadline);
+			} catch (IllegalArgumentException invalidClaims) {
+				// The size check itself can cross the deadline after the last tree entry check.
+				checkBudget(deadline);
+				throw invalidClaims;
+			}
 			byte[] claimsUtf8 = JsonCodec.toUtf8Bytes(json);
 			byte @Nullable [] digest = this.header.getCertificateSha256Thumbprint().orElse(null);
 			try {

@@ -164,6 +164,31 @@ public final class PasskeyChecks {
                         accountCsrf, registrationId, creation)));
         String credentialListing = body(app.listCredentials(post("/credentials/list", accountCookie,
                 accountCsrf, ORIGIN, Map.of(), null)));
+        var signal = Map.of("X-Passkey-Signal", List.of("review"));
+        equal(403, app.listCredentials(post("/credentials/list", anonymousCookie,
+                anonymousCsrf, ORIGIN, signal, null)).getStatusCode());
+        equal(403, app.listCredentials(post("/credentials/list", accountCookie,
+                anonymousCsrf, ORIGIN, signal, null)).getStatusCode());
+        for (var values : List.of(List.of("review", "review"), List.of("other")))
+            equal(403, app.listCredentials(post("/credentials/list", accountCookie, accountCsrf, ORIGIN,
+                    Map.of("X-Passkey-Signal", values), null)).getStatusCode());
+        var reviewRequest = post("/credentials/list", accountCookie, accountCsrf, ORIGIN, signal, null);
+        app.beginChange();
+        try { equal(403, app.listCredentials(reviewRequest).getStatusCode()); }
+        finally { app.endChange(); }
+        equal(409, app.listCredentialsRoute(reviewRequest, () -> {
+            var listed = app.credentials();
+            app.beginChange();
+            app.endChange();
+            return listed;
+        }).getStatusCode());
+        String snapshot = body(app.listCredentials(post("/credentials/list", accountCookie, accountCsrf, ORIGIN, signal, null)));
+        check(snapshot.contains(credentialId) && snapshot.contains("\"complete\":true") && snapshot.contains("\"count\":1"));
+        check(!snapshot.contains("displayName") && !snapshot.contains("metadataAvailable"));
+        check(body(app.listCredentials(post("/credentials/list", accountCookie, accountCsrf, ORIGIN,
+                Map.of("X-Passkey-Signal", List.of("details")), null))).contains("\"displayName\":\"Demo Account\""));
+        equal(409, app.listCredentials(post("/credentials/list", accountCookie, accountCsrf, ORIGIN,
+                Map.of("X-Passkey-Signal", List.of("removal")), null)).getStatusCode());
         check(credentialListing.contains(credentialId));
         check(credentialListing.contains("\"metadataAvailable\":true"));
         check(credentialListing.contains("\"aaguid\":null"));
@@ -171,8 +196,14 @@ public final class PasskeyChecks {
         check(credentialListing.contains("\"backedUp\":false"));
         check(credentialListing.contains("\"userVerifiedAtRegistration\":true"));
 
-        MarshaledResponse logout = app.logout(post("/logout", accountCookie,
-                accountCsrf, ORIGIN, Map.of(), null));
+        // Logging out during the read invalidates even an otherwise complete snapshot.
+        var duringRead = new java.util.concurrent.atomic.AtomicReference<MarshaledResponse>();
+        equal(409, app.listCredentialsRoute(reviewRequest, () -> {
+            var listed = app.credentials();
+            duringRead.set(app.logout(post("/logout", accountCookie, accountCsrf, ORIGIN, Map.of(), null)));
+            return listed;
+        }).getStatusCode());
+        MarshaledResponse logout = java.util.Objects.requireNonNull(duringRead.get());
         equal(200, logout.getStatusCode());
         String signedOutCookie = cookie(logout);
         String signedOutCsrf = csrf(app.index(get("/", signedOutCookie)));
@@ -223,6 +254,20 @@ public final class PasskeyChecks {
                 signedInCsrf, ORIGIN, Map.of(), null))).contains("\"credentialIds\":[]"));
         check(body(app.listCredentials(post("/credentials/list", signedInCookie,
                 signedInCsrf, ORIGIN, Map.of(), null))).contains("\"credentials\":[]"));
+        var secondHome = app.index(get("/", null));
+        var secondLogin = app.accessLogin(post("/access-login", cookie(secondHome), csrf(secondHome), ORIGIN,
+                Map.of("X-Demo-Access-Key", List.of(ACCESS_KEY)), null));
+        String otherCookie = cookie(secondLogin);
+        String otherCsrf = csrf(app.index(get("/", otherCookie)));
+        equal(409, app.listCredentials(post("/credentials/list", otherCookie, otherCsrf, ORIGIN,
+                Map.of("X-Passkey-Signal", List.of("removal")), null)).getStatusCode());
+        equal(200, app.listCredentials(post("/credentials/list", signedInCookie, signedInCsrf, ORIGIN,
+                Map.of("X-Passkey-Signal", List.of("removal")), null)).getStatusCode());
+        // A failed removal must invalidate the last receipt and cannot create a fresh one.
+        equal(404, app.removeCredential(post("/credentials/remove", signedInCookie, signedInCsrf, ORIGIN,
+                Map.of("X-Credential-Id", List.of(credentialId), "X-Demo-Access-Key", List.of(ACCESS_KEY)), null)).getStatusCode());
+        equal(409, app.listCredentials(post("/credentials/list", signedInCookie, signedInCsrf, ORIGIN,
+                Map.of("X-Passkey-Signal", List.of("removal")), null)).getStatusCode());
         MarshaledResponse reuseStart = app.beginRegistration(post("/register/start", signedInCookie,
                 signedInCsrf, ORIGIN, Map.of("X-Demo-Access-Key", List.of(ACCESS_KEY)), null));
         equal(200, reuseStart.getStatusCode());
@@ -245,6 +290,8 @@ public final class PasskeyChecks {
                 () -> app.finishSignIn(finish("/sign-in/finish", finalCookie, finalCsrf,
                         capture(removed, "\\\"ceremonyId\\\":\\\"([A-Za-z0-9_-]{43})\\\""),
                         device.get(removed))));
+        app.suspendAccount();
+        equal(503, app.listCredentials(post("/credentials/list", otherCookie, otherCsrf, ORIGIN, signal, null)).getStatusCode());
     }
 
     /** The server log names the reason; the browser answer stays the same for every reason. */

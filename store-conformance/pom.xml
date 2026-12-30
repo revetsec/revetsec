@@ -19,9 +19,9 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec-store-conformance</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
   <name>Revetsec store conformance tests</name>
-  <description>JUnit contract tests for application implementations of the Revetsec WebAuthn, TOTP, OAuth issuer and pending authorization stores.</description>
+  <description>JUnit contract tests for application implementations of the Revetsec WebAuthn, TOTP, OAuth issuer, delegated refresh, replay and pending authorization stores.</description>
   <url>https://www.revetsec.com</url>
   <licenses><license><name>Apache License, Version 2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
   <developers><developer><name>Mark Allen</name><email>mark@revetware.com</email>
@@ -36,7 +36,7 @@
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.build.outputTimestamp>2026-09-01T00:00:00Z</project.build.outputTimestamp>
-    <central.skipUpload>false</central.skipUpload>
+    <central.skipUpload>true</central.skipUpload>
     <maven.compiler.release>17</maven.compiler.release>
   </properties>
   <dependencies>
@@ -103,7 +103,10 @@
       <build><plugins>
         <plugin>
           <artifactId>maven-javadoc-plugin</artifactId>
-          <configuration><javadocExecutable>${env.REVETSEC_JAVADOC_HOME}/bin/javadoc</javadocExecutable></configuration>
+          <configuration>
+            <javadocExecutable>${env.REVETSEC_JAVADOC_HOME}/bin/javadoc</javadocExecutable>
+            <additionalOptions><additionalOption>--no-fonts</additionalOption></additionalOptions>
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.cyclonedx</groupId><artifactId>cyclonedx-maven-plugin</artifactId><version>2.9.3</version>

@@ -434,6 +434,9 @@ final class SourcePolicyTests {
 	static final String ML_DSA_ENGINE_NAME = "ml-dsa-engine-name";
 	static final String VERIFICATION_KEY_CONSTRUCTION = "verification-key-construction";
 	static final String ML_DSA_VERIFICATION_CALLER = "ml-dsa-verification-caller";
+	static final String ISSUER_STATUS_CALLER = "issuer-status-caller";
+	static final String ISSUER_PROOF_CALLER = "issuer-proof-caller";
+	static final String ISSUER_PROOF_BRIDGE = "issuer-proof-bridge";
 	static final String DPOP_BOUND_TOKEN_CALLER = "dpop-bound-token-caller";
 	static final String DPOP_CONFIRMATION_RELEASE = "dpop-confirmation-release";
 	static final String EMBEDDED_KEY_VERIFICATION = "embedded-key-verification";
@@ -721,6 +724,12 @@ final class SourcePolicyTests {
 			new Rule(ML_DSA_VERIFICATION_CALLER, List.of(), path -> !ML_DSA_VERIFICATION_CALLERS.contains(path),
 					"verify ML-DSA through JwsVerifier, with a key JwkParser built, or in JwsSigner, against the public "
 							+ "key it checked; any other key may never have met the degenerate-key rule (R-KEY-3)"),
+			new Rule(ISSUER_STATUS_CALLER, List.of(), path -> !path.equals(OAUTH + "server/OAuthIssuerTokenStatus.java"),
+					"only issuer recognition may defer both cnf and time checks (INV-A8)"),
+			new Rule(ISSUER_PROOF_CALLER, List.of(), path -> !path.equals(OAUTH + "server/OAuthAuthorizationServer.java"),
+					"only the issuer can supply a verified request key to the issuer proof bridge (INV-A8)"),
+			new Rule(ISSUER_PROOF_BRIDGE, List.of(), path -> !path.equals(OAUTH + "OAuthClient.java"),
+					"only the internal issuer proof bridge may supply a checked DPoP thumbprint (INV-A8)"),
 			new Rule(DPOP_BOUND_TOKEN_CALLER, List.of(), path -> !path.equals(DPOP_VALIDATOR),
 					"only DpopAccessTokenValidator may ask for a token whose cnf nobody has compared, because only it "
 							+ "knows the proof's key (INV-O13)"),
@@ -818,6 +827,9 @@ final class SourcePolicyTests {
 			new MemberBan(LOGGING, "java.util.logging.Logger", ".*"),
 			new MemberBan(VERIFICATION_KEY_CONSTRUCTION, "com.revetsec.internal.jose.VerificationKey", "<init>"),
 			new MemberBan(ML_DSA_VERIFICATION_CALLER, "com.revetsec.internal.crypto.SignatureVerifier", "verifyMlDsa"),
+			new MemberBan(ISSUER_STATUS_CALLER, "com.revetsec.internal.jose.JwtValidationAccess.Operations", "validateIssuerStatus"),
+			new MemberBan(ISSUER_PROOF_CALLER, "com.revetsec.internal.oauth.OidcTransactionAccess.Operations", "validateIssuerProof"),
+			new MemberBan(ISSUER_PROOF_BRIDGE, "com.revetsec.oauth.DpopAccessTokenValidator", "validateForIssuer"),
 			new MemberBan(DPOP_BOUND_TOKEN_CALLER, "com.revetsec.oauth.JwtAccessTokenValidator", "validateDpopBound"),
 			new MemberBan(DPOP_BOUND_TOKEN_CALLER, "com.revetsec.oauth.TokenIntrospectionClient", "validateDpopBound"),
 			new MemberBan(DPOP_BOUND_TOKEN_CALLER, "com.revetsec.oauth.DpopBoundAccessToken", "requireBoundTo"),

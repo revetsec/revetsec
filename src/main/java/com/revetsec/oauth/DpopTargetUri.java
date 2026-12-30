@@ -79,7 +79,7 @@ final class DpopTargetUri {
 	}
 
 	/** {@code scheme://host[:port]} in lowercase without a default port, or null if it can never match. */
-	private static @Nullable String normalizedOrigin(@NonNull String origin) {
+	static @Nullable String normalizedOrigin(@NonNull String origin) {
 		for (int index = 0; index < origin.length(); index++) {
 			char c = origin.charAt(index);
 			// User info is refused rather than dropped, so it can never hide the real host from a reader.

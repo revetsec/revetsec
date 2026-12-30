@@ -40,6 +40,7 @@ final class TokenEndpointPayload {
 	private final @Nullable String idToken;
 	private final boolean idTokenPresent;
 	private final @Nullable String clientSecret;
+	private final @Nullable DpopKey key;
 	private final @Nullable String scope;
 	private final @Nullable Set<@NonNull String> grantedScopes;
 	private final @NonNull Instant requestStartedAt;
@@ -51,11 +52,12 @@ final class TokenEndpointPayload {
 			@Nullable String scope, @Nullable Set<@NonNull String> grantedScopes,
 			@NonNull Instant requestStartedAt, long requestStartNanos, @NonNull JsonObject safeParameters) {
 		this(accessToken, tokenType, expiresAt, refreshToken, idToken, idTokenPresent, scope, grantedScopes,
-				requestStartedAt, requestStartNanos, safeParameters, null);
+				requestStartedAt, requestStartNanos, safeParameters, null, null);
 	}
 	private TokenEndpointPayload(@NonNull String accessToken, @NonNull String tokenType, @Nullable Instant expiresAt,
 			@Nullable String refreshToken, @Nullable String idToken, boolean idTokenPresent, @Nullable String scope,
-			@Nullable Set<@NonNull String> grantedScopes, @NonNull Instant requestStartedAt, long requestStartNanos, @NonNull JsonObject safeParameters, @Nullable String clientSecret) {
+			@Nullable Set<@NonNull String> grantedScopes, @NonNull Instant requestStartedAt, long requestStartNanos, @NonNull JsonObject safeParameters, @Nullable String clientSecret, @Nullable DpopKey key) {
+		this.key = key;
 		this.clientSecret = clientSecret;
 		this.accessToken = requireNonNull(accessToken);
 		this.tokenType = requireNonNull(tokenType);
@@ -72,7 +74,7 @@ final class TokenEndpointPayload {
 	@NonNull TokenEndpointPayload withClientSecret(@Nullable String secret) {
 		return secret == null ? this : new TokenEndpointPayload(this.accessToken, this.tokenType, this.expiresAt,
 				this.refreshToken, this.idToken, this.idTokenPresent, this.scope, this.grantedScopes, this.requestStartedAt, this.requestStartNanos,
-				this.safeParameters, secret);
+				this.safeParameters, secret, this.key);
 	}
 	@Nullable String clientSecret() { return this.clientSecret; }
 	@Nullable String idToken() { return this.idToken; }
@@ -98,12 +100,26 @@ final class TokenEndpointPayload {
 
 	com.revetsec.internal.oauth.OidcTransactionAccess.@NonNull RefreshCompletion oidcCompletion() {
 		return new com.revetsec.internal.oauth.OidcTransactionAccess.RefreshCompletion(idToken(), idTokenPresent(), accessToken(),
-				tokenType(), this::toTokenResponse, clientSecret());
+				tokenType(), this::oidcTokens, clientSecret());
 	}
 
 	@NonNull TokenResponse toTokenResponse() {
-		return new TokenResponse(new AccessToken(this.accessToken, this.tokenType, this.expiresAt),
-				this.refreshToken == null ? null : RefreshToken.fromValue(this.refreshToken),
+		if (this.key != null && !this.tokenType.equalsIgnoreCase("DPoP"))
+			throw OAuthValidationException.fromReason(OAuthException.Reason.DPOP_TOKEN_REQUIRED);
+		return oidcTokens();
+	}
+
+	@NonNull TokenEndpointPayload withKey(@Nullable DpopKey effectiveKey) {
+		return effectiveKey == null ? this : new TokenEndpointPayload(this.accessToken, this.tokenType, this.expiresAt,
+				this.refreshToken, this.idToken, this.idTokenPresent, this.scope, this.grantedScopes, this.requestStartedAt,
+				this.requestStartNanos, this.safeParameters, this.clientSecret, effectiveKey);
+	}
+
+	// OIDC must retain the latest refresh credential even when the response has the wrong token type.
+	@NonNull TokenResponse oidcTokens() {
+		return new TokenResponse(new AccessToken(this.accessToken, this.tokenType, this.expiresAt, this.key),
+				this.refreshToken == null ? null : this.key == null ? RefreshToken.fromValue(this.refreshToken)
+						: RefreshToken.fromValue(this.refreshToken, this.key),
 				this.scope, this.grantedScopes, this.requestStartedAt, this.requestStartNanos, this.safeParameters);
 	}
 

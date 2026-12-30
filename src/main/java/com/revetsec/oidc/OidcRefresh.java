@@ -33,6 +33,11 @@ import static java.util.Objects.requireNonNull;
  */
 @Immutable
 public final class OidcRefresh {
+	static @NonNull RefreshToken latest(@NonNull TokenResponse tokens, @NonNull RefreshToken previous) {
+		return tokens.getRefreshToken().orElseGet(() -> tokens.getAccessToken().getDpopKey()
+				.map(key -> RefreshToken.fromValue(previous.getValue(), key)).orElse(previous));
+	}
+
 	private final TokenResponse tokens;
 	private final @Nullable IdToken idToken;
 	private final RefreshToken refreshToken;
@@ -45,7 +50,7 @@ public final class OidcRefresh {
 			@NonNull OidcSessionReference original, @Nullable Object owner) {
 		this.owner = owner;
 		this.tokens = requireNonNull(tokens); this.idToken = idToken; this.original = requireNonNull(original);
-		this.refreshToken = tokens.getRefreshToken().orElse(requireNonNull(previous));
+		this.refreshToken = latest(tokens, requireNonNull(previous));
 	}
 	@SuppressWarnings("ReferenceEquality") // Logout hint creation requires the exact producing client's private capability.
 	boolean belongsTo(@NonNull Object owner) { return this.owner == owner; }

@@ -56,6 +56,21 @@ final class OAuthClientMetadataTests {
   if (value != null) result.put(name,value);
   return result.build().toJson();
  }
+ @Test void dpopFlagIsTypedAndChangesTheRegistrationFingerprintOnlyWhenRequired() {
+  String field="dpop_bound_access_tokens";
+  var required=parse(change(field,com.revetsec.json.JsonBoolean.trueInstance()));
+  var optional=parse(change(field,com.revetsec.json.JsonBoolean.falseInstance()));
+  assertTrue(required.dpopRequired());
+  assertFalse(optional.dpopRequired());
+  // A polarity change can keep these two registrations distinct while invalidating every 1.2.0 grant.
+  String legacy="{\"client_id\":\""+ID+"\",\"auth\":\"none\",\"native\":false,\"refresh\":false,"
+   +"\"redirects\":[\"https://client.example.com/callback\"]";
+  assertEquals(OAuthAuthorizationRecord.digest(legacy+"}"), optional.fingerprint());
+  assertEquals(OAuthAuthorizationRecord.digest(legacy+",\"dpop_bound_access_tokens\":true}"), required.fingerprint());
+  assertEquals(parse(BASE).fingerprint(), optional.fingerprint());
+  assertNotEquals(required.fingerprint(), optional.fingerprint());
+  assertThrows(OAuthServerAdmissionFailure.class,()->parse(change(field,JsonString.fromValue("true"))));
+ }
  @Test void pureConstructionAndDefaultsHaveNoResolverCalls() {
   AtomicInteger calls = new AtomicInteger(); OAuthServerAddressResolver resolver = (host,budget) -> { calls.incrementAndGet(); return List.of(); };
   var a=OAuthClientMetadataPolicy.withAddressResolver(resolver).cache(InMemoryOAuthClientMetadataCache.fromMaximumEntries(128)).build(); var b=OAuthClientMetadataPolicy.fromAddressResolverAndCache(resolver, InMemoryOAuthClientMetadataCache.fromMaximumEntries(128));

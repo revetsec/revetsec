@@ -96,7 +96,11 @@ final class OAuthStoreRecordCodecV2 {
 
 	/** Refuses a new grant that could not be stored in every form that it takes later. */
 	void requireGrantCapacity(@NonNull OAuthAuthorizationRecord created) {
-		requireCapacity(OAuthStoreKey.Kind.GRANT, created.longestForm(this.ingress, this.subjectLimit));
+		requireGrantCapacity(created, false);
+	}
+
+	void requireGrantCapacity(@NonNull OAuthAuthorizationRecord created, boolean mayBind) {
+		requireCapacity(OAuthStoreKey.Kind.GRANT, created.longestForm(this.ingress, this.subjectLimit, mayBind));
 	}
 
 	/** Refuses a new access token of a client that could not be stored after its revocation as well. */

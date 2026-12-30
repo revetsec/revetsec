@@ -36,7 +36,7 @@ public final class OAuthConfigurationException extends OAuthException {
 		switch (reason) {
 			case CLOCK_UNAVAILABLE, CLIENT_ASSERTION_KEY_UNAVAILABLE, CLIENT_ASSERTION_SIGNING_FAILED,
 				CLIENT_ASSERTION_KEY_PAIR_MISMATCH, CLIENT_ASSERTION_ENDPOINT_MISMATCH, ISSUER_POLICY_UNAVAILABLE, ISSUER_MISMATCH,
-				DPOP_REPLAY_CACHE_UNAVAILABLE, DPOP_REPLAY_CACHE_FULL -> { }
+				DPOP_KEY_UNAVAILABLE, DPOP_REPLAY_CACHE_UNAVAILABLE, DPOP_REPLAY_CACHE_FULL -> { }
 			default -> throw new IllegalArgumentException("The OAuth reason is not a configuration reason.");
 		}
 		return new OAuthConfigurationException(reason);

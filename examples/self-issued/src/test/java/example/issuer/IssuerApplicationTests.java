@@ -518,4 +518,48 @@ final class IssuerApplicationTests {
   @Override public @NonNull OAuthStoreReadResult read(@NonNull OAuthStoreKey key,@NonNull Duration budget) {if(fail)throw new IllegalStateException("private-diagnostic");Runnable action=beforeNextRead;beforeNextRead=null;if(action!=null)action.run();return store.read(key,budget);}
   @Override public @NonNull OAuthStoreCommitReceipt commit(@NonNull OAuthStoreTransaction tx,@NonNull Duration budget) {commits.add(tx);return store.commit(tx,budget);}
  }
+
+ @Test void machineAndBrowserUseTheSameToolWithSeparateAuthority() throws Exception {
+  var base=config(8089,8090);
+  var signer=new SyntheticIdentityProvider();
+  var secret=LocalInputs.randomId();
+  var cfg=new IssuerConfig(base.origin,base.resource,base.redirect,base.browserOrigin,base.httpPort,base.mcpPort,
+          base.loginKey,base.clientKey,base.resourceKey,true,true,base.metadataPolicy,base.identityAssertionPolicy,secret,
+          ((com.revetsec.jose.StaticJwksSource)signer.publishedKeys()).getJwks());
+  var app=new IssuerResources(cfg,Clock.systemUTC());
+  var admission=new IssuerAdmission(app);
+  assertNotEquals(admission.partition(cfg.resource,"user","same"),admission.partition(cfg.resource,"client","same"));
+  assertNotEquals(admission.partition(cfg.resource,"user","same"),admission.partition(cfg.resource.resolve("/mcp-second"),"user","same"));
+  var pair=new LinkedHashMap<>(Map.of("grant_type","client_credentials","resource",cfg.resource.toString(),"client_id","demo-machine",
+          "client_secret",secret,"scope","mcp:discover mcp:whoami"));
+  String machine=machineToken(app,pair);
+  pair.put("scope","mcp:discover");
+  String narrow=machineToken(app,pair);
+  pair.put("resource",cfg.resource.resolve("/mcp-second").toString());
+  assertEquals(400,app.token(request(app,HttpMethod.POST,"/token",form(pair),null)).getStatusCode());
+  var signed=Map.of("grant_type","client_credentials","resource",cfg.resource.toString(),"client_id","demo-signer",
+          "client_assertion_type","urn:ietf:params:oauth:client-assertion-type:jwt-bearer","client_assertion",signer.clientAssertion(cfg.origin,Instant.now()));
+  String keyClient=machineToken(app,signed);
+  String user=scalar(issued(app,"mcp:discover mcp:whoami"),"access_token");
+  SokletSimulator.run(IssuerPlayground.sokletConfig(app),sim->{
+   var absent=call(sim,app,null,"tools/call","whoami","{}");
+   assertEquals(401,absent.getStatusCode());
+   assertTrue(absent.getHeaders().toString().contains("mcp:discover mcp:whoami"));
+   var refused=call(sim,app,narrow,"tools/call","whoami","{}");
+   assertEquals(403,refused.getStatusCode());
+   assertTrue(refused.getHeaders().toString().contains("insufficient_scope"));
+   for(String value:List.of(user,machine,keyClient)){
+    var result=call(sim,app,value,"tools/call","whoami","{}");
+    assertEquals(200,result.getStatusCode());
+    var body=new String(result.getBody().orElseThrow(),StandardCharsets.UTF_8);
+    assertTrue(body.contains(value.equals(user)?"(user)":"(client)"));
+    assertFalse(body.contains(value));
+   }
+  });
+ }
+ private static @NonNull String machineToken(@NonNull IssuerResources app,@NonNull Map<@NonNull String,@NonNull String> fields) {
+  var result=app.token(request(app,HttpMethod.POST,"/token",form(fields),null));
+  assertEquals(200,result.getStatusCode());
+  return scalar(text(result),"access_token");
+ }
 }

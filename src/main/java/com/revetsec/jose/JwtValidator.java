@@ -19,6 +19,7 @@ package com.revetsec.jose;
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.revetsec.internal.Limits;
 import com.revetsec.internal.http.Deadline;
+import com.revetsec.json.JsonObject;
 import com.revetsec.internal.jose.JwtValidationAccess;
 import com.revetsec.internal.ObserverDispatch;
 import com.revetsec.internal.jose.AlgorithmAvailability;
@@ -83,6 +84,9 @@ public final class JwtValidator {
 	static { JwtValidationAccess.set(new DeadlineOperations()); }
 	@ThreadSafe
 	private static final class DeadlineOperations implements JwtValidationAccess.Operations {
+		@Override public @NonNull String signDpopProof(@NonNull JwsSigner signer, @NonNull JsonObject jwk, @NonNull JsonObject claims, @NonNull LongSupplier remainingNanos) {
+			return signer.signDpopProof(jwk, claims, Deadline.fromNow(java.time.Duration.ofNanos(Math.max(0L, remainingNanos.getAsLong()))));
+		}
 		@Override public @NonNull Jwt validatePrepared(@NonNull JwtValidator validator, @NonNull PreparedJws prepared, @NonNull LongSupplier remainingNanos) {
 			return complete(validator, prepared, remainingNanos, validator.claimsPolicy);
 		}
@@ -109,6 +113,9 @@ public final class JwtValidator {
                 throw failure;
             }
         }
+        @Override public @NonNull Jwt validateIssuerStatus(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos) {
+			return validator.validate(compact, requireNonNull(remainingNanos), validator.claimsPolicy.forIssuerRevocation().forDpopBinding());
+		}
         @Override public @NonNull Jwt validateIssuerRevocation(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos) {
 			return validator.validate(compact, requireNonNull(remainingNanos), validator.claimsPolicy.forIssuerRevocation());
 		}

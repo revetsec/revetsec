@@ -368,6 +368,11 @@ class OAuthStoreCoordinationTests {
 		initialized(); OAuthStoreCoordinator.Session session = this.first.begin(deadline()); this.store.resetClosedFixture();
 		failed(CORRUPT_STATE, session::authorityNow);
 	}
+	@Test void nonordinaryProofExpiryCannotEnterAStoreCondition() {
+		initialized();
+		var session = this.first.begin(deadline());
+		failed(UNAVAILABLE, () -> session.requireProofBefore(Instant.ofEpochSecond(-1)));
+	}
 	@Test void nonordinaryExpiryCannotEnterAStoreCondition() {
 		initialized(); OAuthStoreCoordinator.Session session = this.first.begin(deadline());
 		failed(UNAVAILABLE, () -> session.requireBefore(Instant.ofEpochSecond(-1)));

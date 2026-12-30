@@ -75,6 +75,24 @@ public final class DeviceAuthorization {
 	private long lastPoll;
 	private boolean inFlight;
 	private boolean submitted;
+	private final @Nullable DpopKey grantKey;
+	private @Nullable String deferredNonce;
+	private boolean nonceSubmitted;
+
+	@Nullable DpopKey grantKey() { return this.grantKey; }
+
+	@Nullable String nextNonce() {
+		this.lock.lock();
+		try { return this.deferredNonce; }
+		finally { this.lock.unlock(); }
+	}
+
+	void deferNonce(@NonNull String value) {
+		this.lock.lock();
+		try {
+			if (this.closed == null && !this.nonceSubmitted) this.deferredNonce = value;
+		} finally { this.lock.unlock(); }
+	}
 	private DeviceTokenPollResult.@Nullable Closed closed;
 
 	DeviceAuthorization(@NonNull OAuthClient client, @NonNull AuthorizationServerMetadata metadata,
@@ -82,6 +100,7 @@ public final class DeviceAuthorization {
 			@NonNull URI verificationUri, @Nullable URI verificationUriComplete, @NonNull Duration lifetime,
 			@NonNull Duration interval, long start, @NonNull LongSupplier ticker) {
 		this.client = client;
+		this.grantKey = client.newProofKey();
 		this.metadata = metadata;
 		this.scopes = Set.copyOf(scopes);
 		this.deviceCode = deviceCode;
@@ -226,7 +245,7 @@ public final class DeviceAuthorization {
 			Deadline deadline = this.client.devicePollDeadline(remaining);
 			TokenEndpointPayload payload;
 			try {
-				payload = this.client.pollDevicePayload(this.metadata, code, this.scopes, deadline, this::submitIfActive, oidc, hmac);
+				payload = this.client.pollDevicePayload(this.metadata, code, this.scopes, deadline, this::submitIfActive, this, oidc, hmac);
 			} catch (RuntimeException failure) {
 				return handlePollFailure(failure);
 			}
@@ -296,6 +315,11 @@ public final class DeviceAuthorization {
 				OAuthEndpointError error = "authorization_declined".equals(code)
 						? OAuthEndpointError.ACCESS_DENIED : OAuthEndpointError.fromWireValue(code);
 				boolean deviceOutcome = isDeviceOutcomeStatus(response.getStatus());
+				if (this.submitted && this.deferredNonce != null && error == OAuthEndpointError.USE_DPOP_NONCE) {
+					Duration retry = response.getRetryAfter().orElse(Duration.ZERO);
+					long delay = retry.compareTo(Duration.ofNanos(this.lifetime)) >= 0 ? this.lifetime : retry.toNanos();
+					return scheduleRetry(DeviceTokenPollResult.RetryReason.USE_DPOP_NONCE, Math.max(this.interval, delay), now);
+				}
 				if (deviceOutcome && (error == OAuthEndpointError.AUTHORIZATION_PENDING || error == OAuthEndpointError.SLOW_DOWN)) {
 					DeviceTokenPollResult.RetryReason reason = DeviceTokenPollResult.RetryReason.AUTHORIZATION_PENDING;
 					if (error == OAuthEndpointError.SLOW_DOWN) {
@@ -338,6 +362,8 @@ public final class DeviceAuthorization {
 			if (terminal(this.ticker.getAsLong()) != null || Thread.currentThread().isInterrupted()) return null;
 			// Order cancellation against submission itself. The response wait runs outside this lock.
 			this.submitted = true;
+			this.nonceSubmitted = this.deferredNonce != null;
+			this.deferredNonce = null;
 			return send.get();
 		} finally { this.lock.unlock(); }
 	}
@@ -356,6 +382,7 @@ public final class DeviceAuthorization {
 	}
 	private DeviceTokenPollResult.@NonNull Closed close(DeviceTokenPollResult.@NonNull Reason reason) {
 		this.deviceCode = null;
+		this.deferredNonce = null;
 		this.closed = new DeviceTokenPollResult.Closed(reason);
 		return this.closed;
 	}

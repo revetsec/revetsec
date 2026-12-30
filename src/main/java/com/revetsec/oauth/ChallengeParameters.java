@@ -33,6 +33,8 @@ import java.util.List;
 final class ChallengeParameters {
 	private @Nullable String realm;
 	private @Nullable String error;
+	private @Nullable StepUpRequirements stepUp;
+	void requirements(@Nullable StepUpRequirements value) { this.stepUp = value; }
 	private @Nullable String errorDescription;
 	private @NonNull List<@NonNull String> scopes = List.of();
 	private @Nullable URI resourceMetadata;
@@ -56,14 +58,25 @@ final class ChallengeParameters {
 
 	/** Renders the field; {@code algorithms} is the DPoP scheme's {@code algs} value, or null for a bearer challenge. */
 	@NonNull String render(@NonNull String scheme, @Nullable String algorithms) {
-		if (this.errorDescription != null && this.error == null)
+		String error = this.error;
+		if (this.stepUp != null) {
+			String implied = BearerError.INSUFFICIENT_USER_AUTHENTICATION.getWireValue();
+			if (error != null && !implied.equals(error)) throw new IllegalArgumentException("Conflicting challenge error.");
+			error = implied;
+		}
+		if (this.errorDescription != null && error == null)
 			throw new IllegalArgumentException("A challenge error description requires an error.");
 		StringBuilder output = new StringBuilder(scheme);
 		append(output, scheme, "realm", this.realm);
-		append(output, scheme, "error", this.error);
+		append(output, scheme, "error", error);
 		append(output, scheme, "error_description", this.errorDescription);
 		append(output, scheme, "algs", algorithms);
 		append(output, scheme, "scope", this.scopes.isEmpty() ? null : String.join(" ", this.scopes));
+		if (this.stepUp != null) {
+			List<String> values = this.stepUp.getAcrValues();
+			if (!values.isEmpty()) append(output, scheme, "acr_values", String.join(" ", values));
+			this.stepUp.getMaxAge().ifPresent(age -> append(output, scheme, "max_age", Long.toString(age.toSeconds())));
+		}
 		if (this.resourceMetadata != null) {
 			ProtectedResourceMetadata.requireResourceUri(this.resourceMetadata, this.allowInsecureLoopback);
 			if (this.resourceMetadata.toString().length() > this.maximumHeaderLength) throw tooLarge();

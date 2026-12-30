@@ -16,6 +16,7 @@
 
 package com.revetsec.oauth;
 
+import com.revetsec.StateSealer;
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.revetsec.OutboundUriPolicy;
 import com.revetsec.internal.HostClassifier;
@@ -76,10 +77,63 @@ public final class OAuthClient {
 
 	@ThreadSafe
 	private static final class OidcOperations implements OidcTransactionAccess.Operations {
+  @Override public @NonNull VerifiedAccessToken validateIssuerProof(@NonNull JwtAccessTokenValidator validator,@NonNull BearerToken token,@NonNull String thumbprint,@NonNull Deadline deadline) {
+   return DpopAccessTokenValidator.validateForIssuer(validator, token, thumbprint, deadline);
+  }
   @Override public @NonNull VerifiedAccessToken validateAccessToken(@NonNull JwtAccessTokenValidator validator,@NonNull BearerToken token,@NonNull Deadline deadline) {
    return validator.validate(token,deadline);
   }
   @Override public @NonNull String bearerValue(@NonNull BearerToken token) {return requireNonNull(token).value();}
+		@Override public void proofOrigin(@NonNull URI target, boolean loopback) {
+			DpopTargetUri.fromPublicBaseUri(target, loopback);
+		}
+		@Override public void checkRefresh(@NonNull OAuthClient client, @NonNull RefreshToken token, @NonNull TokenRequestOptions options) { client.checkRefresh(token, options); }
+		@Override public @NonNull List<@NonNull String> familyPolicy(@NonNull OAuthClient client, @NonNull TokenRequestOptions options) {
+			if (options.allowDpopUpgrade()) throw new IllegalArgumentException("Coordinated upgrades require a new grant.");
+			return List.of(client.issuer, client.clientId, client.clientAuthentication.methodName(),
+					client.staticMetadata == null ? "" : client.staticMetadata.getTokenEndpoint().toString(),
+					Boolean.toString(client.requireDpop), Boolean.toString(options.resourcesOverridden()),
+					Boolean.toString(client.clientAuthentication.isUnencodedBasic()));
+		}
+		@Override public @NonNull AccessToken restoreAccess(@NonNull String value, java.time.@NonNull Instant expiry, @Nullable DpopKey key) {
+			DpopProofWriter.requireCredential(value);
+			return new AccessToken(value, key == null ? "Bearer" : "DPoP", expiry, key);
+		}
+		@Override public @NonNull OAuthTokenRequestResult delegated(@NonNull OAuthClient client, @NonNull RefreshToken token, @NonNull TokenRequestOptions options, @NonNull Deadline deadline, OidcTransactionAccess.@NonNull RefreshAdmission admission) {
+			return client.refreshResult(token, options, deadline.boundedBy(client.totalDeadline), admission);
+		}
+		@Override public @NonNull OAuthRevocationResult revoke(@NonNull OAuthClient client, @NonNull String token, @NonNull Deadline deadline, HttpExchange.@NonNull Submission submission) {
+			return client.revokeResult(token, TokenTypeHint.REFRESH_TOKEN, deadline.boundedBy(client.totalDeadline), submission);
+		}
+		@Override public @NonNull BearerTokenResult proofCredential(@NonNull List<@NonNull String> fields, int maximum) {
+			return BearerToken.fromFieldValues(fields, "dpop", maximum);
+		}
+		@Override public OidcTransactionAccess.@NonNull Proof verifyProof(@NonNull String compact, @NonNull String method,
+				@NonNull URI origin, @NonNull String path, boolean loopback, int maximum, @Nullable BearerToken token) {
+			var policy = com.revetsec.internal.jose.JoseHeaderPolicy.fromSettings(maximum,
+					Set.of(com.revetsec.jose.JwsAlgorithm.ES256), Set.of("dpop+jwt"), true);
+			DpopProof proof = DpopProof.fromCompact(compact, policy, token != null);
+			if (!proof.method().equals(method))
+				throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.PROOF_METHOD_MISMATCH);
+			if (!DpopTargetUri.fromPublicBaseUri(origin, loopback).matches(path, proof.uri()))
+				throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.PROOF_URI_MISMATCH);
+			if (token != null && !proof.isForToken(token))
+				throw AccessTokenValidationException.fromReason(AccessTokenValidationException.Reason.PROOF_TOKEN_HASH_MISMATCH);
+			return new OidcTransactionAccess.Proof(proof.keyThumbprint(), proof.replayKey(), proof.issuedAt());
+		}
+		@Override public @NonNull DpopRequestSigner userInfoSigner(@NonNull Clock clock, boolean loopback) {
+			return new DpopRequestSigner(clock, loopback, true);
+		}
+		@Override public @NonNull DpopSignedRequest signUserInfo(@NonNull DpopRequestSigner signer, @NonNull TokenResponse tokens, @NonNull URI endpoint, @NonNull Deadline deadline) {
+			return signer.sign(tokens.getAccessToken(), "GET", endpoint, null, deadline);
+		}
+		@Override public void checkUserInfoToken(@NonNull TokenResponse tokens) {
+			DpopRequestSigner.requireToken(tokens.getAccessToken());
+		}
+		@Override public @NonNull OAuthException userInfoStatusFailure(int status, @Nullable Duration retryAfter, @Nullable DpopResponseResult proof) {
+			String code = proof instanceof DpopResponseResult.NoRetry result && result.nonceRefusal() ? "use_dpop_nonce" : "";
+			return OAuthErrorResponseException.fromResponse(status, code, Optional.ofNullable(retryAfter));
+		}
 		@Override public boolean accessTokenExpired(@NonNull TokenResponse tokens, @NonNull Clock clock) {
 			return tokens.remainingAccessTokenLifetime(clock).map(remaining -> remaining.compareTo(Duration.ZERO) <= 0).orElse(false);
 		}
@@ -118,8 +172,8 @@ public final class OAuthClient {
 			return grant.pollWithProfile(poll, hmac);
 		}
 		@Override public OidcTransactionAccess.@NonNull RefreshCompletion refresh(@NonNull OAuthClient client, @NonNull RefreshToken token,
-				@NonNull TokenRequestOptions options, @NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms) {
-			TokenEndpointPayload payload = client.refreshPayload(token, options, metadata, deadline, hmacAlgorithms);
+				@NonNull TokenRequestOptions options, @NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms, OidcTransactionAccess.@Nullable RefreshAdmission admission) {
+			TokenEndpointPayload payload = client.refreshPayload(token, options, metadata, deadline, hmacAlgorithms, admission);
 			return payload.oidcCompletion();
 		}
 
@@ -140,7 +194,7 @@ public final class OAuthClient {
 			TokenEndpointPayload payload = completion.payload();
 			return new OidcTransactionAccess.Completion(payload.idToken(), payload.accessToken(), payload.tokenType(),
 					completion.code(), requireNonNull(pending.nonce()), pending.maxAge(), pending.acrValues(),
-					() -> payload.toTokenResponse().withApplicationData(pending.getApplicationData()), payload.clientSecret());
+					() -> payload.oidcTokens().withApplicationData(pending.getApplicationData()), payload.clientSecret());
 		}
 	}
 
@@ -148,6 +202,10 @@ public final class OAuthClient {
 		@Override public @NonNull String toString() { return "CodeCompletion{credentials=<redacted>}"; }
 	}
 
+	private final boolean requireDpop;
+	private final @NonNull DpopNonces proofNonces = new DpopNonces(2);
+	private final @Nullable StateSealer dpopKeySealer;
+	private final boolean proofLoopback;
 	private final @NonNull String issuer;
 	private final @Nullable AuthorizationServerMetadata staticMetadata;
 	private final @Nullable AuthorizationServerCache cache;
@@ -186,6 +244,9 @@ public final class OAuthClient {
 		this.exchange = exchange;
 		this.requestTimeout = builder.requestTimeout;
 		this.totalDeadline = builder.totalDeadline;
+		this.requireDpop = builder.requireDpop;
+		this.dpopKeySealer = builder.dpopKeySealer;
+		this.proofLoopback = builder.allowInsecureLoopback;
 		this.clock = builder.clock;
 		this.observer = builder.observer;
         this.resourceSettings = new ResourceSettings(this.issuer, this.staticMetadata, exchange, builder.outboundUriPolicy,
@@ -301,6 +362,7 @@ public final class OAuthClient {
 		if (this.redirectUri == null)
 			throw new IllegalStateException("A redirect URI is required for authorization code flow.");
 		ClientAssertionPreparation.checkActive(deadline);
+		if (this.requireDpop) metadata.requireDpopSupport();
 		URI authorizationEndpoint = metadata.getAuthorizationEndpoint();
 		if (metadata.getCodeChallengeMethodsSupported().isPresent()) {
 			if (!metadata.getCodeChallengeMethodsSupported().orElseThrow().contains("S256"))
@@ -308,6 +370,7 @@ public final class OAuthClient {
 		} else if (this.requirePkceAdvertised) {
 			throw OAuthValidationException.fromReason(OAuthException.Reason.PKCE_UNSUPPORTED);
 		}
+		DpopKey grantKey = newProofKey();
 		String state = randomBase64Url();
 		String verifier = randomBase64Url();
 		String nonce = randomBase64Url();
@@ -319,6 +382,7 @@ public final class OAuthClient {
 				.add("state", state).add("code_challenge", challenge).add("code_challenge_method", "S256");
 		if (!requestedScopes.isEmpty()) query.add("scope", String.join(" ", new TreeSet<>(requestedScopes)));
 		query.resources(requestedResources);
+		if (grantKey != null) query.add("dpop_jkt", grantKey.getThumbprint());
 		if (kind.equals("oidc")) {
 			query.add("nonce", nonce);
 			if (maxAge != null) query.add("max_age", Long.toString(maxAge.toSeconds()));
@@ -349,7 +413,7 @@ public final class OAuthClient {
 		if (usePar) {
 			URI endpoint = metadata.getPushedAuthorizationRequestEndpoint().orElseThrow(() ->
 					OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID));
-			pushed = pushAuthorizationRequest(metadata, endpoint, query, deadline);
+			pushed = pushAuthorizationRequest(metadata, endpoint, query, deadline, grantKey);
 			uri = new OAuthRequestWriter().add("client_id", this.clientId).add("request_uri", pushed.requestUri()).appendTo(authorizationEndpoint);
 		} else {
 			uri = query.appendTo(authorizationEndpoint);
@@ -366,7 +430,8 @@ public final class OAuthClient {
 				expiresAt, options.getApplicationData(),
 				this.issuerParameterPolicy == IssuerParameterPolicy.REQUIRED
 						|| metadata.isAuthorizationResponseIssuerSupported(), authorizationEndpoint,
-				metadata.getTokenEndpoint(), maxAge, acrValues, options.getPrompt().orElse(null));
+				metadata.getTokenEndpoint(), maxAge, acrValues, options.getPrompt().orElse(null),
+				grantKey == null ? null : grantKey.sealPending(requireNonNull(this.dpopKeySealer), state, this.pendingAuthorizationLifetime));
 		URI safe = AuthorizationServerCache.reduced(authorizationEndpoint);
 		ObserverDispatch.dispatch(this.observer, observer -> observer.didBeginAuthorization(safe));
 		ClientAssertionPreparation.checkActive(deadline);
@@ -430,7 +495,7 @@ public final class OAuthClient {
 		PendingAuthorization pending;
 		try {
 			pending = PendingAuthorizationResolver.resolve(source, response.getState().orElse(""), this.clock, deadline);
-			if (!pending.kind().equals(kind))
+			if (!pending.kind().equals(kind) || (pending.sealedKey() != null && !this.requireDpop))
 				throw OAuthValidationException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_INVALID);
 			if (!pending.getClientId().equals(this.clientId))
 				throw OAuthValidationException.fromReason(OAuthException.Reason.CLIENT_MISMATCH);
@@ -452,6 +517,19 @@ public final class OAuthClient {
 		return pending;
 	}
 
+	@Nullable DpopKey newProofKey() {
+		return this.requireDpop ? DpopKey.generate(secureRandom()) : null;
+	}
+
+	private @Nullable DpopKey redemptionKey(@NonNull PendingAuthorization pending) {
+		String sealed = pending.sealedKey();
+		if (sealed == null) return newProofKey();
+		if (this.requireDpop && this.dpopKeySealer != null
+				&& DpopKey.openPending(sealed, this.dpopKeySealer, pending.state()) instanceof DpopKeyParseResult.Succeeded restored)
+			return restored.getKey();
+		throw OAuthValidationException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_INVALID);
+	}
+
 	private @NonNull CodeCompletion exchangeCode(@NonNull AuthorizationResponse response, @NonNull PendingAuthorization pending,
 			@NonNull Function<@NonNull Deadline, @NonNull AuthorizationServerMetadata> metadataSupplier,
 			@NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms) {
@@ -466,7 +544,7 @@ public final class OAuthClient {
 		OAuthRequestWriter form = new OAuthRequestWriter().add("grant_type", "authorization_code")
 				.add("code", code).add("redirect_uri", pending.getRedirectUri().toString())
 				.add("code_verifier", pending.verifier()).resources(pending.resources());
-		return new CodeCompletion(tokenPayloadRequest(metadata, form, pending.getRequestedScopes(), deadline, hmacAlgorithms, null), code);
+		return new CodeCompletion(tokenPayloadRequest(metadata, form, pending.getRequestedScopes(), deadline, hmacAlgorithms, null, null, redemptionKey(pending), null), code);
 	}
 
 	/**
@@ -480,7 +558,7 @@ public final class OAuthClient {
 	 */
 	@CheckReturnValue
 	public @NonNull DeviceAuthorizationResult beginDeviceAuthorizationResult(@NonNull TokenRequestOptions options) {
-		requireNonNull(options);
+		rejectUpgrade(options);
 		if (options.getAdditionalParameters().containsKey("device_code"))
 			throw new IllegalArgumentException("device_code is reserved for device token polling.");
 		Set<String> requestedScopes = options.getScopes().orElse(this.scopes);
@@ -494,6 +572,7 @@ public final class OAuthClient {
 	private @NonNull DeviceAuthorizationResult beginDevice(@NonNull TokenRequestOptions options, @NonNull AuthorizationServerMetadata metadata,
 			@NonNull Deadline deadline) {
 		Set<String> requestedScopes = options.getScopes().orElse(this.scopes);
+		if (this.requireDpop) metadata.requireDpopSupport();
 		URI endpoint = metadata.getDeviceAuthorizationEndpoint().orElseThrow(() ->
 				new IllegalStateException("The authorization server has no device authorization endpoint."));
 		Map<String, String> headers = new HashMap<>();
@@ -540,7 +619,7 @@ public final class OAuthClient {
 
 	@NonNull TokenEndpointPayload pollDevicePayload(@NonNull AuthorizationServerMetadata metadata, @NonNull String deviceCode,
 			@NonNull Set<@NonNull String> scopes, @NonNull Deadline deadline, HttpExchange.@NonNull Submission submission,
-			OidcTransactionAccess.@Nullable DevicePoll oidc, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmac) {
+			@NonNull DeviceAuthorization device, OidcTransactionAccess.@Nullable DevicePoll oidc, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmac) {
 		AuthorizationServerMetadata current = oidc == null ? assertionMetadata(deadline, OAuthEndpoint.TOKEN) : oidc.metadata(deadline);
 		if (!current.getTokenEndpoint().toString().equals(metadata.getTokenEndpoint().toString())
 				|| !current.getDeviceAuthorizationEndpoint().map(URI::toString)
@@ -548,13 +627,13 @@ public final class OAuthClient {
 			throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_ENDPOINT_DRIFT);
 		OAuthRequestWriter form = new OAuthRequestWriter().add("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
 				.add("device_code", deviceCode);
-		return tokenPayloadRequest(current, form, scopes, deadline, hmac, submission);
+		return tokenPayloadRequest(current, form, scopes, deadline, hmac, submission, null, device.grantKey(), device);
 	}
 
 	/**
 	 * Requests one client-credentials token and returns issued tokens or a fixed endpoint client rejection.
 	 * A public client cannot use this grant. Transport, metadata, malformed responses and transient endpoint
-	 * failures remain exceptions. No request is automatically retried.
+	 * failures remain exceptions. Only a valid DPoP nonce challenge permits one resubmission within the original deadline.
 	 * @param options scope, resource and safe additional form options
 	 * @return the token-request outcome
 	 * @since 1.0.0
@@ -574,9 +653,9 @@ public final class OAuthClient {
 	}
 
 	/**
-	 * Sends one refresh POST and returns issued tokens or a fixed endpoint client rejection. The caller restricts
+	 * Requests a refresh and returns issued tokens or a fixed endpoint client rejection. The caller restricts
 	 * scopes to the original grant and retains the old refresh token when no replacement is returned. Transport,
-	 * metadata, malformed responses and transient endpoint failures remain exceptions. No request is retried.
+	 * metadata, malformed responses and transient endpoint failures remain exceptions. Only a valid DPoP nonce challenge permits one resubmission within the original deadline.
 	 * @param refreshToken current refresh credential
 	 * @param options per-request scope and resources
 	 * @return the token-request outcome
@@ -585,8 +664,13 @@ public final class OAuthClient {
 	@CheckReturnValue
 	public @NonNull OAuthTokenRequestResult refreshResult(@NonNull RefreshToken refreshToken,
 			@NonNull TokenRequestOptions options) {
+		return refreshResult(refreshToken, options, Deadline.fromNow(this.totalDeadline), null);
+	}
+
+	private @NonNull OAuthTokenRequestResult refreshResult(@NonNull RefreshToken refreshToken, @NonNull TokenRequestOptions options,
+			@NonNull Deadline deadline, OidcTransactionAccess.@Nullable RefreshAdmission admission) {
 		try {
-			return OAuthTokenRequestResult.fromTokens(refreshTokens(refreshToken, options));
+			return OAuthTokenRequestResult.fromTokens(refreshTokens(refreshToken, options, deadline, admission));
 		} catch (OAuthErrorResponseException failure) {
 			if (!isEndpointRejection(failure)) throw failure;
 			return OAuthTokenRequestResult.fromEndpoint(failure);
@@ -604,8 +688,12 @@ public final class OAuthClient {
 	 */
 	@CheckReturnValue
 	public @NonNull OAuthRevocationResult revokeResult(@NonNull String token, @NonNull TokenTypeHint hint) {
+		return revokeResult(token, hint, Deadline.fromNow(this.totalDeadline), null);
+	}
+
+	private @NonNull OAuthRevocationResult revokeResult(@NonNull String token, @NonNull TokenTypeHint hint, @NonNull Deadline deadline, HttpExchange.@Nullable Submission submission) {
 		try {
-			revokeToken(token, hint);
+			revokeToken(token, hint, deadline, submission);
 			return OAuthRevocationResult.fromSuccess();
 		} catch (OAuthErrorResponseException failure) {
 			if (!isEndpointRejection(failure)) throw failure;
@@ -623,7 +711,7 @@ public final class OAuthClient {
 	 * is meant to accept it. Revetsec does not compare them. The client's own scopes and resources are not applied: only
 	 * what {@code options} names is requested. The server may accept an assertion once, so after
 	 * {@link OAuthEndpointError#INVALID_GRANT} get a new one. Transport, metadata, malformed responses and transient
-	 * endpoint failures remain exceptions. No request is automatically retried.
+	 * endpoint failures remain exceptions. Only a valid DPoP nonce challenge permits one resubmission within the original deadline.
 	 *
 	 * @param assertion the token to present; its type is not sent
 	 * @param options scope, resource and safe additional form options
@@ -655,8 +743,8 @@ public final class OAuthClient {
 	 * <p>
 	 * The issued token is released only when the server reports exactly the requested type, or an access token when none
 	 * was requested. The client's own scopes and resources are not applied: only what {@code options} names is requested.
-	 * Transport, metadata, malformed responses and transient endpoint failures remain exceptions. No request is
-	 * automatically retried, and nothing is cached. If you cache an issued token, the key must cover the complete subject
+	 * Transport, metadata, malformed responses and transient endpoint failures remain exceptions. Nothing is cached.
+	 * Only a valid DPoP nonce challenge permits one resubmission within the original deadline. If you cache an issued token, the key must cover the complete subject
 	 * token and every target and scope, never only the user.
 	 *
 	 * @param request the tokens, requested type and audiences
@@ -686,6 +774,7 @@ public final class OAuthClient {
 	/** Sends a grant built from a presented token. The client's scopes and resources describe its own sign-in, so they stay out. */
 	private @NonNull TokenEndpointPayload presentedTokenRequest(@NonNull OAuthRequestWriter form, @NonNull TokenRequestOptions options,
 			@Nullable SecurityTokenType issuedTokenType) {
+		rejectUpgrade(options);
 		if (this.clientAuthentication.isPublicClient())
 			throw new IllegalStateException("A public client cannot present another party's token.");
 		Deadline deadline = Deadline.fromNow(this.totalDeadline);
@@ -709,7 +798,7 @@ public final class OAuthClient {
 	 * @since 1.0.0
 	 */
 	private @NonNull TokenResponse requestClientCredentialsTokens(@NonNull TokenRequestOptions options, @NonNull Deadline deadline) {
-		requireNonNull(options);
+		rejectUpgrade(options);
 		if (!supportsClientCredentials())
 			throw new IllegalStateException("A public client cannot request client credentials.");
 		AuthorizationServerMetadata metadata = assertionMetadata(deadline, OAuthEndpoint.TOKEN);
@@ -722,7 +811,7 @@ public final class OAuthClient {
 	}
 
 	/**
-	 * Sends one refresh POST, with no automatic retry. The caller sends only scopes within the original grant; an
+	 * Requests a refresh. Only a valid DPoP nonce challenge permits one resubmission within the original deadline. The caller sends only scopes within the original grant; an
 	 * absent scope option remains absent. If the response omits a replacement refresh token, retain the old one.
 	 *
 	 * @param refreshToken the current refresh token
@@ -730,27 +819,39 @@ public final class OAuthClient {
 	 * @return raw token response
 	 * @since 1.0.0
 	 */
-	private @NonNull TokenResponse refreshTokens(@NonNull RefreshToken refreshToken, @NonNull TokenRequestOptions options) {
-		requireNonNull(refreshToken);
-		requireNonNull(options);
-		Deadline deadline = Deadline.fromNow(this.totalDeadline);
+	private @NonNull TokenResponse refreshTokens(@NonNull RefreshToken refreshToken, @NonNull TokenRequestOptions options,
+			@NonNull Deadline deadline, OidcTransactionAccess.@Nullable RefreshAdmission admission) {
+		checkRefresh(refreshToken, options);
 		AuthorizationServerMetadata metadata = assertionMetadata(deadline, OAuthEndpoint.TOKEN);
-		return refreshPayload(refreshToken, options, metadata, deadline).toTokenResponse();
+		return refreshPayload(refreshToken, options, metadata, deadline, Set.of(), admission).toTokenResponse();
+	}
+
+	private static void rejectUpgrade(@NonNull TokenRequestOptions options) {
+		if (options.allowDpopUpgrade()) throw new IllegalArgumentException("DPoP upgrade requires an unbound public refresh grant.");
+	}
+
+	private void checkRefresh(@NonNull RefreshToken refreshToken, @NonNull TokenRequestOptions options) {
+		requireNonNull(options);
+		DpopKey key = refreshToken.getDpopKey().orElse(null);
+		if (key != null && !this.requireDpop)
+			throw new IllegalArgumentException("A bound refresh token requires an enabled DPoP client.");
+		if (this.requireDpop && key == null && this.clientAuthentication.isPublicClient() && !options.allowDpopUpgrade())
+			throw new IllegalArgumentException("A public client requires a key or an explicit grant upgrade.");
+		if (key != null || !this.requireDpop || !this.clientAuthentication.isPublicClient()) rejectUpgrade(options);
 	}
 
 	private @NonNull TokenEndpointPayload refreshPayload(@NonNull RefreshToken refreshToken, @NonNull TokenRequestOptions options,
-			@NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline) {
-		return refreshPayload(refreshToken, options, metadata, deadline, Set.of());
-	}
-	private @NonNull TokenEndpointPayload refreshPayload(@NonNull RefreshToken refreshToken, @NonNull TokenRequestOptions options,
-			@NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms) {
+			@NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms,
+			OidcTransactionAccess.@Nullable RefreshAdmission admission) {
 		OAuthRequestWriter form = new OAuthRequestWriter().add("grant_type", "refresh_token")
 				.add("refresh_token", refreshToken.getValue());
 		options.getScopes().ifPresent(scopes -> {
 			if (!scopes.isEmpty()) form.add("scope", String.join(" ", new TreeSet<>(scopes)));
 		});
 		form.resources(options.getResources()).addAll(options.getAdditionalParameters());
-		return tokenPayloadRequest(metadata, form, options.getScopes().orElse(null), deadline, hmacAlgorithms, null);
+		DpopKey key = refreshToken.getDpopKey().orElse(null);
+		return tokenPayloadRequest(metadata, form, options.getScopes().orElse(null), deadline, hmacAlgorithms, admission, null,
+				key == null ? newProofKey() : key, null);
 	}
 
 	/**
@@ -760,10 +861,9 @@ public final class OAuthClient {
 	 * @param hint its type hint
 	 * @since 1.0.0
 	 */
-	private void revokeToken(@NonNull String token, @NonNull TokenTypeHint hint) {
+	private void revokeToken(@NonNull String token, @NonNull TokenTypeHint hint, @NonNull Deadline deadline, HttpExchange.@Nullable Submission submission) {
 		if (requireNonNull(token).isEmpty()) throw new IllegalArgumentException("A token must not be empty.");
 		requireNonNull(hint);
-		Deadline deadline = Deadline.fromNow(this.totalDeadline);
 		AuthorizationServerMetadata metadata = assertionMetadata(deadline, OAuthEndpoint.REVOCATION);
 		URI endpoint = metadata.getRevocationEndpoint().orElseThrow(() ->
 				new IllegalStateException("The authorization server has no revocation endpoint."));
@@ -779,28 +879,16 @@ public final class OAuthClient {
 		OAuthRequestWriter form = new OAuthRequestWriter().add("token", token)
 				.add("token_type_hint", hint.wireValue()).addAll(authentication);
 		RawResponse response = send(endpoint, OAuthEndpoint.REVOCATION, ResponseProfile.REVOCATION,
-				form.body(), headers, deadline, assertion, null, null);
+				form.body(), headers, deadline, assertion, submission, null);
 		if (response.status() != 200)
 			throw TokenResponseParser.error(response, () -> OAuthClock.read(this.clock));
 	}
 
 	private @NonNull PushedAuthorizationResponse pushAuthorizationRequest(@NonNull AuthorizationServerMetadata metadata, @NonNull URI endpoint,
-			@NonNull OAuthRequestWriter form, @NonNull Deadline deadline) {
-		Map<String, String> headers = new HashMap<>();
-		Map<String, String> authentication = new HashMap<>();
-		ClientAssertion assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
-				metadata.getTokenEndpointAuthMethodsSupported().orElse(null), metadata.getTokenEndpointAuthSigningAlgValuesSupported().orElse(null),
-				metadata.getTokenEndpoint()), OAuthEndpoint.PUSHED_AUTHORIZATION, deadline, this.observer);
-		if (assertion == null) this.clientAuthentication.apply(this.clientId, headers, authentication);
-		else addAssertion(authentication, assertion);
-		// The authorization request already identifies the client, including when authenticating with Basic.
-		authentication.remove("client_id");
-		form.addAll(authentication);
-		if (this.clientAuthentication.isUnencodedBasic())
-			ObserverDispatch.dispatch(this.observer, OAuthObserver::didUseUnencodedBasic);
-		RequestStart start = new RequestStart();
-		RawResponse response = send(endpoint, OAuthEndpoint.PUSHED_AUTHORIZATION, ResponseProfile.TOKEN,
-				form.body(), headers, deadline, assertion, null, start);
+			@NonNull OAuthRequestWriter form, @NonNull Deadline deadline, @Nullable DpopKey key) {
+		PostResult post = authenticatedPost(metadata, endpoint, OAuthEndpoint.PUSHED_AUTHORIZATION, form, deadline, Set.of(), null, key, null);
+		RawResponse response = post.response();
+		RequestStart start = post.start();
 		try {
 			if (!response.isSuccessful()) throw TokenResponseParser.error(response, () -> OAuthClock.read(this.clock));
 			PushedAuthorizationResponse pushed = PushedAuthorizationResponse.parse(response, start.nanos);
@@ -827,31 +915,85 @@ public final class OAuthClient {
 	private @NonNull TokenEndpointPayload tokenPayloadRequest(@NonNull AuthorizationServerMetadata metadata, @NonNull OAuthRequestWriter form,
 			@Nullable Set<@NonNull String> requestedScopes, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms,
 			HttpExchange.@Nullable Submission submission, @Nullable SecurityTokenType issuedTokenType) {
+		return tokenPayloadRequest(metadata, form, requestedScopes, deadline, hmacAlgorithms, submission, issuedTokenType, newProofKey(), null);
+	}
+
+	private @NonNull TokenEndpointPayload tokenPayloadRequest(@NonNull AuthorizationServerMetadata metadata, @NonNull OAuthRequestWriter form,
+			@Nullable Set<@NonNull String> requestedScopes, @NonNull Deadline deadline, @NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmacAlgorithms,
+			HttpExchange.@Nullable Submission submission, @Nullable SecurityTokenType issuedTokenType, @Nullable DpopKey key,
+			@Nullable DeviceAuthorization device) {
 		URI endpoint = metadata.getTokenEndpoint();
-		Map<String, String> headers = new HashMap<>();
-		Map<String, String> authentication = new HashMap<>();
-		ClientAssertion assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
-				metadata.getTokenEndpointAuthMethodsSupported().orElse(null), metadata.getTokenEndpointAuthSigningAlgValuesSupported().orElse(null),
-				metadata.getTokenEndpoint()), OAuthEndpoint.TOKEN, deadline, this.observer);
-		String secret;
-		if (assertion == null) secret = this.clientAuthentication.applyForOidc(this.clientId, headers, authentication, hmacAlgorithms);
-		else { addAssertion(authentication, assertion); secret = null; }
-		if (this.clientAuthentication.isUnencodedBasic())
-			ObserverDispatch.dispatch(this.observer, OAuthObserver::didUseUnencodedBasic);
-		form.addAll(authentication);
-		RequestStart start = new RequestStart();
-		RawResponse response = send(endpoint, OAuthEndpoint.TOKEN, ResponseProfile.TOKEN,
-				form.body(), headers, deadline, assertion, submission, start);
+		PostResult post = authenticatedPost(metadata, endpoint, OAuthEndpoint.TOKEN, form, deadline, hmacAlgorithms, submission, key, device);
+		RequestStart start = post.start();
+		RawResponse response = post.response();
 		try {
 			TokenEndpointPayload payload = TokenResponseParser.parsePayload(response, requireNonNull(start.instant), start.nanos,
 					requestedScopes, () -> OAuthClock.read(this.clock));
 			if (issuedTokenType != null) payload.requireIssuedTokenType(issuedTokenType);
-			return payload.withClientSecret(hmacAlgorithms.isEmpty() ? null : secret);
+			return payload.withKey(key).withClientSecret(hmacAlgorithms.isEmpty() ? null : post.secret());
 		} catch (OAuthException failure) {
 			URI safe = AuthorizationServerCache.reduced(endpoint);
 			ObserverDispatch.dispatch(this.observer, observer -> observer.didFailEndpoint(
 					OAuthEndpoint.TOKEN, safe, failure, response.elapsed()));
 			throw failure;
+		}
+	}
+
+	@NotThreadSafe
+	private record PostResult(@NonNull RawResponse response, @NonNull RequestStart start, @Nullable String secret) {
+		@Override public @NonNull String toString() { return "PostResult{<redacted>}"; }
+	}
+
+	/** Each send starts with the original ordered grant fields, including repeated resource indicators. */
+	private @NonNull PostResult authenticatedPost(@NonNull AuthorizationServerMetadata metadata, @NonNull URI endpoint,
+			@NonNull OAuthEndpoint kind, @NonNull OAuthRequestWriter grant, @NonNull Deadline deadline,
+			@NonNull Set<com.revetsec.jose.@NonNull JwsAlgorithm> hmac, HttpExchange.@Nullable Submission submission,
+			@Nullable DpopKey key, @Nullable DeviceAuthorization device) {
+		String scope = "";
+		String nonce = null;
+		if (key != null) {
+			metadata.requireDpopSupport();
+			this.proofNonces.select(metadata.getTokenEndpoint(), metadata.getPushedAuthorizationRequestEndpoint().orElse(null));
+			scope = DpopProofWriter.origin(endpoint);
+			nonce = device == null ? null : device.nextNonce();
+			if (nonce == null) nonce = this.proofNonces.lookup(scope);
+		}
+		for (int sendNumber = 1; ; sendNumber++) {
+			ClientAssertionPreparation.checkActive(deadline);
+			Map<String, String> headers = new HashMap<>();
+			Map<String, String> authentication = new HashMap<>();
+			ClientAssertion assertion = prepareAuthentication(new ResourceServerMetadata(this.issuer, endpoint,
+					metadata.getTokenEndpointAuthMethodsSupported().orElse(null), metadata.getTokenEndpointAuthSigningAlgValuesSupported().orElse(null),
+					metadata.getTokenEndpoint()), kind, deadline, this.observer);
+			String secret = null;
+			if (assertion != null) addAssertion(authentication, assertion);
+			else if (kind == OAuthEndpoint.TOKEN)
+				secret = this.clientAuthentication.applyForOidc(this.clientId, headers, authentication, hmac);
+			else this.clientAuthentication.apply(this.clientId, headers, authentication);
+			if (kind == OAuthEndpoint.PUSHED_AUTHORIZATION) authentication.remove("client_id");
+			if (this.clientAuthentication.isUnencodedBasic())
+				ObserverDispatch.dispatch(this.observer, OAuthObserver::didUseUnencodedBasic);
+			String body = grant.copy().addAll(authentication).body();
+			if (submission instanceof OidcTransactionAccess.RefreshAdmission admission) {
+				admission.admit();
+				ClientAssertionPreparation.checkActive(deadline);
+			}
+			if (key != null) headers.put("DPoP", DpopProofWriter.write(key, "POST", endpoint, this.proofLoopback,
+					nonce, null, null, this.clock, secureRandom(), deadline));
+			RequestStart start = new RequestStart();
+			RawResponse response = send(endpoint, kind, ResponseProfile.TOKEN, body, headers, deadline, assertion, submission, start);
+			if (key != null) {
+				String received = this.proofNonces.accept(scope, response.headers().map());
+				if (sendNumber == 1 && received != null && !received.equals(nonce)
+						&& TokenResponseParser.explicitNonceRefusal(response)) {
+					if (device != null) device.deferNonce(received);
+					else {
+						nonce = received;
+						continue;
+					}
+				}
+			}
+			return new PostResult(response, start, secret);
 		}
 	}
 
@@ -1071,6 +1213,29 @@ public final class OAuthClient {
 		private @NonNull Duration totalDeadline = Limits.TOTAL_DEADLINE.getDefaultDuration();
 		private @NonNull Clock clock = Clock.systemUTC();
 		private @NonNull OAuthObserver observer = OAuthObserver.disabledInstance();
+		private boolean requireDpop;
+		private @Nullable StateSealer dpopKeySealer;
+
+		/** Requires ES256 proofs and DPoP access tokens. Browser flows need a key sealer.
+		 * @param value true to require proofs, null or false to disable
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder requireDpop(@Nullable Boolean value) {
+			this.requireDpop = Boolean.TRUE.equals(value);
+			return this;
+		}
+
+		/** Protects pending grant keys in both browser storage modes.
+		 * @param value trusted sealer, or null to clear
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder dpopKeySealer(@Nullable StateSealer value) {
+			this.dpopKeySealer = value;
+			return this;
+		}
+
 		private boolean allowInsecureLoopback;
 		private boolean acknowledgeUnpatchedRuntime;
 		private @NonNull Duration minimumTimeToLive = Limits.DISCOVERY_MINIMUM_TIME_TO_LIVE.getDefaultDuration();
@@ -1349,6 +1514,8 @@ public final class OAuthClient {
 		 * @since 1.0.0
 		 */
 		public @NonNull OAuthClient build() {
+			if (this.requireDpop && this.redirectUri != null && this.dpopKeySealer == null)
+				throw new IllegalStateException("Browser DPoP requires a pending key sealer.");
 			return build(Runtime.version());
 		}
 

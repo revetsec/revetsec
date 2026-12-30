@@ -522,6 +522,9 @@ final class ContractMetaTests {
 		// INV-O13: the stub validators, oauth/DpopAccessTokenValidator.java and oauth/DpopProof.java do the same unreported.
 		expect(expected, "dpop-bound-token-caller", DPOP_CALLER_FIXTURE, 33, 34, 35);
 		expect(expected, "dpop-confirmation-release", DPOP_CALLER_FIXTURE, 36, 37, 38);
+		expect(expected, "issuer-status-caller", DPOP_CALLER_FIXTURE, 41);
+		expect(expected, "issuer-proof-caller", DPOP_CALLER_FIXTURE, 42);
+		expect(expected, "issuer-proof-bridge", DPOP_CALLER_FIXTURE, 43);
 		expect(expected, "embedded-key-verification", DPOP_CALLER_FIXTURE, 39, 40);
 		expected.addAll(List.of(
 				MUTABLE_STATIC_ALLOWLIST + " entry \"com.revetsec.MutableStaticFixture$LookupTable#VALUES\"",

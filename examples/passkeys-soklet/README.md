@@ -186,3 +186,29 @@ but keeps AAGUID and backup display fields in an application-owned row populated
 after successful authentication. Those rows are volatile in this disposable example. A deployed application stores
 them durably with its own credential labels and timestamps. AAGUID is display-only under none attestation and never
 participates in admission or authorization.
+
+## Optional passkey updates
+
+Use a disposable account, profile and RP. A provider can permanently remove credentials omitted from a
+[WebAuthn signal](https://www.w3.org/TR/webauthn-3/#sctn-signal-methods). This demonstration stays off
+until you select the checkbox on a signed-in page. Use the review button for the accepted set or the
+details button for the registration profile. Removing a credential in this mode also requests an update.
+Missing browser methods, exceptions and rejected promises leave the server result alone.
+
+Only the single-process account can make the completeness check here. A second authenticated read
+must agree with the first on the browser session, account generation, RP, exact registration handle,
+list revision and all IDs, including those without display metadata. A local change or a message from
+another tab cancels pending work. The app skips updates without cross-tab invalidation and skips empty
+accepted lists. If the complete-list method is missing it can report one deletion confirmed in this
+session. Never infer a deletion from a failed sign-in, password reset or account suspension.
+
+A change just after the final check can still race the browser. A request does not prove what a
+provider stored. The HTTPS virtual check exercises feature absence, registers two disposable credentials,
+removes one, counts complete-list calls on supporting Chrome and signs in with the remaining credential.
+This check never sends signals to a physical key or the injected multi-process store.
+
+## Review credentials on a device
+
+Sign in to the in-memory example using disposable credentials. Register at least two and opt in to credential signals in the signed-in view. Review the list, update the account details, then remove one passkey and try the other. A browser can decline or ignore a signal.
+
+Only send a complete, nonempty accepted list for the current account after consistent reads. Skip unavailable APIs and stale results. When reporting a confirmed single removal, send only its ID if a complete list cannot be established and the removal is still current. No signal grants access or changes the server's authoritative record. Keep the page private and decline reconciliation for multi-process stores without a consistent snapshot.

@@ -1,7 +1,7 @@
 # Google and Apple ID tokens handed to a backend
 
 This unpublished Java 17 application recipe implements the shared Google and Apple
-backend-token behavior using public `JwtValidator` and JWKS APIs. It supplies a bounded application
+backend-token behavior using the public [`BackendIdTokenValidator`](../../src/main/java/com/revetsec/oidc/BackendIdTokenValidator.java) profiles in core 1.3.0. It supplies a bounded application
 handler, one-use login state, local session rotation and explicit account and
 authorization callbacks. A valid ID token reaches those callbacks after the
 provider and request checks; it does not create an account or grant application
@@ -19,7 +19,7 @@ implementation for the [Soklet carrier](../provider-backend-tokens-soklet/README
 [javax](https://github.com/revetsec/revetsec-servlet-javax/blob/main/docs/provider-tokens.md) recipe sources.
 Those Soklet and Servlet recipes have their own verification and profile limits. This directory adds no
 native SDK or hosted-provider qualification; the Soklet carrier needs its declared trusted HTTPS/query-free edge.
-The source is application code and adds no core API or standalone ID-token product.
+Core verifies the provider token. The example owns the one-use attempt, HTTP handling, account lookup and local session.
 
 ## Wire the application boundary
 

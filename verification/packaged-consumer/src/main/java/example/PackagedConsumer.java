@@ -71,6 +71,27 @@ import com.revetsec.oauth.server.OAuthIdentityAssertionContext;
 import com.revetsec.oauth.server.OAuthIdentityAssertionIssuer;
 import com.revetsec.oauth.server.OAuthIdentityAssertionIssuerHint;
 import com.revetsec.oauth.server.OAuthIdentityAssertionPolicy;
+import com.revetsec.oauth.DpopKey;
+import com.revetsec.oauth.DpopKeyParseResult;
+import com.revetsec.oauth.DpopRequestSigner;
+import com.revetsec.oauth.DpopResponseResult;
+import com.revetsec.oauth.DpopSignedRequest;
+import com.revetsec.oauth.ProtectedResourceDocument;
+import com.revetsec.oauth.ProtectedResourceDocumentParseResult;
+import com.revetsec.oauth.ResourceChallenge;
+import com.revetsec.oauth.ResourceChallengeParseResult;
+import com.revetsec.oauth.ResourceDiscoveryOptions;
+import com.revetsec.oauth.StepUpRequirements;
+import com.revetsec.oauth.server.OAuthIssuerCallerResult;
+import com.revetsec.oauth.server.OAuthIssuerDpopPolicy;
+import com.revetsec.oidc.BackendIdTokenResult;
+import com.revetsec.oidc.BackendIdTokenValidator;
+import com.revetsec.oidc.BackendIdentity;
+import com.revetsec.oidc.DelegatedRefreshCleanupStore;
+import com.revetsec.oidc.DelegatedRefreshCoordinator;
+import com.revetsec.oidc.DelegatedRefreshResult;
+import com.revetsec.oidc.DelegatedRefreshSeedResult;
+import com.revetsec.oidc.DelegatedRefreshStore;
 import com.revetsec.oauth.AccessTokenValidator;
 import com.revetsec.oauth.JwtAccessTokenValidator;
 import com.revetsec.oauth.TokenIntrospectionClient;
@@ -832,6 +853,19 @@ public final class PackagedConsumer {
 			PublishedJwk.class, PublishedJwk.Builder.class, UnsupportedJoseFeatureException.class
 		});
 		exerciseExportedTypes("com.revetsec.oauth", new Class<?>[] {
+			DpopKey.class, DpopKeyParseResult.class,
+			DpopKeyParseResult.Rejected.class, DpopKeyParseResult.Succeeded.class,
+			DpopRequestSigner.class, DpopResponseResult.class,
+			DpopResponseResult.NoRetry.class, DpopResponseResult.Reason.class,
+			DpopResponseResult.Rejected.class, DpopResponseResult.RetryPrepared.class,
+			DpopSignedRequest.class, ProtectedResourceDocument.class,
+			ProtectedResourceDocumentParseResult.class, ProtectedResourceDocumentParseResult.Reason.class,
+			ProtectedResourceDocumentParseResult.Rejected.class, ProtectedResourceDocumentParseResult.Succeeded.class,
+			ResourceChallenge.class, ResourceChallenge.Scheme.class,
+			ResourceChallengeParseResult.class, ResourceChallengeParseResult.Reason.class,
+			ResourceChallengeParseResult.Rejected.class, ResourceChallengeParseResult.Succeeded.class,
+			ResourceDiscoveryOptions.class, ResourceDiscoveryOptions.Builder.class,
+			StepUpRequirements.class, StepUpRequirements.Builder.class,
 			AccessTokenAcquisitionResult.class, AccessTokenAcquisitionResult.Succeeded.class,
 			AccessTokenAcquisitionResult.Rejected.class, AccessTokenValidationResult.RejectedEndpoint.class,
 			AuthorizationCompletionResult.RejectedAuthorizationError.class,
@@ -856,6 +890,24 @@ public final class PackagedConsumer {
 			DeviceTokenPollResult.Reason.class, DeviceTokenPollResult.RetryReason.class, PendingAuthorizationSaveResult.class
 		});
 		exerciseExportedTypes("com.revetsec.oidc", new Class<?>[] {
+			BackendIdTokenResult.class, BackendIdTokenResult.Reason.class,
+			BackendIdTokenResult.Rejected.class, BackendIdTokenResult.Succeeded.class,
+			BackendIdTokenValidator.class, BackendIdTokenValidator.AppleBuilder.class,
+			BackendIdTokenValidator.GoogleBuilder.class, BackendIdentity.class,
+			BackendIdentity.Provider.class, DelegatedRefreshCleanupStore.class,
+			DelegatedRefreshCleanupStore.Status.class, DelegatedRefreshCoordinator.class,
+			DelegatedRefreshCoordinator.Builder.class, DelegatedRefreshCoordinator.ResealStatus.class,
+			DelegatedRefreshResult.class, DelegatedRefreshResult.InProgress.class,
+			DelegatedRefreshResult.Ready.class, DelegatedRefreshResult.Reason.class,
+			DelegatedRefreshResult.ReauthenticationRequired.class, DelegatedRefreshResult.RecoveryRequired.class,
+			DelegatedRefreshResult.Unavailable.class, DelegatedRefreshSeedResult.class,
+			DelegatedRefreshSeedResult.Prepared.class, DelegatedRefreshSeedResult.Reason.class,
+			DelegatedRefreshSeedResult.Rejected.class, DelegatedRefreshStore.class,
+			DelegatedRefreshStore.Change.class, DelegatedRefreshStore.ChangeStatus.class,
+			DelegatedRefreshStore.ReadResult.class, DelegatedRefreshStore.ReadResult.Closed.class,
+			DelegatedRefreshStore.ReadResult.Found.class, DelegatedRefreshStore.ReadResult.Invalid.class,
+			DelegatedRefreshStore.ReadResult.Missing.class, DelegatedRefreshStore.ReadResult.Unavailable.class,
+			DelegatedRefreshStore.Snapshot.class, DelegatedRefreshStore.Snapshot.Builder.class,
 			OidcAuthenticationResult.RejectedAuthorizationError.class, OidcAuthenticationResult.RejectedEndpoint.class,
 			OidcDeviceAuthentication.class, OidcDeviceAuthenticationStartResult.class, OidcDeviceAuthenticationStartResult.Started.class,
 			OidcDeviceAuthenticationStartResult.Expired.class, OidcDeviceAuthenticationStartResult.Rejected.class,
@@ -929,18 +981,78 @@ public final class PackagedConsumer {
 			WebAuthnCredentialImportResult.Rejected.class, WebAuthnCredentialImportResult.Unavailable.class,
 			WebAuthnCredentialImportResult.Indeterminate.class, WebAuthnCredentialImportResult.ReconciliationRequired.class
 		});
+		var requirements = StepUpRequirements.builder().acrValues(List.of("strong")).maxAge(Duration.ofSeconds(90)).build();
+		var parsed = ResourceChallenge.fromHeaderValuesResult(List.of(
+			"Bearer error=\"insufficient_user_authentication\", acr_values=\"strong\", max_age=\"90\""));
+		require(parsed instanceof ResourceChallengeParseResult.Succeeded success
+			&& success.getChallenges().size() == 1
+			&& success.getChallenges().get(0).getStepUpRequirements().orElseThrow().getAcrValues().equals(requirements.getAcrValues())
+			&& success.getChallenges().get(0).getStepUpRequirements().orElseThrow().getMaxAge().equals(requirements.getMaxAge()),
+			"portable step-up requirements");
+		require(!ResourceDiscoveryOptions.fromDefaults().isInsecureLoopbackAllowed(), "discovery defaults");
+		String resource = "https://resource.example/mcp";
+		String json = "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + ISSUER + "\"]}";
+		require(ProtectedResourceDocument.fromJsonResult(URI.create(resource), json)
+				instanceof ProtectedResourceDocumentParseResult.Succeeded document
+				&& document.getDocument().getAuthorizationServers().equals(List.of(ISSUER)), "exact protected resource");
+		require(ProtectedResourceDocument.fromJsonResult(URI.create(resource + "/"), json)
+				instanceof ProtectedResourceDocumentParseResult.Rejected, "resource binding");
+		require(ResourceChallenge.fromHeaderValuesResult(List.of("Bearer realm=\"unterminated"))
+				instanceof ResourceChallengeParseResult.Rejected, "invalid challenge");
+		var apple = BackendIdTokenValidator.withAppleBundleId("example.consumer").clock(null).build();
+		var google = BackendIdTokenValidator.withGoogleWebClientId("example.consumer").hostedDomain(null).build();
+		for (var verifier : List.of(apple, google))
+			require(verifier.validateResult("é", "one-use", Duration.ofSeconds(1)) instanceof BackendIdTokenResult.Rejected denial
+					&& denial.getReason() == BackendIdTokenResult.Reason.MALFORMED, "local identity refusal");
+		require(DpopRequestSigner.fromDefaults() != null, "proof signer");
 		exerciseRemainingExportedTypes();
 	}
 
 	/** Compile against the recursively nested exported types not exercised elsewhere. */
 	private static void exerciseRemainingExportedTypes() {
 		exerciseExportedTypes("com.revetsec.oauth", new Class<?>[] {
+			DpopKey.class, DpopKeyParseResult.class,
+			DpopKeyParseResult.Rejected.class, DpopKeyParseResult.Succeeded.class,
+			DpopRequestSigner.class, DpopResponseResult.class,
+			DpopResponseResult.NoRetry.class, DpopResponseResult.Reason.class,
+			DpopResponseResult.Rejected.class, DpopResponseResult.RetryPrepared.class,
+			DpopSignedRequest.class, ProtectedResourceDocument.class,
+			ProtectedResourceDocumentParseResult.class, ProtectedResourceDocumentParseResult.Reason.class,
+			ProtectedResourceDocumentParseResult.Rejected.class, ProtectedResourceDocumentParseResult.Succeeded.class,
+			ResourceChallenge.class, ResourceChallenge.Scheme.class,
+			ResourceChallengeParseResult.class, ResourceChallengeParseResult.Reason.class,
+			ResourceChallengeParseResult.Rejected.class, ResourceChallengeParseResult.Succeeded.class,
+			ResourceDiscoveryOptions.class, ResourceDiscoveryOptions.Builder.class,
+			StepUpRequirements.class, StepUpRequirements.Builder.class,
 			AuthorizationServerMetadataParseResult.Rejected.class, AuthorizationServerMetadataParseResult.Succeeded.class
 		});
 		exerciseExportedTypes("com.revetsec.oauth.server", new Class<?>[] {
+			OAuthIssuerCallerResult.class, OAuthIssuerCallerResult.BearerRejected.class,
+			OAuthIssuerCallerResult.Client.class, OAuthIssuerCallerResult.DpopRejected.class,
+			OAuthIssuerCallerResult.NotPresented.class, OAuthIssuerCallerResult.Rejected.class,
+			OAuthIssuerCallerResult.User.class, OAuthIssuerDpopPolicy.class,
+			OAuthIssuerDpopPolicy.Builder.class,
 			OAuthAuthorizationServer.Builder.class, OAuthIdentityAssertionContext.class, OAuthIdentityAssertionIssuerHint.class
 		});
 		exerciseExportedTypes("com.revetsec.oidc", new Class<?>[] {
+			BackendIdTokenResult.class, BackendIdTokenResult.Reason.class,
+			BackendIdTokenResult.Rejected.class, BackendIdTokenResult.Succeeded.class,
+			BackendIdTokenValidator.class, BackendIdTokenValidator.AppleBuilder.class,
+			BackendIdTokenValidator.GoogleBuilder.class, BackendIdentity.class,
+			BackendIdentity.Provider.class, DelegatedRefreshCleanupStore.class,
+			DelegatedRefreshCleanupStore.Status.class, DelegatedRefreshCoordinator.class,
+			DelegatedRefreshCoordinator.Builder.class, DelegatedRefreshCoordinator.ResealStatus.class,
+			DelegatedRefreshResult.class, DelegatedRefreshResult.InProgress.class,
+			DelegatedRefreshResult.Ready.class, DelegatedRefreshResult.Reason.class,
+			DelegatedRefreshResult.ReauthenticationRequired.class, DelegatedRefreshResult.RecoveryRequired.class,
+			DelegatedRefreshResult.Unavailable.class, DelegatedRefreshSeedResult.class,
+			DelegatedRefreshSeedResult.Prepared.class, DelegatedRefreshSeedResult.Reason.class,
+			DelegatedRefreshSeedResult.Rejected.class, DelegatedRefreshStore.class,
+			DelegatedRefreshStore.Change.class, DelegatedRefreshStore.ChangeStatus.class,
+			DelegatedRefreshStore.ReadResult.class, DelegatedRefreshStore.ReadResult.Closed.class,
+			DelegatedRefreshStore.ReadResult.Found.class, DelegatedRefreshStore.ReadResult.Invalid.class,
+			DelegatedRefreshStore.ReadResult.Missing.class, DelegatedRefreshStore.ReadResult.Unavailable.class,
+			DelegatedRefreshStore.Snapshot.class, DelegatedRefreshStore.Snapshot.Builder.class,
 			OidcProviderMetadataParseResult.Rejected.class
 		});
 		exerciseExportedTypes("com.revetsec.password", new Class<?>[] {
@@ -1090,10 +1202,22 @@ public final class PackagedConsumer {
     @Override public @NonNull OAuthStoreReadResult read(@NonNull OAuthStoreKey address,@NonNull Duration budget){throw new AssertionError("build touched store");}
     @Override public @NonNull OAuthStoreCommitReceipt commit(@NonNull OAuthStoreTransaction transaction,@NonNull Duration budget){throw new AssertionError("build touched store");}
    }).signingKeys(provider).stateSealer(StateSealer.withActiveKey(SealingKey.fromBase64("consumer-issuer",Base64.getEncoder().encodeToString(sealBytes))).build())
-   .resources(Map.of("https://resource.example/mcp",Set.of("read"))).grantPolicy((context,budget)->OAuthAuthorizationDecision.deniedInstance()).clock(Clock.fixed(NOW,ZoneOffset.UTC)).build();
+   .resources(Map.of("https://resource.example/mcp",Set.of("read")))
+   .clientCredentialsResources(Map.of("https://resource.example/mcp", Set.of("provision")))
+   .sharedResources(Set.of("https://resource.example/mcp")).sharedResources(null).sharedResources(Set.of("https://resource.example/mcp"))
+   .dpopPolicy(OAuthIssuerDpopPolicy.withReplayCache(InMemoryDpopReplayCache.fromLimit(16))
+      .publicOriginsByResource(Map.of("https://resource.example/mcp", URI.create("https://resource.example"))).build())
+   .grantPolicy((context,budget)->OAuthAuthorizationDecision.deniedInstance()).clock(Clock.fixed(NOW,ZoneOffset.UTC)).build();
   require(server.getIssuer().equals(ISSUER) && server.getTokenEndpoint().toString().equals(ISSUER+"/token") && server.getAuthorizationEndpoint().orElseThrow().toString().equals(ISSUER+"/authorize")
    && server.getJwksEndpoint()!=null && server.getRevocationEndpoint().isEmpty() && server.getIntrospectionEndpoint().isEmpty(),"public issuer builder/getters without I/O");
   require(server.metadataResponse("GET").getStatusCode()==200 && server.jwksResponse("HEAD").getStatusCode()==200,"public metadata/JWKS endpoints");
+  String target = "https://resource.example/mcp";
+  require(server.validateDpopCallerResult(target, "POST", "/mcp", List.of(), List.of())
+      instanceof OAuthIssuerCallerResult.NotPresented, "missing credentials");
+  require(server.validateDpopCallerResult(target, "POST", "/mcp", List.of("DPoP sample"), List.of())
+      instanceof OAuthIssuerCallerResult.DpopRejected, "proof required");
+  require(server.validateCallerResult(parsedBearer(BearerToken.fromAuthorizationHeaderValuesResult(List.of("Bearer malformed"))), target)
+      instanceof OAuthIssuerCallerResult.BearerRejected, "bearer rejection");
   require(server.tokenResult("GET",null,new byte[0],Map.of()) instanceof OAuthTokenResult.Rejected,"public bounded method result");
 
 	}
@@ -1269,6 +1393,24 @@ public final class PackagedConsumer {
 				&& !key.toString().contains(Base64.getEncoder().encodeToString(keyBytes)),
 				"SealingKey must render its key ID but never its key");
 
+		require(DpopKey.fromSealedFormResult(sealed, sealer, SEALING_CONTEXT) instanceof DpopKeyParseResult.Rejected,
+				"generic state cannot become a proof key");
+		var client = OAuthClient.withAuthorizationServerMetadata(AuthorizationServerMetadata.withIssuer(ISSUER)
+				.authorizationEndpoint(URI.create(ISSUER + "/authorize")).tokenEndpoint(URI.create(ISSUER + "/token")).build())
+				.clientId("app").clientAuthentication(ClientAuthentication.noneInstance()).requireDpop(true).dpopKeySealer(sealer).build();
+		var store = new DelegatedRefreshStore() {
+			@Override public @NonNull ReadResult read(@NonNull String family, @NonNull Duration remaining) {
+				return family.equals("missing") ? ReadResult.missingInstance() : ReadResult.closedInstance();
+			}
+			@Override public @NonNull ChangeStatus compareAndSet(@NonNull Change change, @NonNull Duration remaining) {
+				throw new AssertionError("A missing or closed family cannot be recreated");
+			}
+		};
+		var coordinator = DelegatedRefreshCoordinator.withOAuthClient(client).policyId("one").stateSealer(sealer)
+				.store(store).requestOptions(TokenRequestOptions.builder().allowDpopUpgrade(true).allowDpopUpgrade(null).build()).build();
+		for (String family : List.of("missing", "closed"))
+			require(coordinator.getAccessTokenResult(family, 0L, Duration.ofSeconds(2))
+					instanceof DelegatedRefreshResult.ReauthenticationRequired, "no usable family");
 		calledApi.add("StateSealer");
 	}
 

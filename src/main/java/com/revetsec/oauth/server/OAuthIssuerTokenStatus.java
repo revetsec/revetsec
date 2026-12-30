@@ -87,7 +87,12 @@ final class OAuthIssuerTokenStatus {
    @NonNull BiFunction<@NonNull JsonObject,@NonNull Clock,@NonNull T> prepare,
    @Nullable OAuthIssuerKeyLifecycle lifecycle,@NonNull Runnable beforeRetry){
   requireNonNull(prepare); requireNonNull(resource);
-  JsonObject claims = verify(compact, resource, keys, deadline);
+  return validateRecognized(compact, resource, verify(compact, resource, keys, deadline), deadline, prepare, lifecycle, beforeRetry);
+ }
+ <T> @NonNull T validateRecognized(@NonNull String compact,@NonNull String resource,
+   @NonNull JsonObject claims,@NonNull Deadline deadline,
+   @NonNull BiFunction<@NonNull JsonObject,@NonNull Clock,@NonNull T> prepare,
+   @Nullable OAuthIssuerKeyLifecycle lifecycle,@NonNull Runnable beforeRetry){
   String jti = claimString(claims, "jti").orElseThrow(OAuthIssuerTokenStatus::invalid);
   // Every conflict starts a new authoritative read set while preserving the original operation budget.
   for (int attempt = 0; attempt < this.attempts; attempt++) {
@@ -132,6 +137,10 @@ final class OAuthIssuerTokenStatus {
  /** Actual M5 proof preparation follows a healthy root observation and precedes the complete fact join. */
  @NonNull OAuthIssuerAccessTokenResult validateProof(@NonNull JsonObject claims,@NonNull String resource,
    @NonNull Deadline deadline,@NonNull Function<OAuthStoreCoordinator.@NonNull Session,@NonNull PreparedProof> prepare){
+  return validateProof(claims, resource, deadline, prepare, null);
+ }
+ @NonNull OAuthIssuerAccessTokenResult validateProof(@NonNull JsonObject claims,@NonNull String resource,
+   @NonNull Deadline deadline,@NonNull Function<OAuthStoreCoordinator.@NonNull Session,@NonNull PreparedProof> prepare, @Nullable OAuthIssuerProof proof){
   String jti=claimString(claims,"jti").orElseThrow(OAuthIssuerTokenStatus::invalid);
   for(int attempt=0;attempt<this.attempts;attempt++){
    OAuthStoreCoordinator.Session session=this.coordinator.begin(deadline);session.expiresAs(OAuthServerException.Reason.TOKEN_REVOKED);
@@ -146,7 +155,10 @@ final class OAuthIssuerTokenStatus {
    Instant upper=lastAdmission(access);
    boolean valid=grant.text("status").equals("ACTIVE") && access.matchesIssuer(session.issuer()) && access.matchesSubject(subject)
      && admitsTime(session,access) && matches(claims,access,resource);
-   if(valid)session.requireBefore(upper);
+   if(valid) {
+    session.requireBefore(upper);
+    if (proof != null) proof.mark(session, deadline);
+   }
    if(session.barrier()==OAuthStoreCommitStatus.COMMITTED)return valid
      ? OAuthIssuerAccessTokenResult.fromSucceeded(preparedProof.token(),access.text("grantId"))
      : OAuthIssuerAccessTokenResult.fromRejection(OAuthServerException.Reason.TOKEN_REVOKED,null,null);
@@ -193,21 +205,33 @@ final class OAuthIssuerTokenStatus {
    .allowedAlgorithms(Set.of(JwsAlgorithm.RS256)).allowedTypes(Set.of("at+jwt")).typeRequired(true).requiredClaims(CLAIMS)
    .clockSkew(this.skew).clock(this.clock).maximumTokenLength(Math.max(8192,this.tokenLimit)).build();
   Jwt jwt;
-  try { jwt = JwtValidationAccess.get().validateIssuerRevocation(validator, compact, deadline::remainingNanos); }
+  try { jwt = diagnostics ? JwtValidationAccess.get().validateIssuerRevocation(validator, compact, deadline::remainingNanos)
+    : JwtValidationAccess.get().validateIssuerStatus(validator, compact, deadline::remainingNanos); }
   catch (JoseException rejection) { OAuthServerClientAdmission.remaining(deadline);if(diagnostics)throw new RecognitionFailure(rejection.getReason());throw invalid(); }
   catch(IllegalArgumentException rejection){OAuthServerClientAdmission.remaining(deadline);if(diagnostics)throw new RecognitionFailure(JoseException.Reason.TOKEN_SYNTAX);throw invalid();}
   catch (VirtualMachineError fatal) { throw fatal; }
   catch (Throwable fault) { if (fault instanceof InterruptedException) Thread.currentThread().interrupt(); throw new OAuthStoreFailure(UNAVAILABLE); }
   OAuthServerClientAdmission.remaining(deadline);
   JsonObject claims = jwt.getClaims().toJsonObject();
-  if (!claims.getMembers().keySet().equals(CLAIMS) || jwt.getKeyId().isEmpty()
+  boolean exact = claims.getMembers().keySet().equals(CLAIMS)
+   || (!diagnostics && binding(claims) != null && claims.getMembers().size() == CLAIMS.size() + 1
+     && claims.getMembers().keySet().containsAll(CLAIMS));
+  if (!exact || jwt.getKeyId().isEmpty()
     || claimString(claims, "aud").isEmpty() || (resource != null && !resource.equals(claimString(claims, "aud").orElse(null)))) throw invalid();
   String jti = claimString(claims, "jti").orElseThrow(OAuthIssuerTokenStatus::invalid);
   try { OAuthStoreFormat.nonce(jti); } catch (IllegalArgumentException rejection) { throw invalid(); }
   return claims;
  }
+ static @Nullable String binding(@NonNull JsonObject claims) {
+  var confirmation = claims.getMembers().get("cnf");
+  if (confirmation == null) return null;
+  if (!(confirmation instanceof JsonObject object) || object.getMembers().size() != 1) throw invalid();
+  return claimString(object, "jkt").filter(OAuthServerAuthorizationAdmission::challenge).orElseThrow(OAuthIssuerTokenStatus::invalid);
+ }
  /** Authenticated contradictory storage must never be translated into an ordinary inactive response. */
  void checkAccessGrant(@NonNull OAuthAuthorizationRecord access, @NonNull OAuthAuthorizationRecord grant) {
+  String required = grant.binding();
+  if (required != null && !required.equals(access.binding())) throw new OAuthStoreFailure(CORRUPT_STATE);
   if (!access.sameLineage(grant) || !access.text("subject").equals(grant.text("subject"))
     || !access.text("clientId").equals(grant.text("clientId")) || !access.text("resource").equals(grant.text("resource"))
     || !grant.scopes(this.limits).containsAll(access.scopes(this.limits))) throw new OAuthStoreFailure(CORRUPT_STATE);
@@ -231,7 +255,8 @@ final class OAuthIssuerTokenStatus {
   return skewed.isBefore(access.retention()) ? skewed : access.retention();
  }
  boolean matches(@NonNull JsonObject claims, @NonNull OAuthAuthorizationRecord access, @NonNull String resource) {
-  return resource.equals(access.text("resource")) && resource.equals(claimString(claims, "aud").orElse(null)) && this.codec.issuer().equals(claimString(claims, "iss").orElse(null))
+  return java.util.Objects.equals(binding(claims), access.binding())
+   && resource.equals(access.text("resource")) && resource.equals(claimString(claims, "aud").orElse(null)) && this.codec.issuer().equals(claimString(claims, "iss").orElse(null))
    && access.tokenSubject().equals(claimString(claims, "sub").orElse(null))
    && access.text("clientId").equals(claimString(claims, "client_id").orElse(null))
    && claimLong(claims, "iat").orElse(Long.MIN_VALUE) == access.number("issued")

@@ -80,6 +80,10 @@ public enum ConfigurationDiagnostic {
     /** Resources invalid. */ OAUTH_RESOURCES_INVALID("resources", "INVALID", "Configured resources are invalid.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#resources"),
     /** Client credentials resources invalid.
      * @since 1.2.0 */ OAUTH_CLIENT_CREDENTIALS_RESOURCES_INVALID("clientCredentialsResources", "INVALID", "Configured resources are invalid.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clientCredentialsResources"),
+    /** An explicitly shared resource is missing from one map or has a different spelling.
+     * @since 1.3.0 */ OAUTH_SHARED_RESOURCES_INVALID("sharedResources", "INVALID", "Configured resources are invalid.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#sharedResources"),
+    /** The DPoP policy does not match the configured endpoints or resources.
+     * @since 1.3.0 */ OAUTH_DPOP_POLICY_INVALID("dpopPolicy", "INVALID", "The issuer DPoP policy is invalid.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#dpopPolicy"),
     /** Client credentials resources also serve users.
      * @since 1.2.0 */ OAUTH_CLIENT_CREDENTIALS_RESOURCES_INCOMPATIBLE("clientCredentialsResources", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#clientCredentialsResources"),
     /** Refresh requires revocation endpoint. */ OAUTH_REFRESH_REQUIRES_REVOCATION_ENDPOINT("revocationEndpoint", "INCOMPATIBLE", "Configuration settings are incompatible.", "com.revetsec.oauth.server.OAuthAuthorizationServer.Builder#revocationEndpoint"),

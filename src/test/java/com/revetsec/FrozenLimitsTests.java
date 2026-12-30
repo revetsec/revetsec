@@ -260,7 +260,13 @@ final class FrozenLimitsTests {
 			// M5-1 approved bearer credential and rendered challenge limits.
 			amounts("BEARER_CREDENTIAL_SIZE", "Bearer credential size", Unit.BYTES, 64 * KIB, 8 * KIB, MIB),
 			amounts("BEARER_CHALLENGE_SIZE", "Bearer challenge size", Unit.BYTES, 8 * KIB, KIB, 64 * KIB),
+			amounts("RESOURCE_CHALLENGE_FIELDS", "Resource challenge fields", Unit.COUNT, 32, 32, 32),
+			amounts("RESOURCE_CHALLENGES", "Resource challenges", Unit.COUNT, 32, 32, 32),
+			amounts("RESOURCE_CHALLENGE_PARAMETERS", "Resource challenge parameters", Unit.COUNT, 32, 32, 32),
 			// 1.2.0 DPoP proofs: size, iat window and in-memory replay records.
+			amounts("DPOP_NONCE_BYTES", "DPoP nonce bytes", Unit.BYTES, 1024, 1024, 1024),
+			amounts("DPOP_NONCE_ORIGINS", "DPoP resource nonce origins", Unit.COUNT, 10_000, 10_000, 10_000),
+			amounts("STEP_UP_ACR_VALUES", "Step-up ACR values", Unit.COUNT, 32, 32, 32),
 			amounts("DPOP_PROOF_SIZE", "DPoP proof size", Unit.BYTES, 8 * KIB, 2 * KIB, 64 * KIB),
 			durations("DPOP_PROOF_WINDOW", "DPoP proof window", Duration.ofSeconds(60), Duration.ofSeconds(10),
 					Duration.ofMinutes(5), false),
@@ -418,7 +424,7 @@ final class FrozenLimitsTests {
 	@Test
 	void theRegistryHoldsExactlyTheApprovedRowsInOrder() throws IllegalAccessException {
 		List<String> approved = APPROVED_ROWS.stream().map(Row::getConstant).toList();
-		Assertions.assertEquals(123, approved.size(), "1.2.0 adds discovery maximum staleness, the refresh-token grace period, the supplied client assertion size, SAML identifier scopes, two imported TOTP secret limits, the sealed passkey sign-in age, three DPoP limits, the client access-token lifetime, three for client assertions and four for identity assertions");
+		Assertions.assertEquals(129, approved.size(), "The frozen catalog includes the resource challenge limits");
 
 		Map<String, Limit> constants = constants();
 		IdentityHashMap<Limit, String> names = new IdentityHashMap<>();

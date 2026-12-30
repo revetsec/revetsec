@@ -37,6 +37,13 @@ final class OAuthIssuerCapabilities {
  }
  OAuthIssuerCapabilities(boolean browserSignIn, boolean refreshTokens, boolean clientMetadataDocuments, boolean clientCredentials,
    boolean identityAssertions, @NonNull Set<@NonNull JwsAlgorithm> clientAssertionAlgorithms) {
+  this(browserSignIn, refreshTokens, clientMetadataDocuments, clientCredentials, identityAssertions, clientAssertionAlgorithms, false);
+ }
+ private final boolean dpop;
+ boolean dpop() { return this.dpop; }
+ OAuthIssuerCapabilities(boolean browserSignIn, boolean refreshTokens, boolean clientMetadataDocuments, boolean clientCredentials,
+   boolean identityAssertions, @NonNull Set<@NonNull JwsAlgorithm> clientAssertionAlgorithms, boolean dpop) {
+  this.dpop = dpop;
   // A refresh token continues a sign-in, and only a client that signs users in can be described by a document. An identity
   // assertion is another way to act for the same users on the same resources.
   if (!browserSignIn && (refreshTokens || clientMetadataDocuments || identityAssertions)) throw OAuthServerConfiguration.invalid();

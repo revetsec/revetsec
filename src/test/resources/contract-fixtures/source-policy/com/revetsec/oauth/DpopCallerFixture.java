@@ -38,6 +38,9 @@ final class DpopCallerFixture {
 		Supplier<DpopBoundAccessToken> unchecked = response::validateDpopBound;
 		String selfSigned = JwtProcessor.verifyWithEmbeddedKey("token");
 		Function<String, String> verifier = JwtProcessor::verifyWithEmbeddedKey;
+		String retained = operations.validateIssuerStatus("token");
+		Function<com.revetsec.internal.oauth.OidcTransactionAccess.Operations, String> proof = a -> a.validateIssuerProof("token");
+		Function<String, String> release = DpopAccessTokenValidator::validateForIssuer;
 	}
 
 	void controls(JwtAccessTokenValidator jwt, IntrospectionResponse response, JwtValidationAccess.Operations operations,

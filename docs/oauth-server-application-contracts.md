@@ -55,7 +55,8 @@ OAuthAuthorizationServer server = OAuthAuthorizationServer
 | --- | --- |
 | Issuer and token/JWKS routes | Required exact issuer and distinct same-authority routes; request Host/Forwarded headers never select authority. No routes are inferred. |
 | Authorization route, grant policy and resource map | Required together if users sign in. An issuer for machine clients alone leaves all three out, and refresh tokens, CIMD and the loopback options off; `getAuthorizationEndpoint()` is then empty. Supply continuing permission decisions in the policy. |
-| `clientCredentialsResources` | Optional, default none. The resources and scopes for [machine clients](#issue-tokens-to-machine-clients). A resource in this map cannot also be in `resources`. |
+| `clientCredentialsResources` | Optional, default none. The resources and scopes for [machine clients](#issue-tokens-to-machine-clients). List any overlap with `resources` in `sharedResources`. |
+| `sharedResources` | Exact identifiers in both maps. Empty or null disables sharing. One shared identifier counts once against `maximumResources`. |
 | Client repository, authoritative store, signing-key provider and state sealer | Required; null clears the requirement and makes build fail. Supply managed keys and admitted-time atomic persistence. A volatile example store is not a durable deployment. |
 | Revocation and introspection routes | Optional; null means absent. Refresh defaults off. Enabling refresh requires a revocation route plus client and application approval. |
 | Worker clock | Defaults to system UTC; used for worker health, provisional key history and optional CIMD freshness. It never substitutes for admitted store time or initializes durable floors. |
@@ -115,7 +116,7 @@ Internal metadata preparation preserves the exact configured issuer and inserts 
 path before its tenant path, removing a terminating slash only for discovery location construction. Trusted
 configured endpoints supply authority. Metadata advertises code, S256, `none`, `client_secret_basic` and
 `client_secret_post` authentication, configured refresh/revocation/introspection, the `client_credentials` grant when it is configured, and the
-scopes of `resources(...)`. The scopes of machine clients are not listed, so that applications for users do not request
+scopes of `resources(...)`. Scopes offered exclusively to machine clients are omitted, so that applications for users do not request
 them. With `clientAssertionAlgorithms` set, it adds `private_key_jwt` and the selected algorithms for the token and
 revocation endpoints. With an identity assertion policy, it adds the grant type
 `urn:ietf:params:oauth:grant-type:jwt-bearer` and, in `authorization_grant_profiles_supported`, the ID-JAG profile.
@@ -624,6 +625,7 @@ Register the exact configured routes before passing the original materialized me
 | Optional introspection POST | `introspectionResult` | Use registered confidential resource authorization and the configured resource selector. |
 | Public metadata/JWKS GET or HEAD | `metadataResponse` / `jwksResponse` | Publish the configured issuer profile, preserve HEAD representation headers, and implement conditional HTTP handling if needed. |
 | Resource access by users | `validateAccessTokenResult` | Authorize only from the successful checked token and issuer-local grant handle; raw parsing or a signature alone is insufficient. |
+| Shared resource access | `validateCallerResult` | Authorize the specific user or client variant. Reject other outcomes. |
 | Resource access by machine clients | `validateClientAccessTokenResult` | Identify the caller and its tenant only by the checked client ID, and check the scopes. |
 
 Normal credential/proof output needs a known authoritative commitment or barrier **and final release admission**, including the current root/recovery, time, health and original budget checks. This is distinct from raw initialization/reseal receipts, which acknowledge factual effects and do not open serving admission.
@@ -719,11 +721,43 @@ in the registration of each client. The registration is the whole permission:
 The token lasts `clientAccessTokenLifetime`: 90 minutes by default, 5 minutes to 6 hours. Its `sub` and `client_id` are
 both the client ID.
 
-**Users and machines stay apart.** One resource serves users or machines, never both. `build()` refuses a resource that is
-in both maps, also if the spelling differs only in the slash of an empty path, the letter case of the scheme or host, or a default port. The two kinds of token have different records in the store
-and different validation methods with different results. `validateClientAccessTokenResult` has no user in its result, and
-neither method accepts the other kind, even if a client ID equals the subject of a user. Other services that verify the JWT
-themselves must check the audience. A service that accepts both audiences must also compare `sub` with `client_id`.
+### Share a resource between users and machines
+
+Use this when the audience truly is the same, for example a single MCP endpoint. Set the same identifier
+in both maps and explicitly declare the overlap. Aliases differing by scheme or host case, an empty path
+versus a slash, or a default port cannot be used to declare or bypass sharing.
+
+```java
+builder.resources(Map.of(api, Set.of("read")))
+    .clientCredentialsResources(Map.of(api, Set.of("provision")))
+    .sharedResources(Set.of(api));
+
+var caller = issuer.validateCallerResult(token, api);
+if (caller instanceof OAuthIssuerCallerResult.User user) {
+  app.requireUser(user.getAccessToken(), "read");
+} else if (caller instanceof OAuthIssuerCallerResult.Client client) {
+  app.requireMachine(client.getClientId(), client.getScopes(), "provision");
+} else {
+  app.deny();
+}
+```
+
+Keep client registrations single-purpose. A machine has equal `sub` and `client_id`. On a shared resource,
+a user must have a different subject from the client used to sign in. The restriction concerns only that
+pair. A new conflicting approval or identity mapping is an application configuration error. Redemption or
+refresh of a previously valid conflicting grant terminates it with `invalid_grant`. The strict validators
+continue to accept only their own kind. The combined check chooses one path from signature-checked claims,
+then verifies the corresponding stored authority. It never tries a second path. Partition sessions, permissions
+and rate limits by issuer, resource, caller kind and identity. Authorize operations from the granted scopes.
+
+**Before enabling sharing**, check every issuer for possible historical subject collisions. On 1.2.0
+deny affected pairs in both the grant policy and identity assertion authorizer. If that cannot cover all
+issuance paths, pause affected issuance or choose a new audience. Drain in-flight decisions and wait for
+ambiguous tokens (up to 15 minutes plus the largest reader clock allowance) and cached decisions to expire.
+Skip that wait when collisions were impossible. Upgrade all issuers with sharing off. Update every reader,
+including offline JWT and introspection consumers, before enabling the overlap together. To roll back,
+stop issuing the departing kind, keep the subject restriction and reject the departing kind until the
+last token (up to six hours for machines), clock allowance and cached decisions have expired.
 
 Do not move a resource identifier from one map to the other while tokens for it exist. The issuer refuses the old tokens,
 but a service that verifies the JWT itself sees the same audience and takes one kind for the other. Wait until the last
@@ -839,8 +873,8 @@ UNKNOWN reconciliation rules.
 Introspection authenticates a registered confidential resource-only client with an exact resource allowlist.
 The selected resource is trusted endpoint configuration; Host and token claims cannot select its authority. A request
 without `resource` is checked for the only configured resource of that allowlist.
-For a resource of `clientCredentialsResources`, only the current token of a machine client is active, after the same checks as
-in `validateClientAccessTokenResult`. For every other resource, only active access JWTs of users release checked claims, active:true and token_type:Bearer after the full four-row
+On a shared resource the issuer chooses the same single path as caller validation. Machine tokens require
+the same current registration and status checks as `validateClientAccessTokenResult`. User tokens release checked claims, active:true and token_type:Bearer after the full four-row
 COMMITTED admission barrier and final release admission. Exact bounded body/header bytes are prepared before that barrier. Unknown,
 expired, revoked, wrong-resource or refresh credentials return only {"active":false}. Storage failure remains
 a service failure, never inactive. Every operation checks current status with no positive cache. Responses
@@ -1143,3 +1177,9 @@ Timing changes need no revocation. Follow this procedure for edits that require 
 The [unpublished issuer PostgreSQL fixture](../verification/issuer-store/README.md) documents selected independent-JVM races, uncertain COMMIT and logical restore on one primary and host. Its receipts are bound to their exact artifacts and profiles; it supplies no shipped backend and does not qualify replica failover, cross-host recovery, power loss, live witness integration or arbitrary application stores. The self-issued example is explicitly volatile and disposable.
 
 Historical reviews, browser/client receipts and release-owner API acceptance apply to their recorded artifacts. They do not establish current shared-profile, retained migration, deployment recovery or release approval. Use the current contracts above and preserve those evidence limits when selecting a deployment.
+
+## Require client proofs
+
+Set `OAuthIssuerDpopPolicy.withReplayCache(cache)` and map each online resource to its public origin with `publicOriginsByResource`. Share the cache across every accepting node and retain live entries through restart. Install the policy with `dpopPolicy`. Select required clients with `OAuthServerClientRegistration.Builder.requireDpop(true)`. A registration setting and a proof at the token endpoint serve different purposes. The authorization thumbprint can constrain code redemption. Public refresh families retain the first binding. A confidential client still authenticates on refresh.
+
+For a mixed endpoint pass all authorization and proof header values, the public method and raw path to `validateDpopCallerResult` on its proof branch. Keep the external origin pinned. Never derive it from arbitrary forwarded data. Reject ambiguous credentials without falling back. Check caller kind, local policy and scopes even for successful admission. Offline checks do not observe immediate revocation. See [deployment and rollback](migration-1.3.0.md).

@@ -297,6 +297,7 @@ final class PasskeySessions {
 
     static final class Session {
         final @NonNull String id;
+        final @NonNull String signalContext = java.util.UUID.randomUUID().toString();
         final @NonNull String csrf;
         final @NonNull OperationBinding binding;
         final @NonNull Instant expiresAt;

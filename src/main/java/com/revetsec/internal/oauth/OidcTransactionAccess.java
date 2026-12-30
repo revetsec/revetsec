@@ -52,12 +52,37 @@ public final class OidcTransactionAccess {
 		@NonNull TokenResponse validate(@NonNull RefreshCompletion payload, @NonNull Deadline deadline);
 	}
 
+	/** Only checked proof coordinates, without a credential or any raw proof data. */
+	@javax.annotation.concurrent.Immutable
+	public record Proof(@NonNull String thumbprint, @NonNull String replayKey, java.time.@NonNull Instant issuedAt) {
+		@Override public @NonNull String toString() { return "Proof{<redacted>}"; }
+	}
+
+	/** An application transaction gates each physical send before the final freshness checks. */
+	public interface RefreshAdmission extends com.revetsec.internal.http.HttpExchange.Submission {
+		void admit();
+	}
+
 	@ThreadSafe
 	public interface Operations {
   /** Existing OAuth proof validation under the caller's original shrinking transaction deadline. */
+  @NonNull VerifiedAccessToken validateIssuerProof(@NonNull JwtAccessTokenValidator validator,@NonNull BearerToken token,@NonNull String thumbprint,@NonNull Deadline deadline);
   @NonNull VerifiedAccessToken validateAccessToken(@NonNull JwtAccessTokenValidator validator,@NonNull BearerToken token,@NonNull Deadline deadline);
   /** Credential extraction stays in the nonexported protocol bridge, never in the public holder API. */
   @NonNull String bearerValue(@NonNull BearerToken token);
+		void proofOrigin(@NonNull URI target, boolean loopback);
+		void checkRefresh(@NonNull OAuthClient client, @NonNull RefreshToken token, @NonNull TokenRequestOptions options);
+		@NonNull List<@NonNull String> familyPolicy(@NonNull OAuthClient client, @NonNull TokenRequestOptions options);
+		@NonNull AccessToken restoreAccess(@NonNull String value, java.time.@NonNull Instant expiry, @Nullable DpopKey key);
+		@NonNull OAuthTokenRequestResult delegated(@NonNull OAuthClient client, @NonNull RefreshToken token, @NonNull TokenRequestOptions options, @NonNull Deadline deadline, OidcTransactionAccess.@NonNull RefreshAdmission admission);
+		@NonNull OAuthRevocationResult revoke(@NonNull OAuthClient client, @NonNull String token, @NonNull Deadline deadline, com.revetsec.internal.http.HttpExchange.@NonNull Submission submission);
+		@NonNull BearerTokenResult proofCredential(@NonNull List<@NonNull String> fields, int maximum);
+		@NonNull Proof verifyProof(@NonNull String compact, @NonNull String method, @NonNull URI origin,
+				@NonNull String path, boolean loopback, int maximum, @Nullable BearerToken token);
+		@NonNull DpopRequestSigner userInfoSigner(@NonNull Clock clock, boolean loopback);
+		@NonNull DpopSignedRequest signUserInfo(@NonNull DpopRequestSigner signer, @NonNull TokenResponse tokens, @NonNull URI endpoint, @NonNull Deadline deadline);
+		void checkUserInfoToken(@NonNull TokenResponse tokens);
+		@NonNull OAuthException userInfoStatusFailure(int status, @Nullable Duration retryAfter, @Nullable DpopResponseResult proof);
 		boolean accessTokenExpired(@NonNull TokenResponse tokens, @NonNull Clock clock);
 		void checkHmacAuthentication(@NonNull ClientAuthentication authentication, @NonNull Set<@NonNull JwsAlgorithm> algorithms);
 		@NonNull OAuthException endpointFailure(OAuthException.@NonNull Reason reason);
@@ -73,7 +98,7 @@ public final class OidcTransactionAccess {
 				@NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline);
 		@NonNull DeviceTokenPollResult pollDevice(@NonNull DeviceAuthorization grant, @NonNull DevicePoll poll, @NonNull Set<@NonNull JwsAlgorithm> hmac);
 		@NonNull RefreshCompletion refresh(@NonNull OAuthClient client, @NonNull RefreshToken token, @NonNull TokenRequestOptions options,
-				@NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline, @NonNull Set<@NonNull JwsAlgorithm> hmacAlgorithms);
+				@NonNull AuthorizationServerMetadata metadata, @NonNull Deadline deadline, @NonNull Set<@NonNull JwsAlgorithm> hmacAlgorithms, OidcTransactionAccess.@Nullable RefreshAdmission admission);
 		@NonNull CallbackOutcome complete(@NonNull OAuthClient client, @NonNull AuthorizationResponse response, @NonNull PendingAuthorizationSource source,
 				@NonNull URI callback, @NonNull Function<@NonNull Deadline, @NonNull AuthorizationServerMetadata> metadata, @NonNull Deadline deadline, @NonNull Set<@NonNull JwsAlgorithm> hmacAlgorithms);
 	}

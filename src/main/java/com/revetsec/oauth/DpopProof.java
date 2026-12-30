@@ -63,13 +63,14 @@ final class DpopProof {
 	private final @NonNull Instant issuedAt;
 	private final @NonNull String tokenHash;
 
-	private DpopProof(@NonNull String keyThumbprint, @NonNull JsonObject claims) throws JsonFieldException {
+	private DpopProof(@NonNull String keyThumbprint, @NonNull JsonObject claims, boolean resource) throws JsonFieldException {
 		this.keyThumbprint = keyThumbprint;
 		this.id = required(JsonFields.string(claims, "jti"));
 		this.method = required(JsonFields.string(claims, "htm"));
 		this.uri = required(JsonFields.string(claims, "htu"));
 		this.issuedAt = required(JsonFields.numericDate(claims, "iat"));
-		this.tokenHash = required(JsonFields.string(claims, "ath"));
+		if (!resource && claims.getMembers().containsKey("ath")) throw malformed();
+		this.tokenHash = resource ? required(JsonFields.string(claims, "ath")) : "";
 		if (this.id.isEmpty() || this.id.length() > MAXIMUM_ID_LENGTH) throw malformed();
 	}
 
@@ -90,10 +91,14 @@ final class DpopProof {
 	 * included: Revetsec issues no nonce, and iat alone decides whether a proof is current.
 	 */
 	static @NonNull DpopProof fromCompact(@NonNull String compact, @NonNull JoseHeaderPolicy policy) {
+		return fromCompact(compact, policy, true);
+	}
+
+	static @NonNull DpopProof fromCompact(@NonNull String compact, @NonNull JoseHeaderPolicy policy, boolean resource) {
 		try {
 			VerifiedJws jws = JwtProcessor.verifyWithEmbeddedKey(compact, policy);
 			if (!(JsonCodec.parse(jws.getPayload(), policy.getJsonLimits()) instanceof JsonObject claims)) throw malformed();
-			return new DpopProof(jws.findKey().orElseThrow().thumbprintSha256(), claims);
+			return new DpopProof(jws.findKey().orElseThrow().thumbprintSha256(), claims, resource);
 		} catch (JoseFailure failure) {
 			throw AccessTokenValidationException.fromProofReason(failure.getReason());
 		} catch (JsonParseException | JsonFieldException failure) {

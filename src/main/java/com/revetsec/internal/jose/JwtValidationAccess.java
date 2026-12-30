@@ -17,6 +17,8 @@
 package com.revetsec.internal.jose;
 
 import com.revetsec.jose.Jwt;
+import com.revetsec.jose.JwsSigner;
+import com.revetsec.json.JsonObject;
 import com.revetsec.jose.JwsAlgorithm;
 import java.util.List;
 import java.util.Set;
@@ -38,10 +40,13 @@ public final class JwtValidationAccess {
 	private JwtValidationAccess() { }
 	@ThreadSafe
 	public interface Operations {
+		/** Restricted ES256 client proof operation with the caller's original deadline. */
+		@NonNull String signDpopProof(@NonNull JwsSigner signer, @NonNull JsonObject jwk, @NonNull JsonObject claims, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validate(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validatePrepared(@NonNull JwtValidator validator, @NonNull PreparedJws prepared, @NonNull LongSupplier remainingNanos);
 		/** DPoP only: as validatePrepared, but a cnf claim stays in the result for the caller to compare with the proof's key. */
 		@NonNull Jwt validateDpopBound(@NonNull JwtValidator validator, @NonNull PreparedJws prepared, @NonNull LongSupplier remainingNanos);
+		@NonNull Jwt validateIssuerStatus(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validateIssuerRevocation(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validateUserInfo(@NonNull JwtValidator validator, @NonNull String compact, @NonNull LongSupplier remainingNanos);
 		@NonNull Jwt validateOidc(@NonNull JwtValidator validator, @NonNull String compact, @NonNull Set<@NonNull JwsAlgorithm> algorithms,

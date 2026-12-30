@@ -93,17 +93,19 @@ final class OAuthTokenResponse {
     @NonNull Instant issued, @NonNull Instant expires, @NonNull Set<@NonNull String> scopes,
     @Nullable String refresh, @NonNull Deadline deadline, OAuthStoreCoordinator.@Nullable Session session) {
    String scope = String.join(" ", scopes.stream().sorted().toList());
-   JsonObject claims = JsonObject.builder().put("iss", this.issuer).put("sub", grant.tokenSubject())
+   String binding = request == null ? null : request.thumbprint();
+   JsonObject.Builder claims = JsonObject.builder().put("iss", this.issuer).put("sub", grant.tokenSubject())
     .put("aud", grant.text("resource")).put("client_id", grant.text("clientId"))
-    .put("iat", issued.getEpochSecond()).put("exp", expires.getEpochSecond()).put("jti", jti).put("scope", scope).build();
-   byte[] bytes = JsonCodec.toUtf8Bytes(claims);
+    .put("iat", issued.getEpochSecond()).put("exp", expires.getEpochSecond()).put("jti", jti).put("scope", scope);
+   if (binding != null) claims.put("cnf", JsonObject.builder().put("jkt", binding).build());
+   byte[] bytes = JsonCodec.toUtf8Bytes(claims.build());
    String compact;
    try { compact = this.lifecycle==null ? requireNonNull(this.signer).toCompactSerialization("at+jwt", this.keyId, null, bytes, OAuthServerClientAdmission.remaining(deadline))
     : session==null ? this.lifecycle.sign(bytes, expires, deadline) : this.lifecycle.sign(bytes,expires,deadline,session::authorityNow); }
    finally { Arrays.fill(bytes, (byte) 0); }
    OAuthServerClientAdmission.remaining(deadline);
    if (this.requests != null) this.requests.requireUsable(requireNonNull(request), grant, compact.length());
-   JsonObject.Builder response = JsonObject.builder().put("access_token", compact).put("token_type", "Bearer")
+   JsonObject.Builder response = JsonObject.builder().put("access_token", compact).put("token_type", binding == null ? "Bearer" : "DPoP")
     .put("expires_in", java.time.Duration.between(issued, expires).toSeconds()).put("scope", scope);
    if (refresh != null) response.put("refresh_token", refresh);
    byte[] body = JsonCodec.toUtf8Bytes(response.build());

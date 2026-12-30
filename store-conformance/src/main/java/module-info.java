@@ -16,6 +16,7 @@
 
 /** JUnit contracts for application implementations of Revetsec stores. */
 module com.revetsec.conformance.store {
+    requires java.net.http;
     requires transitive com.revetsec;
     requires transitive org.junit.jupiter.api;
     requires static org.jspecify;

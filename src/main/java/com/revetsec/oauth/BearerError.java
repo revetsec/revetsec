@@ -34,7 +34,11 @@ public enum BearerError {
 	/** The presented credential was rejected. */
 	INVALID_TOKEN(401, "invalid_token"),
 	/** The app requires permissions not granted by the token. */
-	INSUFFICIENT_SCOPE(403, "insufficient_scope");
+	INSUFFICIENT_SCOPE(403, "insufficient_scope"),
+	/** The authenticated user needs a stronger or more recent login.
+	 * @since 1.3.0
+	 */
+	INSUFFICIENT_USER_AUTHENTICATION(401, "insufficient_user_authentication");
 
 	private final @NonNull Integer statusCode;
 	private final @NonNull String wireValue;

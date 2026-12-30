@@ -6,7 +6,7 @@ These Python coordinators are optional CI audits, not consumer build launchers:
 
 | Tool | Additional checks |
 | --- | --- |
-| [verify_packaged_examples.py](verify_packaged_examples.py) | Exact core, test kit and adapter source pins, published framework JAR/POM coordinates, complete adapter tests, unchanged pinned upstream tests, packaged runtime dependencies and attributed nullability |
+| [verify_packaged_examples.py](verify_packaged_examples.py) | Exact core, test kit, store kit and adapter source pins, published framework JAR/POM coordinates, complete adapter tests, unchanged pinned upstream tests, packaged runtime dependencies and attributed nullability |
 | [verify_self_issued.py](verify_self_issued.py) | Frozen authored core/adapter inventories, private Maven repository, redacted capture and annotation-free standalone runtime |
 | [verify_rsa_oidc.py](verify_rsa_oidc.py) | Frozen authored core inventory, private TLS fixture, independent JCA provider capture and attributed nullability |
 
@@ -43,3 +43,11 @@ Java 21 attribution for Soklet applications, or Java 17 for core-only recipes.
 Missing annotations and attribution errors fail with JSON evidence. CI runs the
 Soklet examples on JDK 21/27 and core-only RSA recipes on JDK 17/27. This checker
 is verification tooling and does not enter application JARs.
+
+## Mixed bearer and DPoP carriers
+
+After compiling core and the three sibling adapters against the candidate on JDK 21, run `python3 verification/examples/verify_credential_carriers.py`. Set `MAVEN_REPO` for a nondefault Maven repository. Temporary package-local test bridges use the same field readers as each adapter. This checks the example classifier with a Soklet request and two Servlet request doubles. The native adapter and container suites cover the corresponding transport behavior.
+
+The standalone check builds barebones OIDC, playground, self-issued, account lifecycle, delegated refresh, authentication step-up, passkeys and both backend identity examples. It installs the examples parent and the two upstream example JARs only in the verifier's private Maven repository. Each consumer's runtime class path must match the selected JAR names and content digests.
+
+For a real Servlet check, use the JDK 21 build of the same three adapters, a core test run with Surefire XML and both Tomcat archives named by the Servlet projects' `verification/saml-container/runtime.json`. Run `python3 verification/examples/verify_servlet_carriers.py /path/to/archives`. It checks the pinned SHA-512 hashes before unpacking into temporary directories, starts both loopback listeners in turn and drives the online issuer. See also the [MCP client and TLS checks](../../interop/mcp/README.md).

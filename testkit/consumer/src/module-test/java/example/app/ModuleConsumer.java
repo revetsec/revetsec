@@ -57,6 +57,7 @@ public final class ModuleConsumer {
         check(provider.verifyAccessToken(validator, JwtClaimsSet.builder().subject("alice")
                 .audiences(List.of("https://api.example.com")).build()).getSubject().equals(Optional.of("alice")),
                 "the subject of the access token");
+        KitChecks.checkKits();
         checkPasskey();
         check("com.revetsec.testkit".equals(FakeOidcProvider.class.getModule().getName()), "the kit's module name");
         check("com.revetsec".equals(OidcClient.class.getModule().getName()), "the library's module name");

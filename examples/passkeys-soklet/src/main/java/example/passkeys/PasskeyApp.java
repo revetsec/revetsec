@@ -94,6 +94,34 @@ public final class PasskeyApp {
             new ConcurrentHashMap<>();
     private final @NonNull PasskeySessions sessions;
     private final @NonNull String namespace;
+    // The in-memory demo has a single account and a single writer process. Never hold this lock over a store call.
+    private final @NonNull Object signalLock = new Object();
+    private int changes;
+    private long revision;
+    private volatile @NonNull String accountGeneration = java.util.UUID.randomUUID().toString();
+    private @Nullable String lastRemoval;
+    private @Nullable String removalContext;
+
+    void beginChange() {
+        synchronized (this.signalLock) {
+            this.changes++;
+            this.lastRemoval = null;
+            this.removalContext = null;
+            this.revision++;
+        }
+    }
+
+    void endChange() {
+        synchronized (this.signalLock) {
+            this.revision++;
+            this.changes--;
+        }
+    }
+
+    private @NonNull String encodedHandle() {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(this.accountHandle);
+    }
+
     private final @NonNull String relyingPartyId;
     private final @NonNull AtomicLong requestIds = new AtomicLong();
     private final @NonNull Object publicationOwner = new Object();
@@ -254,6 +282,9 @@ public final class PasskeyApp {
                     + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                     + "<title>Revetsec passkey demo</title></head><body data-authenticated='"
                     + session.authenticated + "' data-csrf='" + session.csrf + "' data-step='" + step(session)
+                    + (session.authenticated && this.accountInMemory && !this.passkeysUnderReview
+                       ? "' data-rp='" + this.relyingPartyId + "' data-handle='" + encodedHandle()
+                         + "' data-generation='" + this.accountGeneration + "' data-context='" + session.signalContext : "")
                     + "' data-upgrade='" + (!this.passkeysUnderReview && this.sessions.mayUpgrade(session)) + "'>"
                     + "<h1>Revetsec passkey demo</h1><p>" + this.storageNotice + "</p>"
                     + "<p><label><input id='security-key' type='checkbox'> Use a physical security key</label>"
@@ -276,6 +307,12 @@ public final class PasskeyApp {
                     + "<button id='register'>Register passkey</button> "
                     + (this.accountInMemory ? "<button id='register-security-key'>Add a security key as second factor</button> " : "")
                     + "<button id='list'>List passkeys</button>"
+                    + (this.accountInMemory ? "<fieldset><legend>Optional browser updates</legend>"
+                    + "<label><input id='signal-opt-in' type='checkbox'> Use only disposable credentials. "
+                    + "A provider may hide or delete passkeys missing from this account.</label> "
+                    + "<button id='signal-list'>Review accepted passkeys</button> "
+                    + "<button id='signal-details'>Refresh account details</button>"
+                    + "<p id='signal-status' role='status'></p></fieldset>" : "")
                     + "<button id='reauth'>Reauthenticate for sensitive action</button> "
                     + "<button id='sensitive'>Perform sensitive action</button> <button id='logout'>Sign out</button></section>"
                     + "<ul id='credentials'></ul><p id='status' role='status' aria-live='polite'></p><script src='/app.js' defer></script></body></html>";
@@ -397,6 +434,7 @@ public final class PasskeyApp {
                 this.resetCode = null;
                 // A thief of the old password may have created a passkey, which a new password does not remove.
                 this.passkeysUnderReview = true;
+                this.accountGeneration = java.util.UUID.randomUUID().toString();
                 this.password = passwords.get(0);
                 this.sessions.endOthers(session);
             }
@@ -466,7 +504,10 @@ public final class PasskeyApp {
         byte[] body = credentialBody(request);
         String ceremony = ceremonyId(request);
         if (session == null || body == null || ceremony == null) return text(403, "Request denied.");
-        WebAuthnRegistrationResult result = this.relyingParty.completeRegistrationResult(ceremony, body, session.binding);
+        WebAuthnRegistrationResult result;
+        beginChange();
+        try { result = this.relyingParty.completeRegistrationResult(ceremony, body, session.binding); }
+        finally { endChange(); }
         if (result instanceof WebAuthnRegistrationResult.Succeeded success) {
             WebAuthnRegistration registration = success.getRegistration();
             byte[] handle = registration.getUserHandle();
@@ -687,13 +728,26 @@ public final class PasskeyApp {
     }
 
     @POST("/credentials/list") public @NonNull MarshaledResponse listCredentials(@NonNull Request request) {
-        return admittedResponse(() -> listCredentialsRoute(request));
+        return admittedResponse(() -> listCredentialsRoute(request, this::credentials));
     }
 
-    private @NonNull MarshaledResponse listCredentialsRoute(@NonNull Request request) {
+    @NonNull WebAuthnCredentialListResult credentials() {
+        return this.relyingParty.listCredentialsResult(this.accountHandle);
+    }
+
+    @NonNull MarshaledResponse listCredentialsRoute(@NonNull Request request,
+            @NonNull Supplier<@NonNull WebAuthnCredentialListResult> read) {
         PasskeySessions.Session session = admittedDuringReview(request);
         if (session == null || !emptyBody(request)) return text(403, "Request denied.");
-        WebAuthnCredentialListResult result = this.relyingParty.listCredentialsResult(this.accountHandle);
+        List<String> signal = headers(request, "X-Passkey-Signal");
+        long version;
+        synchronized (this.signalLock) {
+            if (!signal.isEmpty() && (!this.accountInMemory || this.passkeysUnderReview || this.changes != 0
+                    || signal.size() != 1 || !List.of("review", "details", "removal").contains(signal.get(0))))
+                return text(403, "Request denied.");
+            version = this.revision;
+        }
+        WebAuthnCredentialListResult result = read.get();
         if (!(result instanceof WebAuthnCredentialListResult.Listed listed))
             return text(503, "Local demo unavailable.");
         List<JsonValue> ids = new ArrayList<>();
@@ -706,8 +760,21 @@ public final class PasskeyApp {
                     ? JsonObject.builder().put("credentialId", value).put("metadataAvailable", false).build()
                     : metadata.json());
         }
-        return json(200, JsonObject.builder().put("credentialIds", JsonArray.fromElements(ids))
-                .put("credentials", JsonArray.fromElements(credentials)).build().toJson());
+        var body = JsonObject.builder().put("credentialIds", JsonArray.fromElements(ids));
+        if (signal.isEmpty()) return json(200, body.put("credentials", JsonArray.fromElements(credentials)).build().toJson());
+        synchronized (this.signalLock) {
+            if (this.changes != 0 || version != this.revision || !this.sessions.current(session) || this.passkeysUnderReview)
+                return text(409, "Review again.");
+            body.put("complete", true).put("count", (long) ids.size()).put("userId", encodedHandle())
+                    .put("rpId", this.relyingPartyId).put("context", session.signalContext)
+                    .put("generation", this.accountGeneration).put("revision", Long.toString(version));
+            if (signal.get(0).equals("details")) body.put("name", "demo-account").put("displayName", "Demo Account");
+            if (signal.get(0).equals("removal")) {
+                if (this.lastRemoval == null || !session.signalContext.equals(this.removalContext)) return text(409, "Review again.");
+                body.put("removed", this.lastRemoval);
+            }
+            return json(200, body.build().toJson());
+        }
     }
 
     @POST("/credentials/self-remove") public @NonNull MarshaledResponse selfRemoveCredential(@NonNull Request request) {
@@ -717,7 +784,7 @@ public final class PasskeyApp {
             if (session == null || target == null || !emptyBody(request)
                     || !this.sessions.consumeAction(session, PasskeySessions.Action.SELF_REMOVAL, target))
                 return text(403, "Request denied.");
-            return removalResponse(this.relyingParty.removeCredentialResult(this.accountHandle, target), target);
+            return removeAndRecord(session, target);
         });
     }
 
@@ -739,7 +806,21 @@ public final class PasskeyApp {
         if (values.size() != 1) return text(403, "Request denied.");
         byte[] id = decodeId(values.get(0));
         if (id == null) return text(403, "Request denied.");
-        return removalResponse(this.relyingParty.removeCredentialResult(this.accountHandle, id), id);
+        return removeAndRecord(session, id);
+    }
+
+    private @NonNull MarshaledResponse removeAndRecord(PasskeySessions.@NonNull Session session, byte @NonNull [] id) {
+        beginChange();
+        try {
+            var result = this.relyingParty.removeCredentialResult(this.accountHandle, id);
+            synchronized (this.signalLock) {
+                if (result instanceof WebAuthnCredentialRemovalResult.Removed && this.changes == 1) {
+                    this.removalContext = session.signalContext;
+                    this.lastRemoval = Base64.getUrlEncoder().withoutPadding().encodeToString(id);
+                }
+            }
+            return removalResponse(result, id);
+        } finally { endChange(); }
     }
 
     private @NonNull MarshaledResponse removalResponse(@NonNull WebAuthnCredentialRemovalResult result,
@@ -813,6 +894,16 @@ public final class PasskeyApp {
         return result instanceof WebAuthnAuthenticationResult.Rejected rejected
                 ? rejected("sign-in", rejected.getReason(), "Authentication rejected.")
                 : text(503, "Local demo unavailable.");
+    }
+
+    // This demo owns just one account. Suspending it stops admission for the life of this instance.
+    void suspendAccount() {
+        this.admissionOpen.set(false);
+        synchronized (this.signalLock) {
+            this.revision++;
+            this.lastRemoval = null;
+            this.removalContext = null;
+        }
     }
 
     private @NonNull MarshaledResponse reconciliationRequired() {
@@ -931,7 +1022,7 @@ public final class PasskeyApp {
     private static @NonNull MarshaledResponse response(int status, @NonNull String type,
             byte @NonNull [] body) {
         return MarshaledResponse.withStatusCode(status).headers(Map.of(
-                "Content-Type", List.of(type), "Cache-Control", List.of("no-store"),
+                "Content-Type", List.of(type), "Cache-Control", List.of("private, no-store"),
                 "Pragma", List.of("no-cache"), "Referrer-Policy", List.of("no-referrer"),
                 "X-Content-Type-Options", List.of("nosniff"), "Content-Security-Policy", List.of(CSP)))
                 .body(body).build();

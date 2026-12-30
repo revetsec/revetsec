@@ -171,7 +171,7 @@ final class OAuthStoreCoordinator {
   private final @NonNull Map<@NonNull OAuthStoreKey,@NonNull Instant> floors=new LinkedHashMap<>();
   private @Nullable StoreAdmission expectedAdmission;
   private StoreTimeObservation.@Nullable Healthy profile,lastObservation;
-  private @Nullable Instant latestTime,validBefore;
+  private @Nullable Instant latestTime,validBefore,proofBefore;
   private @Nullable OAuthOneUseAssertion earliestAssertion;
   private @Nullable OAuthIssuerRootV2 root;
   private @Nullable OAuthStoreEntry rootEntry;
@@ -215,6 +215,10 @@ final class OAuthStoreCoordinator {
   });}
   @NonNull OAuthStoreFence issuer(){checkOpen();return OAuthStoreFence.fromRoot(requireNonNull(this.root));}
   @NonNull Instant effectiveNow(){checkOpen();return requireNonNull(this.latestTime);}
+  void requireProofBefore(@NonNull Instant expiry){
+   checkOpen();if(!ordinary(expiry))throw failure(UNAVAILABLE);
+   this.proofBefore=expiry;
+  }
   void requireBefore(@NonNull Instant expiry){
    checkOpen();requireNonNull(expiry);if(!ordinary(expiry))throw failure(UNAVAILABLE);
    if(this.validBefore==null || expiry.isBefore(this.validBefore))this.validBefore=expiry;
@@ -290,6 +294,8 @@ final class OAuthStoreCoordinator {
    List<OAuthStoreTransaction.Mutation> changes=new ArrayList<>(mutations);
    // A barrier changes nothing, so it uses nothing up.
    OAuthOneUseAssertion proof=mutations.isEmpty()?null:this.earliestAssertion;
+   boolean proofFirst=this.proofBefore!=null && (this.validBefore==null || this.proofBefore.isBefore(this.validBefore));
+   if(proofFirst)requireBefore(requireNonNull(this.proofBefore));
    Instant releaseBefore=this.validBefore;
    if(proof!=null){
     requireBefore(proof.validBefore());
@@ -307,6 +313,7 @@ final class OAuthStoreCoordinator {
        case IDENTITY_ASSERTION -> OAuthServerAdmissionFailure.identityAssertion(reason);
       };
      }
+     if(proofFirst)throw OAuthServerClientAdmission.failure(OAuthServerAdmissionFailure.Reason.INVALID_DPOP_PROOF);
      if(this.expiryNoop){this.validBefore=null;finalTimed();return status;}
      if(this.expiryReason==OAuthServerException.Reason.TOKEN_REVOKED)throw OAuthServerClientAdmission.failure(OAuthServerAdmissionFailure.Reason.INVALID_TOKEN);
      if(this.expiryReason==OAuthServerException.Reason.INVALID_GRANT)throw OAuthServerClientAdmission.failure(OAuthServerAdmissionFailure.Reason.INVALID_GRANT);

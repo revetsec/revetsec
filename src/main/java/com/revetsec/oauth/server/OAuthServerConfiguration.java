@@ -123,11 +123,7 @@ final class OAuthServerConfiguration {
 		if (authority.endsWith(defaultPort)) authority = authority.substring(0, authority.length() - defaultPort.length());
 		return (https ? "https://" : "http://") + authority + (value.startsWith("/", end) ? "" : "/") + value.substring(end);
 	}
-	/** Whether any resource is in both sets, also when the sets spell it differently. */
-	static boolean shareResource(@NonNull Set<@NonNull String> first, @NonNull Set<@NonNull String> second) {
-		for (String resource : second) if (equalResource(resource, first) != null) return true;
-		return false;
-	}
+
 	/** Two spellings of one resource would leave it open which of them a token names. */
 	private static void requireOneSpelling(@NonNull Set<@NonNull String> resources) {
 		Set<String> comparable = new HashSet<>();

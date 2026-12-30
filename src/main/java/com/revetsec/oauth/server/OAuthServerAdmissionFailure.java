@@ -22,7 +22,7 @@ import org.jspecify.annotations.Nullable;
 /** Internal fixed classification; the future endpoint boundary translates it without retaining remote data. */
 final class OAuthServerAdmissionFailure extends RuntimeException {
 	private static final long serialVersionUID = 1L;
-	enum Reason { INVALID_TOKEN, INVALID_GRANT, PKCE_MISMATCH, REFRESH_REUSE, INVALID_REQUEST, REDIRECT_NOT_TRUSTED, PKCE_REQUIRED, INTERACTION_REUSED,
+	enum Reason { INVALID_DPOP_PROOF, INVALID_TOKEN, INVALID_GRANT, PKCE_MISMATCH, REFRESH_REUSE, INVALID_REQUEST, REDIRECT_NOT_TRUSTED, PKCE_REQUIRED, INTERACTION_REUSED,
 		UNKNOWN_CLIENT, INVALID_CLIENT, UNAUTHORIZED_CLIENT, INVALID_SCOPE, INVALID_TARGET, ACCESS_DENIED,
 		UNSUPPORTED_RESPONSE_TYPE, UNSUPPORTED_GRANT_TYPE, INFRASTRUCTURE, CONFIGURATION }
 	private final @NonNull Reason reason;

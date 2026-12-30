@@ -31,6 +31,12 @@ import java.util.Map;
 final class OAuthRequestWriter {
 	private final List<String> encodedPairs = new ArrayList<>();
 
+	@NonNull OAuthRequestWriter copy() {
+		OAuthRequestWriter copy = new OAuthRequestWriter();
+		copy.encodedPairs.addAll(this.encodedPairs);
+		return copy;
+	}
+
 	@NonNull OAuthRequestWriter add(@NonNull String name, @NonNull String value) {
 		try {
 			this.encodedPairs.add(FormUrlEncoding.encode(name) + "=" + FormUrlEncoding.encode(value));

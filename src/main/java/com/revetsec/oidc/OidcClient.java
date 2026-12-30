@@ -16,6 +16,7 @@
 
 package com.revetsec.oidc;
 
+import com.revetsec.StateSealer;
 import com.google.errorprone.annotations.CheckReturnValue;
 
 import com.revetsec.OutboundUriPolicy;
@@ -62,6 +63,7 @@ import static java.util.Objects.requireNonNull;
  */
 @ThreadSafe
 public final class OidcClient {
+	private final boolean requireDpop;
 	private final @Nullable OidcProviderCache<ProviderState> cache;
 	private final OAuthClient oauth;
 	private final String issuer;
@@ -107,11 +109,13 @@ public final class OidcClient {
 		this.configuredKeySource = builder.keySource; this.clientId = requireNonNull(builder.clientId);
 		this.algorithms = builder.algorithms; this.hmacAlgorithms = hmacAlgorithms(this.algorithms); this.trustedAudiences = builder.trustedAudiences;
 		this.trustedAuthorizedParties = builder.trustedAuthorizedParties; this.clockSkew = builder.clockSkew;
-		this.maximumIdTokenAge = builder.maximumIdTokenAge; this.clock = builder.clock; this.httpClient = builder.httpClient;
+		this.maximumIdTokenAge = builder.maximumIdTokenAge; this.requireDpop = builder.requireDpop;
+		this.clock = builder.clock; this.httpClient = builder.httpClient;
 		this.policy = builder.policy; this.allowInsecureLoopback = builder.allowInsecureLoopback;
 		this.acknowledgeUnpatchedRuntime = builder.acknowledgeUnpatchedRuntime; this.requestTimeout = builder.requestTimeout;
 		this.userInfo = new UserInfoEndpoint(HttpExchange.fromHttpClient(this.httpClient, this.policy, this.allowInsecureLoopback),
-				this.requestTimeout, this.clock, this.observer, new UserInfoAttemptGate(Limits.DISCOVERY_COOLDOWN.getDefaultDuration(), System::nanoTime));
+				this.requestTimeout, this.clock, this.observer, new UserInfoAttemptGate(Limits.DISCOVERY_COOLDOWN.getDefaultDuration(), System::nanoTime),
+				this.requireDpop, this.allowInsecureLoopback);
 		if (builder.metadata == null) {
 			this.cache = new OidcProviderCache<>(URI.create(builder.issuer), HttpExchange.fromHttpClient(this.httpClient, this.policy,
 					this.allowInsecureLoopback), this.policy, this.allowInsecureLoopback, this.requestTimeout, this.clock,
@@ -311,7 +315,7 @@ public final class OidcClient {
 		try {
 			String compact = completion.idToken();
 			if (compact == null) throw OidcValidationException.fromReason(OidcValidationException.Reason.ID_TOKEN_MISSING);
-			if (!completion.tokenType().equalsIgnoreCase("Bearer"))
+			if (!expectedTokenType(completion.tokenType()))
 				throw OidcValidationException.fromReason(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED);
 			token = provider.validator.validate(compact, completion.nonce(), completion.accessToken(), completion.code(),
 					completion.maxAge(), completion.acrValues(), deadline, completion.clientSecret());
@@ -396,7 +400,7 @@ public final class OidcClient {
 		@Override public @NonNull TokenResponse validate(OidcTransactionAccess.@NonNull RefreshCompletion payload, @NonNull Deadline deadline) {
 			String compact = payload.idToken();
 			if (compact == null) throw OidcValidationException.fromReason(OidcValidationException.Reason.ID_TOKEN_MISSING);
-			if (!payload.tokenType().equalsIgnoreCase("Bearer")) throw OidcValidationException.fromReason(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED);
+			if (!expectedTokenType(payload.tokenType())) throw OidcValidationException.fromReason(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED);
 			IdToken token = requireNonNull(this.selected).validator.validateDevice(compact, payload.accessToken(), acrValues, deadline, payload.clientSecret());
 			TokenResponse tokens = payload.releaseTokens();
 			this.authentication = new OidcAuthentication(token, tokens, clientId, proofOwner, acrValues);
@@ -434,11 +438,12 @@ public final class OidcClient {
 	 * Fetches UserInfo with the access token of a login. Returns checked data or a fixed local or endpoint rejection.
 	 * The login must belong to this issuer and client; this is checked before any request. The returned subject must
 	 * equal the subject of the login's ID token. JSON is the default; a configured signed response cannot be replaced by
-	 * JSON. The access token is sent only in a Bearer header to a permitted endpoint. The client rechecks an advertised
+	 * JSON. The access token is sent as Bearer or with a fresh DPoP proof to a permitted endpoint. The client rechecks an advertised
 	 * access-token lifetime at HTTP submission using both wall time and elapsed time since the token request.
 	 * <p>
 	 * One deadline covers discovery, UserInfo and signing-key lookup. Transport, metadata and transient endpoint failures
-	 * remain exceptions. No request is automatically retried and no UserInfo result is cached. After a refresh, use
+	 * remain exceptions. Only a valid DPoP nonce challenge permits one resubmission within the original deadline.
+	 * No UserInfo result is cached. After a refresh, use
 	 * {@link #fetchUserInfoResult(OidcRefresh)}.
 	 * @param authentication previously validated authentication for this issuer and client
 	 * @return the UserInfo outcome
@@ -503,7 +508,7 @@ public final class OidcClient {
 	}
 
 	/**
-	 * Sends one refresh POST with default options and returns checked tokens, a fixed rejection or an unfinished check,
+	 * Requests a refresh with default options and returns checked tokens, a fixed rejection or an unfinished check,
 	 * as {@link #refreshResult(RefreshToken, OidcSessionReference, TokenRequestOptions)} describes. Persist the
 	 * original session reference in trusted storage and serialize refreshes to avoid token-rotation races.
 	 * @param refreshToken current refresh credential
@@ -518,13 +523,13 @@ public final class OidcClient {
 	}
 
 	/**
-	 * Sends one refresh POST with scope/resource options and returns checked tokens, a fixed rejection or an unfinished
+	 * Requests a refresh with scope/resource options and returns checked tokens, a fixed rejection or an unfinished
 	 * check. The caller restricts scopes to the original grant. Any returned ID token must pass original-session
 	 * continuity checks before tokens are released: it must keep the original issuer, subject, audience and authorized
 	 * party. A nonce must match the original. An {@code auth_time} must not be earlier than the original or appear where
 	 * the original had none. The issue time must not be earlier than the original. The saved ACR acceptance set of the
 	 * original flow applies, not this client's login defaults, and the age limits for a login do not apply.
-	 * No request is automatically retried.
+	 * Only a valid DPoP nonce challenge permits one resubmission within the original deadline.
 	 * <p>
 	 * When ID tokens may need the provider's public keys and no usable key set is cached, the key set is loaded before the
 	 * refresh token is sent, so an unavailable key set does not cost the token. Once the provider has returned tokens,
@@ -543,11 +548,33 @@ public final class OidcClient {
 	@CheckReturnValue
 	public @NonNull OidcRefreshResult refreshResult(@NonNull RefreshToken refreshToken,
 			@NonNull OidcSessionReference original, @NonNull TokenRequestOptions options) {
+		return delegatedRefresh(refreshToken, original, options, Deadline.fromNow(this.totalDeadline), null);
+	}
+
+	@NonNull OAuthClient delegatedClient() { return this.oauth; }
+
+	boolean ownsLogin(@NonNull OidcAuthentication authentication) { return authentication.belongsTo(this.proofOwner); }
+
+	@NonNull String assurancePolicy() {
+		return this.issuerPolicy.isMicrosoftEntra() + "/" + this.clockSkew + "/" + this.maximumIdTokenAge + "/"
+				+ this.algorithms.stream().map(JwsAlgorithm::getWireValue).sorted().toList() + "/"
+				+ this.trustedAudiences.stream().sorted().map(OidcSessionReference::digest).toList() + "/"
+				+ this.trustedAuthorizedParties.stream().sorted().map(OidcSessionReference::digest).toList() + "/"
+				+ this.acrValues.stream().sorted().map(OidcSessionReference::digest).toList();
+	}
+
+	void checkReference(@NonNull OidcSessionReference original) {
+		if (this.issuerPolicy.isMicrosoftEntra()) original.checkMicrosoftEntraClient(this.clientId);
+		else original.checkClient(this.issuer, this.clientId);
+	}
+
+	@NonNull OidcRefreshResult delegatedRefresh(@NonNull RefreshToken refreshToken, @NonNull OidcSessionReference original,
+			@NonNull TokenRequestOptions options, @NonNull Deadline caller, OidcTransactionAccess.@Nullable RefreshAdmission admission) {
 		requireNonNull(refreshToken); requireNonNull(original); requireNonNull(options);
-		Deadline deadline = Deadline.fromNow(this.totalDeadline);
+		OidcTransactionAccess.get().checkRefresh(this.oauth, refreshToken, options);
+		Deadline deadline = caller.boundedBy(this.totalDeadline);
 		try {
-			if (this.issuerPolicy.isMicrosoftEntra()) original.checkMicrosoftEntraClient(this.clientId);
-			else original.checkClient(this.issuer, this.clientId);
+			checkReference(original);
 		} catch (OidcValidationException failure) {
 			return rejectedRefresh(failure, null);
 		}
@@ -556,7 +583,7 @@ public final class OidcClient {
 		try {
 			provider = provider(deadline);
 			requireSigningKeys(provider, deadline);
-			completion = OidcTransactionAccess.get().refresh(this.oauth, refreshToken, options, provider.metadata.oauthMetadata(), deadline, this.hmacAlgorithms);
+			completion = OidcTransactionAccess.get().refresh(this.oauth, refreshToken, options, provider.metadata.oauthMetadata(), deadline, this.hmacAlgorithms, admission);
 		} catch (OAuthErrorResponseException failure) {
 			if (!isEndpointRejection(failure)) throw failure;
 			return OidcRefreshResult.fromEndpoint(failure);
@@ -564,7 +591,7 @@ public final class OidcClient {
 		// The provider has answered, so the refresh token that was sent may be spent. Every failure from here on returns
 		// the latest refresh token and nothing else from the response.
 		TokenResponse tokens = completion.releaseTokens();
-		RefreshToken latest = tokens.getRefreshToken().orElse(refreshToken);
+		RefreshToken latest = OidcRefresh.latest(tokens, refreshToken);
 		@Nullable IdToken verified;
 		try {
 			verified = checkRefresh(provider, completion, original, deadline);
@@ -581,9 +608,13 @@ public final class OidcClient {
 		return OidcRefreshResult.fromRefresh(result);
 	}
 
-	private static @Nullable IdToken checkRefresh(@NonNull ProviderState provider, OidcTransactionAccess.@NonNull RefreshCompletion completion,
+	private boolean expectedTokenType(@NonNull String type) {
+		return type.equalsIgnoreCase(this.requireDpop ? "DPoP" : "Bearer");
+	}
+
+	private @Nullable IdToken checkRefresh(@NonNull ProviderState provider, OidcTransactionAccess.@NonNull RefreshCompletion completion,
 			@NonNull OidcSessionReference original, @NonNull Deadline deadline) {
-		if (!completion.tokenType().equalsIgnoreCase("Bearer")) throw OidcValidationException.fromReason(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED);
+		if (!expectedTokenType(completion.tokenType())) throw OidcValidationException.fromReason(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED);
 		String compact = completion.idToken();
 		if (completion.idTokenPresent() && compact == null) throw OidcValidationException.fromReason(OidcValidationException.Reason.ID_TOKEN_MALFORMED);
 		return compact == null ? null : provider.validator.validateRefresh(compact, original, completion.accessToken(), original.getRequiredAcrValues(), deadline, completion.clientSecret());
@@ -863,6 +894,29 @@ public final class OidcClient {
 		private IssuerParameterPolicy issuerParameterPolicy = IssuerParameterPolicy.METADATA_DRIVEN;
 		private boolean requirePkceAdvertised;
 		private boolean requirePushedAuthorizationRequests;
+		private boolean requireDpop;
+		private @Nullable StateSealer dpopKeySealer;
+
+		/** Requires ES256 proofs and DPoP access tokens. Browser flows need a key sealer.
+		 * @param value true to require proofs, null or false to disable
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder requireDpop(@Nullable Boolean value) {
+			this.requireDpop = Boolean.TRUE.equals(value);
+			return this;
+		}
+
+		/** Protects pending grant keys in both browser storage modes.
+		 * @param value trusted sealer, or null to clear
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder dpopKeySealer(@Nullable StateSealer value) {
+			this.dpopKeySealer = value;
+			return this;
+		}
+
 		private boolean allowInsecureLoopback;
 		private boolean acknowledgeUnpatchedRuntime;
 		private Duration minimumTimeToLive = Limits.DISCOVERY_MINIMUM_TIME_TO_LIVE.getDefaultDuration();
@@ -1242,6 +1296,7 @@ public final class OidcClient {
 					.requirePushedAuthorizationRequests(this.requirePushedAuthorizationRequests)
 					.httpClient(this.httpClient).outboundUriPolicy(this.policy).requestTimeout(this.requestTimeout)
 					.totalDeadline(this.totalDeadline).clock(this.clock).observer(this.observer)
+					.requireDpop(this.requireDpop).dpopKeySealer(this.dpopKeySealer)
 					.allowInsecureLoopback(this.allowInsecureLoopback).acknowledgeUnpatchedRuntime(this.acknowledgeUnpatchedRuntime).build();
 			OidcClient client = new OidcClient(this, oauth);
 			if (this.issuerPolicy.isMicrosoftEntra()) ObserverDispatch.dispatch(this.observer, OidcObserver::didEnableMicrosoftEntraMultiTenant);

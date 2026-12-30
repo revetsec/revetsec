@@ -23,6 +23,7 @@ public final class JwtValidationAccess {
 	public interface Operations {
 		String validateDpopBound(String compact);
 
+		String validateIssuerStatus(String compact);
 		String validatePrepared(String compact);
 	}
 }

@@ -9,13 +9,13 @@ mvn -Dmaven.javadoc.skip=true -Dmaven.test.skip=true install
 mvn -f store-conformance/pom.xml install
 ```
 
-Add the kit and its matching JUnit Jupiter 6.1.3 engine to your test dependencies. If your build manages JUnit versions centrally, align them with `org.junit:junit-bom:6.1.3`. The packaged consumer uses Maven Surefire 3.6.0.
+Add the kit and its matching JUnit Jupiter 6.1.3 engine to your test dependencies. If your build manages JUnit versions centrally, align them with `org.junit:junit-bom:6.1.3`. The packaged consumer uses Maven Surefire 3.7.0.
 
 ```xml
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec-store-conformance</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
   <scope>test</scope>
 </dependency>
 <dependency>
@@ -41,13 +41,19 @@ For WebAuthn and TOTP, choose the base suite for the portable transaction checks
 
 The controlled checks exercise both edges of a time window, reads and timed writes during an outage, and writes prepared before a generation change. Report which suite passed. Durable stores also need backend-specific tests for restart, restore, acknowledgement loss, and contention across independent database connections.
 
-To try the four compiled consumers against the installed kit, run `mvn -f store-conformance/consumer/pom.xml clean test`. The [passkey consumer](consumer/src/test/java/example/stores/PasskeyStoreTests.java) uses the in-memory WebAuthn store. The issuer consumer uses a test-only controllable backend.
+To try the compiled consumers against the installed kit, run `mvn -f store-conformance/consumer/pom.xml clean test`. The [passkey consumer](consumer/src/test/java/example/stores/PasskeyStoreTests.java) uses the in-memory WebAuthn store. The issuer consumer uses a test-only controllable backend.
 
-For a named test module, declare `requires com.revetsec.conformance.store;` and open the package containing your concrete test classes to JUnit. For example, the [consumer module](consumer/src/module-test/java/module-info.java) declares `opens example.stores to org.junit.platform.commons;` so Jupiter can instantiate its package-private fixtures. Run the same four consumer suites on the module path with the CI command below.
+For a named test module, declare `requires com.revetsec.conformance.store;` and open the package containing your concrete test classes to JUnit. For example, the [consumer module](consumer/src/module-test/java/module-info.java) declares `opens example.stores to org.junit.platform.commons;` so Jupiter can instantiate its package-private fixtures. Run the same consumer suites on the module path with the CI command below.
 
 ```sh
 sh store-conformance/consumer/test-module-path.sh
 ```
+
+## Test delegated renewal and proof replay
+
+Extend `DelegatedRefreshStoreConformanceTests` or `DpopReplayCacheConformanceTests` with independent views of the same isolated backend. For a fixture that controls time and faults, use the corresponding `DelegatedRefreshControlledStoreConformanceTests` or `DpopControlledReplayCacheConformanceTests`. The controlled hooks belong in tests. Never expose a reset or fault switch through the application store.
+
+See [the memory and file pilots](../examples/delegated-refresh/README.md). Test the actual account transaction and closure queue in addition to the portable contract. A restart must preserve live proof reservations until their retention deadline.
 
 ## Run the PostgreSQL store suites
 
@@ -76,4 +82,8 @@ mvn -f store-conformance/pom.xml -Prelease -Dgpg.skip=true clean verify
 
 This produces the main, sources and Javadoc JARs and the CycloneDX SBOM. The kit’s compile dependency graph includes Revetsec core and JUnit Jupiter API. Both stay on the downstream test classpath when the kit has test scope.
 
-After publishing core, run `mvn -f store-conformance/pom.xml clean deploy -Prelease` from the same tagged core checkout. Maven signs and uploads the kit to Central for validation. Publish the kit deployment in the Central Portal. [Signing setup and publication order](../RELEASING.md)
+The project owner includes both signed kits in the same local ZIP as core. Follow the [release runbook](../RELEASING.md) to prepare, verify and publish one deployment.
+
+The consumer runs both replay suites against a test file on the class path and module path. One test starts a separate writer JVM and reads its live mark after exit. The test uses a single writer and a controlled clock. It gives no evidence about simultaneous processes, power loss or production database behavior.
+
+For the controlled delegated suite expose `cleanupStore()` over the same isolated backend. Exercise family creation, monotonic revisions, expiry, account suspension, concurrent admissions, receipt loss and exclusive cleanup claims. Both consumer launch modes run the delegated contracts against the memory and file pilots. The [pilot tests](../examples/delegated-refresh) include deliberately faulty stores. The kit checks individual predicates. It cannot establish that every check and the write happen atomically. Exercise that guarantee with concurrency tests against your actual backend.

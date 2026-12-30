@@ -730,6 +730,36 @@ final class OidcUserInfoTests {
 	private static OidcClient.@NonNull Builder lazy(@NonNull TestHttpsServer server) { return OidcClient.withIssuer(server.getBaseUri().toString()).clientId("client").redirectUri(CALLBACK).clock(CLOCK).httpClient(TestTls.httpClient()).jwksSource(keys()); }
 	private static @NonNull Map<@NonNull String,@NonNull String> claims(@NonNull TestHttpsServer server) { Map<String,String> claims = new LinkedHashMap<>(); claims.put("iss", JsonText.string(server.getBaseUri().toString())); claims.put("sub", JsonText.string(SUBJECT)); claims.put("aud", "\"client\""); return claims; }
 	private static @NonNull String sign(@NonNull Map<@NonNull String,@NonNull String> claims, boolean forged) { return TestJws.withAlgorithm(Algorithm.RS256).kid("key").payload(JsonText.object(new ArrayList<>(claims.entrySet()))).sign(forged ? Fixture.NEGATIVE_ATTACKER_RSA_2048.getPrivateKey() : Fixture.IDP_SIGNING_RSA_2048.getPrivateKey()); }
+	@Test void userInfoHasItsOwnNonceAndNoThirdAttempt() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var client = builder(server).requireDpop(true).dpopKeySealer(TestSealers.fromFixedKey()).build();
+			OidcAuthentication authentication = authenticate(server, client, ACCESS, 300);
+			var challenged = TestHttpsServer.Response.withStatus(401).header("WWW-Authenticate", "DPoP error=\"use_dpop_nonce\"")
+					.header("DPoP-Nonce", "first").build();
+			var second = TestHttpsServer.Response.withStatus(401).header("WWW-Authenticate", "DPoP error=\"use_dpop_nonce\"")
+					.header("DPoP-Nonce", "second").build();
+			var good = TestHttpsServer.Response.withStatus(200).header("Content-Type", "application/json")
+					.header("DPoP-Nonce", "success").body(json()).build();
+			server.script("/userinfo", TestHttpsServer.Script.fromSequence(List.of(challenged, second, good, good)));
+			var denial = assertInstanceOf(OidcUserInfoResult.RejectedEndpoint.class, client.fetchUserInfoResult(authentication));
+			assertEquals(401, denial.getStatus());
+			assertEquals(OAuthEndpointError.USE_DPOP_NONCE, denial.getError());
+			assertEquals(2, server.getHitCount("/userinfo"));
+			assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(authentication));
+			assertInstanceOf(OidcUserInfoResult.Succeeded.class, client.fetchUserInfoResult(authentication));
+			var calls = server.getRequests("/userinfo");
+			for (int i = 0; i < calls.size(); i++) {
+				var call = calls.get(i);
+				assertEquals("DPoP " + ACCESS, call.getHeader("Authorization").orElseThrow());
+				String proof = call.getHeader("DPoP").orElseThrow();
+				String claims = new String(java.util.Base64.getUrlDecoder().decode(proof.split("\\.", -1)[1]), java.nio.charset.StandardCharsets.UTF_8);
+				assertTrue(claims.contains("\"ath\""));
+				if (i == 0) assertFalse(claims.contains("\"nonce\""));
+				else assertTrue(claims.contains("\"nonce\":\"" + List.of("first", "second", "success").get(i - 1) + "\""));
+			}
+		}
+	}
+
 	private static @NonNull OidcAuthentication authenticate(@NonNull TestHttpsServer server, @NonNull OidcClient client, @NonNull String access, long lifetime) throws Exception {
 		return authenticate(server, client, access, lifetime, Map.of());
 	}
@@ -737,10 +767,47 @@ final class OidcUserInfoTests {
 		AuthorizationRedirect redirect = client.beginAuthentication(); QueryParameters query = QueryParameters.parse(redirect.getAuthorizationUri().getRawQuery());
 		Map<String,String> claims = claims(server); claims.put("nonce", JsonText.string(query.getValues("nonce").get(0))); claims.put("iat", Long.toString(NOW.getEpochSecond())); claims.put("exp", Long.toString(NOW.plusSeconds(300).getEpochSecond()));
 		claims.putAll(additionalClaims);
-		server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200, "{\"access_token\":" + JsonText.string(access) + ",\"token_type\":\"Bearer\",\"expires_in\":" + lifetime + ",\"refresh_token\":" + JsonText.string(REFRESH) + ",\"id_token\":" + JsonText.string(sign(claims, false)) + "}")));
+		server.script("/token", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200, "{\"access_token\":" + JsonText.string(access) + ",\"token_type\":\"" + (query.getValues("dpop_jkt").isEmpty() ? "Bearer" : "DPoP") + "\",\"expires_in\":" + lifetime + ",\"refresh_token\":" + JsonText.string(REFRESH) + ",\"id_token\":" + JsonText.string(sign(claims, false)) + "}")));
 		StateSealer sealer = TestSealers.fromFixedKey(); PendingAuthorizationSource source = PendingAuthorizationSource.fromSealedForm(redirect.getPendingAuthorization().toSealedForm(sealer, "userinfo"), sealer, "userinfo");
 		return assertInstanceOf(OidcAuthenticationResult.Succeeded.class, client.completeAuthenticationResult(assertInstanceOf(AuthorizationResponseParseResult.Succeeded.class, AuthorizationResponse.fromQueryStringResult("state=" + query.getValues("state").get(0) + "&code=TEST-ONLY-code")).getResponse(), source, CALLBACK)).getAuthentication();
 	}
 	private static void respond(@NonNull TestHttpsServer server, int status, @NonNull String media, @NonNull String body) { server.script("/userinfo", TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.withStatus(status).header("Content-Type", media).body(body).build())); }
 	private static void discovery(@NonNull TestHttpsServer server, @Nullable String algorithms) { server.script(DISCOVERY, TestHttpsServer.Script.fromResponse(TestHttpsServer.Response.fromJson(200, "{\"issuer\":" + JsonText.string(server.getBaseUri().toString()) + ",\"authorization_endpoint\":" + JsonText.string(server.uri("/authorize").toString()) + ",\"token_endpoint\":" + JsonText.string(server.uri("/token").toString()) + ",\"jwks_uri\":" + JsonText.string(server.uri("/jwks").toString()) + ",\"userinfo_endpoint\":" + JsonText.string(server.uri("/userinfo").toString()) + ",\"subject_types_supported\":[\"public\"],\"id_token_signing_alg_values_supported\":[\"RS256\"],\"response_types_supported\":[\"code\"]" + (algorithms == null ? "" : ",\"userinfo_signing_alg_values_supported\":" + algorithms) + "}"))); }
+
+	@Test void dpopRefreshRetainsTheKeyWithoutAnIdTokenAndRejectsABearerResult() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var client = builder(server).requireDpop(true).dpopKeySealer(TestSealers.fromFixedKey()).build();
+			var login = authenticate(server, client, ACCESS, 300);
+			var original = login.getTokens().getRefreshToken().orElseThrow();
+			var key = original.getDpopKey().orElseThrow();
+			server.script("/token", TestHttpsServer.Script.fromSequence(List.of(
+					TestHttpsServer.Response.fromJson(200, "{\"access_token\":\"TEST-ONLY-next\",\"token_type\":\"DPoP\",\"expires_in\":300}"),
+					TestHttpsServer.Response.fromJson(200, "{\"access_token\":\"TEST-ONLY-wrong\",\"token_type\":\"Bearer\",\"refresh_token\":\"TEST-ONLY-rotated\"}"))));
+			var refresh = assertInstanceOf(OidcRefreshResult.Succeeded.class,
+					client.refreshResult(original, login.getSessionReference())).getRefresh();
+			assertTrue(refresh.getIdToken().isEmpty());
+			assertTrue(refresh.getTokens().getRefreshToken().isEmpty());
+			assertEquals(original.getValue(), refresh.getRefreshToken().getValue());
+			assertSame(key, refresh.getRefreshToken().getDpopKey().orElseThrow());
+			assertSame(key, refresh.getTokens().getAccessToken().getDpopKey().orElseThrow());
+			var refused = assertInstanceOf(OidcRefreshResult.Rejected.class,
+					client.refreshResult(refresh.getRefreshToken(), refresh.getSessionReference()));
+			assertEquals(OidcValidationException.Reason.TOKEN_TYPE_UNSUPPORTED, refused.getReason());
+			assertEquals("TEST-ONLY-rotated", refused.getRefreshTokenToRevoke().orElseThrow().getValue());
+			assertSame(key, refused.getRefreshTokenToRevoke().orElseThrow().getDpopKey().orElseThrow());
+		}
+	}
+
+	@Test void ineligiblePublicRefreshUpgradeStopsBeforeDiscovery() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var login = authenticate(server, builder(server).requireDpop(true).dpopKeySealer(TestSealers.fromFixedKey()).build(), ACCESS, 300);
+			var client = lazy(server).requireDpop(true).dpopKeySealer(TestSealers.fromFixedKey()).build();
+			var bound = login.getTokens().getRefreshToken().orElseThrow();
+			var upgrade = TokenRequestOptions.builder().allowDpopUpgrade(true).build();
+			int posts = server.getHitCount("/token");
+			assertThrows(IllegalArgumentException.class, () -> client.refreshResult(bound, login.getSessionReference(), upgrade));
+			assertEquals(0, server.getHitCount(DISCOVERY));
+			assertEquals(posts, server.getHitCount("/token"));
+		}
+	}
 }

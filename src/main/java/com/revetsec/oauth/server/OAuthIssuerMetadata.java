@@ -70,6 +70,7 @@ final class OAuthIssuerMetadata {
    if(!assertionAlgorithms.isEmpty()) builder.put("revocation_endpoint_auth_signing_alg_values_supported",array(assertionAlgorithms)); }
   if(introspection!=null) { endpoint(introspection,insecureLoopback);builder.put("introspection_endpoint",introspection.toString())
     .put("introspection_endpoint_auth_methods_supported",array(capabilities.introspectionAuthenticationMethods())); }
+  if(capabilities.dpop()) builder.put("dpop_signing_alg_values_supported",array(List.of("ES256")));
   if(capabilities.clientMetadataDocuments()) builder.put("client_id_metadata_document_supported",true);
   this.metadata=builder.build();
  }

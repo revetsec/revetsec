@@ -1,0 +1,94 @@
+/*
+ * Copyright 2026 Revetware LLC.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.revetsec.servlet.NAMESPACE;
+
+import NAMESPACE.servlet.http.HttpServlet;
+import NAMESPACE.servlet.http.HttpServletRequest;
+import NAMESPACE.servlet.http.HttpServletResponse;
+import com.revetsec.oauth.DpopChallenge;
+import com.revetsec.oauth.server.IssuerUnderTest;
+import com.revetsec.oauth.server.OAuthIssuerCallerResult;
+import com.revetsec.jose.JwsAlgorithm;
+import java.net.*;
+import java.net.http.*;
+import java.nio.file.Path;
+import java.util.*;
+import org.apache.catalina.startup.Tomcat;
+
+/** Network check for the two servlet namespaces with a fixed external origin and raw public path. */
+public final class ServletCarrier extends HttpServlet {
+	private static final String PATH = "/gateway/%7Eteam/mcp";
+	private final IssuerUnderTest issuer = new IssuerUnderTest();
+
+	@Override protected void doPost(HttpServletRequest request, HttpServletResponse response) {
+		var authorization = ServletBrowserRequestOrigins.valuesFor(request, "Authorization");
+		var proofs = ServletBrowserRequestOrigins.valuesFor(request, "DPoP");
+		var result = this.issuer.check(request.getMethod(), request.getRequestURI(), authorization, proofs);
+		response.setHeader("Cache-Control", "no-store");
+		if (result instanceof OAuthIssuerCallerResult.Client) {
+			response.setStatus(204);
+			return;
+		}
+		if (!(result instanceof OAuthIssuerCallerResult.DpopRejected denied)) throw new AssertionError();
+		var error = denied.getDpopError();
+		response.setStatus(error.getStatusCode());
+		response.addHeader("WWW-Authenticate", DpopChallenge.withAlgorithms(Set.of(JwsAlgorithm.ES256)).error(error).build().getHeaderValue());
+	}
+
+	private static void check(HttpClient client, URI uri, int expected, String... fields) throws Exception {
+		var request = HttpRequest.newBuilder(uri).timeout(java.time.Duration.ofSeconds(5))
+				.header("X-Forwarded-Prefix", "/not-the-public-path").POST(HttpRequest.BodyPublishers.noBody());
+		for (int i = 0; i < fields.length; i += 2) request.header(fields[i], fields[i + 1]);
+		var response = client.send(request.build(), HttpResponse.BodyHandlers.discarding());
+		if (response.statusCode() != expected) throw new AssertionError("Expected " + expected + ", received " + response.statusCode());
+		if (!response.headers().allValues("Cache-Control").equals(List.of("no-store"))) throw new AssertionError();
+		var challenges = response.headers().allValues("WWW-Authenticate");
+		if (expected == 204) {
+			if (!challenges.isEmpty()) throw new AssertionError();
+		} else if (challenges.size() != 1 || !challenges.get(0).startsWith("DPoP ")
+				|| !challenges.get(0).contains(expected == 400 ? "invalid_request" : "invalid_dpop_proof")) throw new AssertionError();
+	}
+
+	public static void main(String[] args) throws Exception {
+		var server = new Tomcat();
+		server.setBaseDir(Path.of(args[0]).toAbsolutePath().toString());
+		server.setPort(0);
+		var connector = server.getConnector();
+		connector.setProperty("address", "127.0.0.1");
+		connector.setProperty("maxHttpRequestHeaderSize", "32768");
+		var servlet = new ServletCarrier();
+		var context = server.addContext("", Path.of(args[0]).toAbsolutePath().toString());
+		Tomcat.addServlet(context, "check", servlet);
+		context.addServletMappingDecoded("/*", "check");
+		try {
+			server.start();
+			var uri = URI.create("http://127.0.0.1:" + connector.getLocalPort() + PATH);
+			try (var client = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).version(HttpClient.Version.HTTP_1_1).build()) {
+				String auth = servlet.issuer.authorization(), proof = servlet.issuer.proof(PATH);
+				check(client, uri, 400, "Authorization", auth, "authorization", auth, "DPoP", proof);
+				check(client, uri, 400, "Authorization", auth, "DPoP", proof, "dpop", proof, "DPOP", proof);
+				check(client, uri, 401, "Authorization", auth);
+				check(client, uri, 401, "Authorization", auth, "DPoP", "a".repeat(8193));
+				check(client, uri, 401, "Authorization", auth, "DPoP", proof.substring(0, proof.length() / 2));
+				check(client, uri, 401, "Authorization", auth, "DPoP", servlet.issuer.proof("/mcp"));
+				check(client, uri, 204, "aUtHoRiZaTiOn", auth, "dPoP", proof);
+				check(client, uri, 401, "Authorization", auth, "DPoP", proof);
+				System.out.println("NAMESPACE real carrier passed");
+			}
+		} finally { server.stop(); server.destroy(); }
+	}
+}

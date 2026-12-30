@@ -19,7 +19,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>example.app</groupId>
   <artifactId>testkit-consumer</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
   <name>Revetsec test kit consumer</name>
   <properties>
     <maven.compiler.release>17</maven.compiler.release>

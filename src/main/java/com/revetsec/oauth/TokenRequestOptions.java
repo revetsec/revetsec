@@ -48,6 +48,7 @@ public final class TokenRequestOptions {
 	private final @NonNull Map<@NonNull String, @NonNull String> additionalParameters;
 
 	private TokenRequestOptions(@NonNull Builder builder) {
+		this.allowDpopUpgrade = builder.allowDpopUpgrade;
 		this.scopes = builder.scopes;
 		this.resources = builder.resources;
 		this.resourcesOverridden = builder.resourcesOverridden;
@@ -80,6 +81,8 @@ public final class TokenRequestOptions {
 	 */
 	public @NonNull List<@NonNull URI> getResources() { return this.resources; }
 
+	private final boolean allowDpopUpgrade;
+	boolean allowDpopUpgrade() { return this.allowDpopUpgrade; }
 	boolean resourcesOverridden() { return this.resourcesOverridden; }
 
 	/**
@@ -105,6 +108,20 @@ public final class TokenRequestOptions {
 		private @NonNull List<@NonNull URI> resources = List.of();
 		private boolean resourcesOverridden;
 		private @NonNull Map<@NonNull String, @NonNull String> additionalParameters = Map.of();
+
+		private boolean allowDpopUpgrade;
+
+		/** Allows a DPoP-enabled public client to upgrade an unbound token during a direct refresh
+		 * at a trusted server that supports migration. Passing enabled options to another operation
+		 * causes that operation to throw {@link IllegalArgumentException}.
+		 * @param value true to allow the upgrade, null or false to require a key
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder allowDpopUpgrade(@Nullable Boolean value) {
+			this.allowDpopUpgrade = Boolean.TRUE.equals(value);
+			return this;
+		}
 
 		private Builder() {
 		}

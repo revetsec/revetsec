@@ -198,6 +198,21 @@ public final class Limits {
 	public static final Limit BEARER_CHALLENGE_SIZE = Limit.fromAmounts("Bearer challenge size", Unit.BYTES,
 			8 * KIB, KIB, 64 * KIB);
 
+	/** Resource challenge fields. */
+	public static final Limit RESOURCE_CHALLENGE_FIELDS = Limit.fromAmounts("Resource challenge fields", Unit.COUNT, 32, 32, 32);
+	/** Resource challenges. */
+	public static final Limit RESOURCE_CHALLENGES = Limit.fromAmounts("Resource challenges", Unit.COUNT, 32, 32, 32);
+	/** Resource challenge parameters. */
+	public static final Limit RESOURCE_CHALLENGE_PARAMETERS = Limit.fromAmounts("Resource challenge parameters", Unit.COUNT, 32, 32, 32);
+
+	/** DPoP nonce bytes. */
+	public static final Limit DPOP_NONCE_BYTES = Limit.fromAmounts("DPoP nonce bytes", Unit.BYTES, 1024, 1024, 1024);
+	/** DPoP resource nonce origins. */
+	public static final Limit DPOP_NONCE_ORIGINS = Limit.fromAmounts("DPoP resource nonce origins", Unit.COUNT, 10_000, 10_000, 10_000);
+
+	/** Step-up ACR values. */
+	public static final Limit STEP_UP_ACR_VALUES = Limit.fromAmounts("Step-up ACR values", Unit.COUNT, 32, 32, 32);
+
 	// DPoP proofs (RFC 9449)
 
 	/**
@@ -653,6 +668,12 @@ public final class Limits {
 			AUTHORIZATION_RESPONSE_QUERY_SIZE,
 			BEARER_CREDENTIAL_SIZE,
 			BEARER_CHALLENGE_SIZE,
+			RESOURCE_CHALLENGE_FIELDS,
+			RESOURCE_CHALLENGES,
+			RESOURCE_CHALLENGE_PARAMETERS,
+			DPOP_NONCE_BYTES,
+			DPOP_NONCE_ORIGINS,
+			STEP_UP_ACR_VALUES,
 			DPOP_PROOF_SIZE,
 			DPOP_PROOF_WINDOW,
 			DPOP_REPLAY_CACHE_ENTRIES,

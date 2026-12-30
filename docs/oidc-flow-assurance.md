@@ -40,3 +40,7 @@ Version 1 does not record the original per-flow acceptance set. Parsing refuses 
 Token revocation uses a separately configured `OAuthClient.revokeResult`, with the same trusted issuer, client registration and selected client authentication. The application chooses the actual refresh/access credential and token-type hint, and handles the explicit result or infrastructure exception. A successful revocation response may also mean the token was already unknown; it does not prove local sessions or every provider session ended.
 
 Local session invalidation, token revocation and [RP-initiated logout](oidc-logout.md) are separate application decisions. Bound them under the application's budget, close local authority as required, and never automatically retry an uncertain credential-bearing endpoint call or restore a closed session because a provider step failed. This release adds no separate OIDC revocation facade.
+
+## Require new evidence for one action
+
+An API can attach `StepUpRequirements` to a Bearer or DPoP challenge when a valid user credential lacks sufficient authentication. Match advertised requirements to trusted local policy before starting an interactive login. Bind its state, browser, account, authentication event and exact new credential to a single confirmation. Check age and context again at action time. A refresh cannot stand in for authentication. See [the action example](../examples/authentication-step-up/README.md). The self-issued OAuth playground does not establish this evidence and returns no authentication step-up challenge.

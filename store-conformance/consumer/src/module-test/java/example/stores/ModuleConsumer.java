@@ -32,7 +32,7 @@ public final class ModuleConsumer {
     public static void main(String[] args) {
         Launcher launcher = LauncherFactory.create();
         PrintWriter output = new PrintWriter(System.out, true);
-        for (Class<?> suite : List.of(IssuerStoreTests.class, TotpStoreTests.class, PasskeyStoreTests.class, PendingLoginStoreTests.class)) {
+        for (Class<?> suite : List.of(RefreshTests.class, FileRefreshTests.class, ReplayTests.class, FileReplayTests.class, IssuerStoreTests.class, TotpStoreTests.class, PasskeyStoreTests.class, PendingLoginStoreTests.class)) {
             LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request().selectors(selectClass(suite)).build();
             SummaryGeneratingListener listener = new SummaryGeneratingListener();
             launcher.execute(request, listener);

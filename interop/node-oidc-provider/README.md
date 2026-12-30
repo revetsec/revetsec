@@ -54,7 +54,7 @@ The 2026-12-21 refresh moved the base to Node 26.15.1 (Active LTS) on Alpine 3.2
 
 A separate test mode, `TEST_RESOURCE_MODE=m5`, makes resource indicators issue strict RFC 9068 JWT access tokens for the configured MCP resource and opaque tokens for a separate introspection resource. Code and client-credentials grants use the provider's real issuance paths. Signing keys rotate when the same local provider restarts; storage resets with that restart.
 
-The node provider rejects structured JWTs at its introspection and revocation endpoints (observed with 9.12.2). Tests preserve that rejection as a provider failure; audience-checked JSON introspection and revocation use the genuine opaque resource. Keycloak separately exercises JWT introspection. No provider implementation is patched or introspection audience check disabled. JWT introspection responses, PAR and DPoP remain later scope.
+The node provider rejects structured JWTs at its introspection and revocation endpoints (observed with 9.12.2). Tests preserve that rejection as a provider failure; audience-checked JSON introspection and revocation use the genuine opaque resource. Keycloak separately exercises JWT introspection. No provider implementation is patched or introspection audience check disabled. JWT introspection responses remain outside this profile. The separate DPoP profile exercises both direct requests and PAR.
 
 The separate `TEST_RESOURCE_MODE=playground` preset enables real public-client registration and the exact loopback HTTPS resource `TEST_PLAYGROUND_RESOURCE` (default `https://localhost:8443/mcp`). Only `mcp:discover` and `mcp:whoami` resource scopes are configured. `TEST_PLAYGROUND_TOKEN_FORMAT=jwt|opaque` selects actual provider JWT issuance or opaque issuance for audience-checked introspection. The fixed confidential test client may introspect tokens for that exact resource, including dynamically registered public clients; its authorization remains independent of the resource server's audience validation. Set `TEST_BIND_ADDRESS=127.0.0.1` when running Node directly on the host. Docker keeps its internal listener and must publish only an explicit loopback host port. Default OIDF and `m5` profiles are unchanged. See [the unpublished examples](../../examples/README.md) for startup and scoped HTTPS trust.
 
@@ -67,3 +67,18 @@ mvn -Pintegration -Dmaven.javadoc.skip=true verify
 ```
 
 The resource-provider fixtures refuse test-time pulls; CI prepares the same pinned image explicitly before Failsafe starts. To select another locally built node image, set `-Drevetsec.nodeProviderImage=<local-image>`; tests require the expected installed provider version. TLS uses a fresh SAN-correct test certificate and a scoped trust context. Loopback bindings and test-only credentials do not define a deployment authentication policy.
+
+## Check proof and authentication behavior
+
+Use the pinned image with `DpopProviderIT` for the nonce-required profile, and `InteractiveEvidenceIT` for the separate interactive prompt. Each fixture uses only disposable identities. The former keeps the provider live across client restart. In that profile the original access token lasts 60 seconds and its replacement lasts 600 seconds. The coordination test advances only the local eligibility and store clocks and pauses after durable admission. The second node observes the owner without submitting another refresh. Both use local TLS trust. Do not deploy either configuration.
+
+The following independent check passes synthetic proofs directly to the image's `jose` installation. Run after compiling core and building the pinned image. Do not retain the pipe contents.
+
+```sh
+out=$(mktemp -d)
+javac -proc:none -cp target/classes -d "$out" interop/node-oidc-provider/ProofProbe.java
+java -cp "${out}:target/classes" com.revetsec.oauth.ProofProbe |
+  docker run --rm -i --network none --entrypoint node \
+    -v "$PWD/interop/node-oidc-provider/verify-dpop.mjs:/app/verify-dpop.mjs:ro" \
+    revetsec-interop/node-oidc-provider:local /app/verify-dpop.mjs
+```

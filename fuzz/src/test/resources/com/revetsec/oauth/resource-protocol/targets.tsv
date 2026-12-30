@@ -1,0 +1,3 @@
+https://api.example	https://api.example/
+https://api.example/prefix/mcp?read=1	https://api.example/prefix/mcp
+https://api.example/tenant%20north?q=2	https://api.example/tenant%20north

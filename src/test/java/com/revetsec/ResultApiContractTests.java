@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ResultApiContractTests {
     private static final Set<String> PROVIDER_CONSTRUCTIBLE_RESULTS = Set.of(
             "com.revetsec.oauth.server.OAuthStoreReadResult",
+            "com.revetsec.oidc.DelegatedRefreshStore$ReadResult",
             "com.revetsec.password.PasswordPepperSnapshotResult",
             "com.revetsec.saml.SamlPendingConsumeResult",
             "com.revetsec.scim.ScimStringMatchResult",
@@ -41,8 +42,12 @@ final class ResultApiContractTests {
         for (Class<?> base : exportedSealedResults()) {
             assertTrue(base.isSealed());
             assertRestrictedConstructors(base);
-            for (Class<?> leaf : base.getPermittedSubclasses()) {
-                assertTrue(Modifier.isFinal(leaf.getModifiers()));
+            for (Class<?> leaf : descendants(base)) {
+                if (leaf == com.revetsec.oauth.server.OAuthIssuerCallerResult.Rejected.class) {
+                    assertTrue(leaf.isSealed() && Modifier.isAbstract(leaf.getModifiers()));
+                    assertEquals(Set.of(com.revetsec.oauth.server.OAuthIssuerCallerResult.BearerRejected.class,
+                            com.revetsec.oauth.server.OAuthIssuerCallerResult.DpopRejected.class), Set.of(leaf.getPermittedSubclasses()));
+                } else assertTrue(Modifier.isFinal(leaf.getModifiers()), leaf::getName);
                 assertRestrictedConstructors(leaf);
                 for (var field : leaf.getDeclaredFields()) {
                     if (field.isSynthetic() || Modifier.isStatic(field.getModifiers())) continue;
@@ -59,7 +64,7 @@ final class ResultApiContractTests {
         Set<String> providerResults = new TreeSet<>();
         for (Class<?> base : exportedSealedResults()) {
             boolean hasFactory = hasPublicFactory(base);
-            for (Class<?> leaf : base.getPermittedSubclasses())
+            for (Class<?> leaf : descendants(base))
                 if (!leaf.isEnum()) hasFactory |= hasPublicFactory(leaf);
             if (hasFactory) providerResults.add(base.getName());
         }
@@ -114,6 +119,15 @@ final class ResultApiContractTests {
                         .map(type -> analysis.getElements().getBinaryName(type).toString())
                         .toList());
         return names.stream().map(ResultApiContractTests::loadClass).toList();
+    }
+
+    private static java.util.@NonNull List<@NonNull Class<?>> descendants(@NonNull Class<?> base) {
+        java.util.List<Class<?>> result = new java.util.ArrayList<>();
+        for (Class<?> type : base.getPermittedSubclasses()) {
+            result.add(type);
+            if (type.isSealed()) result.addAll(descendants(type));
+        }
+        return result;
     }
 
     private static @NonNull Class<?> loadClass(@NonNull String name) {

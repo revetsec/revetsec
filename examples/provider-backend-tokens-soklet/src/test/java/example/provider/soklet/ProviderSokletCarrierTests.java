@@ -48,4 +48,22 @@ final class ProviderSokletCarrierTests {
  private static int session(int port,@NonNull String cookies)throws Exception{try(var socket=new java.net.Socket(java.net.InetAddress.getByName("127.0.0.1"),port)){socket.setSoTimeout(5000);
   socket.getOutputStream().write(("GET /session HTTP/1.1\r\nHost: app.example\r\nCookie: "+cookies+"\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));socket.getOutputStream().flush();
   String status=new String(socket.getInputStream().readNBytes(12),StandardCharsets.US_ASCII);assertTrue(status.matches("HTTP/1\\.1 [0-9]{3}"),status);return Integer.parseInt(status.substring(9));}}
+
+	@Test void appleUsesOneNativeRequestBindingAndNoBrowserCookies() throws Exception {
+		try (var fixture = new ProviderFixture()) {
+			var recipe = new SokletProviderTokensRecipe(fixture.application(), true);
+			assertEquals(403, recipe.handle(request("/apple/begin", "begin=1", Map.of("Origin", List.of("https://app.example")))).getStatusCode());
+			var begin = recipe.handle(request("/apple/begin", "begin=1", Map.of()));
+			assertEquals(200, begin.getStatusCode());
+			assertTrue(begin.getCookies().isEmpty());
+			var token = (JsonString) fixture.token("apple", field(begin, "nonce"), "valid").getMembers().get("token");
+			String body = "request_id=" + field(begin, "request_id") + "&request_binding=" + field(begin, "request_binding")
+					+ "&identity_token=" + URLEncoder.encode(token.getValue(), StandardCharsets.UTF_8);
+			assertEquals(403, recipe.handle(request("/apple/complete", body, Map.of("Cookie", List.of("a=b")))).getStatusCode());
+			var done = recipe.handle(request("/apple/complete", body, Map.of()));
+			assertEquals(200, done.getStatusCode());
+			assertTrue(done.getCookies().isEmpty());
+			assertEquals(401, recipe.handle(request("/apple/complete", body, Map.of())).getStatusCode());
+		}
+	}
 }

@@ -37,10 +37,12 @@ final class OAuthServerAuthorizationAdmission {
 	private final @NonNull String redirect, resource, challenge, clientHash;
 	private final @Nullable String state;
 	private final @NonNull Set<@NonNull String> scopes;
+	private final @Nullable String codeJkt;
+	@Nullable String codeJkt() { return this.codeJkt; }
 	private OAuthServerAuthorizationAdmission(@NonNull OAuthServerClientRegistration client, @NonNull String clientHash, @NonNull String redirect,
-			@NonNull String resource, @NonNull String challenge, @Nullable String state, @NonNull Set<@NonNull String> scopes) {
+			@NonNull String resource, @NonNull String challenge, @Nullable String codeJkt, @Nullable String state, @NonNull Set<@NonNull String> scopes) {
 		this.client = client; this.clientHash = clientHash; this.redirect = redirect; this.resource = resource; this.challenge = challenge;
-		this.state = state; this.scopes = Set.copyOf(scopes);
+		this.codeJkt = codeJkt; this.state = state; this.scopes = Set.copyOf(scopes);
 	}
 	static @NonNull OAuthServerAuthorizationAdmission admit(@NonNull OAuthServerRequest request,
 			@NonNull OAuthServerClientRepository repository, @NonNull Deadline deadline,
@@ -87,7 +89,7 @@ final class OAuthServerAuthorizationAdmission {
 		if (server == null || allowed == null) throw failure(INVALID_TARGET);
 		Set<String> permitted = new LinkedHashSet<>(allowed); permitted.retainAll(server);
 		Set<String> scopes = selectScopes(request.value("scope"), permitted, limits);
-		return new OAuthServerAuthorizationAdmission(client, selected.clientHash(), redirect, resource, challenge, request.value("state"), scopes);
+		return new OAuthServerAuthorizationAdmission(client, selected.clientHash(), redirect, resource, challenge, request.value("dpop_jkt"), request.value("state"), scopes);
 	}
 	static @NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> checkedServerResources(
 			@NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> resources, @NonNull OAuthServerIngressLimits limits) {

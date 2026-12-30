@@ -12,7 +12,8 @@ const credential = (credentialId, state = {}) => ({ credentialId, metadataAvaila
   backedUp: false, userVerifiedAtRegistration: true, aaguid: null, ...state });
 
 function browserPage({ checked = false, creation, cancelled = false, credentials = [credential("AQID")], step = "account",
-  upgrade = false, capabilities = {}, mediation }) {
+  upgrade = false, capabilities = {}, mediation, signals, read, uncertain,
+  optIn = !!signals, hasChannel = true, onRemoval, removalText = "Passkey removed." }) {
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
@@ -45,8 +46,13 @@ function browserPage({ checked = false, creation, cancelled = false, credentials
     parseRequestOptionsFromJSON(options) { parsers.push("request"); return copy(options); },
     async getClientCapabilities() { return capabilities; }
   };
+  let channel;
+  Object.assign(PublicKeyCredential, signals);
+  element("signal-opt-in").checked = optIn;
   runInNewContext(source, {
-    document: { body: { dataset: { csrf: "test-csrf", step, upgrade: String(upgrade) } },
+    btoa, atob, location: { hostname: "passkeys.example.test" },
+    BroadcastChannel: hasChannel ? class { constructor() { channel = this; } postMessage() {} } : undefined,
+    document: { body: { dataset: { csrf: "test-csrf", step, ...(signals && context), upgrade: String(upgrade) } },
       getElementById: element, createElement: (tag) => element(Symbol(tag)) },
     window: { PublicKeyCredential, location: { reload() { reloads++; } } },
     PublicKeyCredential, DOMException, AbortController,
@@ -56,16 +62,24 @@ function browserPage({ checked = false, creation, cancelled = false, credentials
     } },
     async fetch(path, options) {
       requests.push({ path, options: copy(options) });
+      if (options.headers["X-Passkey-Signal"]) return { ok: true, json: read };
+      if (uncertain && path.endsWith("remove")) return { ok: false, text: async () => "Uncertain." };
       return { ok: true,
         async json() { return path === "/credentials/list"
           ? { credentialIds: credentials.map(({ credentialId }) => credentialId), credentials: copy(credentials) }
           : { ceremonyId: "test-ceremony", publicKey: copy(originalOptions), ...(mediation && { mediation }) }; },
-        async text() { return path.endsWith("remove") ? "Passkey removed." : "Ceremony completed."; }
+        async text() {
+          if (!path.endsWith("remove")) return "Ceremony completed.";
+          onRemoval?.();
+          return removalText;
+        }
       };
     }
   });
   return {
     originalOptions, browserCalls, requests, parsers, settled, element,
+    invalidate() { channel.onmessage(); },
+    trigger(id) { return element(id).listeners.get("click")(); },
     async click(id) {
       await element(id).listeners.get("click")();
       assert.equal(element("status").textContent, "Ceremony completed.");
@@ -215,4 +229,166 @@ test("explicit management recovery removal retains its separate approval key", a
   assert.deepEqual(page.requests.map(({ path }) => path), ["/credentials/list", "/credentials/remove"]);
   assert.equal(page.requests[1].options.headers["X-Demo-Access-Key"], "demo-management-approval");
   assert.equal(page.browserCalls.length, 0);
+});
+
+const context = { rp: "passkeys.example.test", handle: "AQID", generation: "a", context: "current-session" };
+const snapshot = { rpId: context.rp, userId: context.handle, generation: context.generation, context: context.context,
+  revision: "8", complete: true, count: 2, credentialIds: ["BAUG", "BwgJ"] };
+
+for (const [label, settings] of [["opted out", { optIn: false }], ["no cross-tab channel", { hasChannel: false }],
+  ["account under review", { step: "review" }]]) {
+  test(`no signal snapshot or browser call when ${label}`, async () => {
+    let reads = 0, sent = 0;
+    const page = browserPage({ ...settings, signals: { signalAllAcceptedCredentials() { sent++; } },
+      read: () => { reads++; return snapshot; } });
+    await page.trigger("signal-list");
+    assert.equal(reads, 0);
+    assert.equal(sent, 0);
+  });
+}
+
+test("a confirmed removal still listed in both snapshots suppresses either browser method", async () => {
+  for (const method of ["signalAllAcceptedCredentials", "signalUnknownCredential"]) {
+    let reads = 0, sent = 0;
+    const page = browserPage({ signals: { [method]() { sent++; } },
+      read: () => { reads++; return { ...snapshot, removed: "AQID", credentialIds: ["AQID", "BAUG"] }; } });
+    assert.deepEqual(await page.removeCredential(true), { removed: true, status: "Passkey removed." });
+    assert.equal(reads, 2);
+    assert.equal(sent, 0);
+  }
+});
+
+test("matching snapshots with duplicate or noncanonical IDs are invalid on their own", async () => {
+  for (const credentialIds of [["BAUG", "BAUG"], ["BAUG", "AQID="], ["BAUG", "AB"], ["BAUG", "A"]]) {
+    let sent = 0;
+    const page = browserPage({ signals: { signalAllAcceptedCredentials() { sent++; } },
+      read: () => ({ ...snapshot, credentialIds }) });
+    await page.trigger("signal-list");
+    assert.equal(sent, 0);
+  }
+});
+
+test("profile details must agree on both reads", async () => {
+  for (const field of ["name", "displayName"]) {
+    let reads = 0, sent = 0;
+    const page = browserPage({ signals: { signalCurrentUserDetails() { sent++; } },
+      read: () => ({ ...snapshot, name: "demo", displayName: "Demo", [field]: String(++reads) }) });
+    await page.trigger("signal-details");
+    assert.equal(reads, 2);
+    assert.equal(sent, 0);
+  }
+});
+
+test("withdrawing consent during either snapshot prevents a signal", async () => {
+  for (const withdrawAt of [1, 2]) {
+    let reads = 0, sent = 0;
+    const page = browserPage({ signals: { signalAllAcceptedCredentials() { sent++; } },
+      read: () => {
+        if (++reads === withdrawAt) page.element("signal-opt-in").checked = false;
+        return snapshot;
+      } });
+    await page.trigger("signal-list");
+    assert.equal(reads, withdrawAt);
+    assert.equal(sent, 0);
+  }
+});
+
+test("a change in another tab during removal cancels the pending browser update", async () => {
+  let sent = 0, reads = 0;
+  const page = browserPage({ signals: { signalUnknownCredential() { sent++; } }, onRemoval: () => page.invalidate(),
+    read: () => { reads++; return { ...snapshot, removed: "AQID" }; } });
+  assert.deepEqual(await page.removeCredential(true), { removed: true, status: "Passkey removed." });
+  assert.equal(reads, 0);
+  assert.equal(sent, 0);
+});
+
+test("an HTTP success without confirmed removal cannot start a browser update", async () => {
+  let reads = 0, sent = 0;
+  const page = browserPage({ removalText: "Credential not found.", signals: { signalUnknownCredential() { sent++; } },
+    read: () => { reads++; return { ...snapshot, removed: "AQID" }; } });
+  await page.removeCredential(true);
+  assert.equal(reads, 0);
+  assert.equal(sent, 0);
+});
+
+test("accepted credentials come from the complete authenticated snapshot, independent of displayed metadata", async () => {
+  const sent = [];
+  const page = browserPage({ signals: {
+    signalAllAcceptedCredentials(value) { sent.push(copy(value)); },
+    signalUnknownCredential() { sent.push("wrong"); }
+  }, read: async () => ({ ...snapshot, removed: "AQID" }), credentials: [credential("AQID", { metadataAvailable: false })] });
+  await page.trigger("signal-list");
+  const expected = { rpId: context.rp, userId: context.handle, allAcceptedCredentialIds: snapshot.credentialIds };
+  assert.deepEqual(sent, [expected]);
+  assert.deepEqual(await page.removeCredential(), { removed: true, status: "Passkey removed." });
+  assert.deepEqual(sent, [expected, expected]);
+});
+
+test("name and display name come only from a current profile review", async () => {
+  const sent = [];
+  const page = browserPage({ signals: { signalCurrentUserDetails(value) { sent.push(copy(value)); } },
+    read: async () => ({ ...snapshot, name: "demo-account", displayName: "Demo Account" }) });
+  await page.trigger("signal-details");
+  assert.deepEqual(sent, [{ rpId: context.rp, userId: context.handle, name: "demo-account", displayName: "Demo Account" }]);
+});
+
+test("a single deletion requires the exact confirmed ID and no complete-list feature", async () => {
+  const sent = [];
+  for (const removed of ["AQID", "BAUG", undefined]) for (const uncertain of [true, false]) {
+    const page = browserPage({ uncertain, signals: { signalUnknownCredential(value) { sent.push(copy(value)); } },
+      read: async () => ({ ...snapshot, removed }) });
+    await page.trigger("signal-list");
+    await page.removeCredential(true);
+  }
+  assert.deepEqual(sent, [{ rpId: context.rp, credentialId: "AQID" }]);
+});
+
+test("unavailable, incomplete, empty, duplicate, malformed and changed snapshots never reach a provider", async () => {
+  const sent = [];
+  for (const changed of [null, { complete: false }, { count: 3 }, { credentialIds: [], count: 0 },
+    { credentialIds: ["AQID", "AQID"] }, { credentialIds: ["AQID=", "BAUG"] }, { context: "other" },
+    { userId: "BAUG" }, { revision: "9" }, { generation: "b" }, { rpId: "other.example" }]) {
+    let reads = 0;
+    const page = browserPage({ signals: { signalAllAcceptedCredentials() { sent.push("wrong"); } },
+      read: async () => {
+        if (!changed) throw new Error("outage");
+        return reads++ === 0 ? snapshot : { ...snapshot, ...changed };
+      } });
+    await page.trigger("signal-list");
+  }
+  assert.deepEqual(sent, []);
+});
+
+test("logout, registration, another tab and a later review invalidate pending work", async () => {
+  for (const change of ["logout", "register", "tab", "signal-list"]) {
+    let release, sent = 0, reads = 0;
+    const page = browserPage({ signals: { signalAllAcceptedCredentials() { sent++; } },
+      read: () => ++reads === 2 ? new Promise((resolve) => { release = resolve; }) : snapshot });
+    const pending = page.trigger("signal-list");
+    await page.settled();
+    if (change === "tab") page.invalidate();
+    else await page.trigger(change);
+    release(snapshot);
+    await pending;
+    assert.equal(sent, change === "signal-list" ? 1 : 0);
+  }
+});
+
+test("optional method failures and absence never override a confirmed removal", async () => {
+  for (const method of [undefined, () => { throw new Error("unsupported"); }, async () => { throw new Error("missing"); }]) {
+    const page = browserPage({ signals: { signalAllAcceptedCredentials: method }, read: () => ({ ...snapshot, removed: "AQID" }) });
+    assert.deepEqual(await page.removeCredential(true), { removed: true, status: "Passkey removed." });
+  }
+});
+
+test("two complete matching empty snapshots still cannot clear accepted credentials", async () => {
+  let reads = 0;
+  const sent = [];
+  const page = browserPage({
+    signals: { signalAllAcceptedCredentials(value) { sent.push(value); } },
+    read: () => { reads++; return { ...snapshot, count: 0, credentialIds: [] }; }
+  });
+  await page.trigger("signal-list");
+  assert.equal(reads, 2);
+  assert.deepEqual(sent, []);
 });

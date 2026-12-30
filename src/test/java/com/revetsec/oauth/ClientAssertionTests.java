@@ -413,7 +413,7 @@ final class ClientAssertionTests {
 	@Test void configurationReasonsAreCauseFreeAndOnlyIssuerMismatchIsSharedWithValidation() {
 		Set<OAuthException.Reason> selected = Set.of(OAuthException.Reason.CLOCK_UNAVAILABLE, OAuthException.Reason.CLIENT_ASSERTION_KEY_UNAVAILABLE,OAuthException.Reason.CLIENT_ASSERTION_SIGNING_FAILED,
 				OAuthException.Reason.CLIENT_ASSERTION_KEY_PAIR_MISMATCH,OAuthException.Reason.CLIENT_ASSERTION_ENDPOINT_MISMATCH,OAuthException.Reason.ISSUER_POLICY_UNAVAILABLE,
-				OAuthException.Reason.DPOP_REPLAY_CACHE_UNAVAILABLE,OAuthException.Reason.DPOP_REPLAY_CACHE_FULL,OAuthException.Reason.ISSUER_MISMATCH);
+				OAuthException.Reason.DPOP_KEY_UNAVAILABLE,OAuthException.Reason.DPOP_REPLAY_CACHE_UNAVAILABLE,OAuthException.Reason.DPOP_REPLAY_CACHE_FULL,OAuthException.Reason.ISSUER_MISMATCH);
 		for (OAuthException.Reason reason : OAuthException.Reason.values()) {
 			if (selected.contains(reason)) {
 				OAuthConfigurationException failure = OAuthConfigurationException.fromReason(reason); assertEquals(reason,failure.getReason()); assertEquals(reason.category(),failure.getCategory()); assertFalse(failure.isTemporaryCondition()); assertNull(failure.getCause());
@@ -512,5 +512,28 @@ final class ClientAssertionTests {
 		@Override public void didRequestEndpoint(@NonNull OAuthEndpoint role,@NonNull URI uri,@NonNull Integer status,@NonNull Duration elapsed) { this.did.incrementAndGet(); }
 		@Override public void didFailEndpoint(@NonNull OAuthEndpoint role,@NonNull URI uri,@NonNull OAuthException exception,@NonNull Duration elapsed) { this.failed.incrementAndGet(); this.failure.set(exception); }
 		@Override public void didFailClientAssertionPreparation(@NonNull OAuthEndpoint role,@NonNull OAuthException exception) { this.preparedFailed.incrementAndGet(); this.failure.set(exception); }
+	}
+
+	@Test void dpopNonceRetryRebuildsThePrivateKeyAssertionAndProof() throws Exception {
+		try (var server = TestHttpsServer.start()) {
+			var reads = new AtomicInteger();
+			var oauth = client(metadata(server), authentication(reads)).requireDpop(true).build();
+			var challenge = TestHttpsServer.Response.withStatus(400).header("Content-Type", "application/json")
+					.header("DPoP-Nonce", "nonce1").body("{\"error\":\"use_dpop_nonce\"}").build();
+			server.script("/token", TestHttpsServer.Script.fromSequence(List.of(challenge,
+					TestHttpsServer.Response.fromJson(200, tokens().replace("Bearer", "DPoP")))));
+			assertInstanceOf(OAuthTokenRequestResult.Succeeded.class,
+					oauth.requestClientCredentialsResult(TokenRequestOptions.builder().build()));
+			assertEquals(2, reads.get());
+			assertEquals(2, server.getHitCount("/token"));
+			var ids = new HashSet<String>();
+			var proofs = new HashSet<String>();
+			for (var request : server.getRequests("/token")) {
+				var assertion = java.util.Objects.requireNonNull(form(request.getBodyAsString()).get("client_assertion"));
+				verify(assertion, JwsAlgorithm.PS256);
+				assertTrue(ids.add(segment(assertion, 1).find("jti").map(v -> ((com.revetsec.json.JsonString) v).getValue()).orElseThrow()));
+				assertTrue(proofs.add(request.getHeader("DPoP").orElseThrow()));
+			}
+		}
 	}
 }

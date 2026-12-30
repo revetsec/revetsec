@@ -11,10 +11,16 @@ Framework adapters for [Soklet](https://www.soklet.com) and the Servlet API are 
 The [runnable examples](examples/README.md) demonstrate OIDC sessions, protected
 MCP resources, OAuth issuance, passkeys, TOTP and durable storage. Each project
 documents its configuration and local HTTPS setup.
-To run the example projects from source, install core and the test kit, build the examples with `mvn -f examples/pom.xml verify`, and launch
+To run the example projects from source, install core and both test kits, build the examples with `mvn -f examples/pom.xml verify`, and launch
 the applications with `java -jar`; see the
 [setup instructions](examples/README.md#build-with-maven). Python is only needed
 for optional verification fixtures.
+
+### What's new in 1.3
+
+Use one OAuth resource for users and services, [discover protected APIs](docs/oauth-client.md#protected-resource-discovery), and send proof-bound requests from a Java client to [your own issuer](docs/oauth-server-application-contracts.md#require-client-proofs) or an external provider. Coordinate [rotating credentials across workers](examples/delegated-refresh/README.md) and verify [Google and Apple backend tokens](examples/provider-backend-tokens/README.md).
+
+The [examples](examples/README.md) show suspension across tenants, passkey signals and stronger authentication for one action. The [test kit](testkit/README.md) adds SCIM and SAML workflows. Read the [upgrade guide](docs/migration-1.3.0.md) before deploying, including the changed response to proof signals on a disabled issuer.
 
 ### What's new in 1.2
 
@@ -38,6 +44,7 @@ Version 1.2.0 fixes passkey registration in Safari and on iPhone and iPad, disab
 Version 1.1.0 added:
 
 - OAuth and OIDC browser flows can use [pushed authorization requests](docs/oauth-client.md#pushed-authorization-requests). OIDC also supports [provider-hosted signup](docs/oidc-flow-assurance.md#provider-hosted-signup) when the provider advertises it.
+- Backends can [verify a Google web or Apple native ID token](examples/provider-backend-tokens/README.md) for a one-use login attempt through `BackendIdTokenValidator`.
 - Terminals and limited-input devices can use [OAuth device authorization](docs/oauth-client.md#device-authorization-for-terminal-applications), with an opt-in profile for Google. Providers that issue device-grant ID tokens can also support [verified OIDC device sign-in](docs/oauth-client.md#sign-in-with-a-verified-openid-connect-identity).
 - OIDC applications can receive [Back-Channel Logout](docs/oidc-logout.md#receive-a-provider-initiated-logout). The [PostgreSQL session example](examples/postgresql-backchannel-logout/README.md) shows how to handle retries and overlapping sign-ins.
 - SAML service providers can [rotate approved IdP metadata](examples/saml-metadata-rollover/README.md) in a running process.
@@ -140,7 +147,7 @@ Attributions are kept in [`NOTICE`](NOTICE).
 
 Revetsec is a single JAR. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3. ML-DSA signing and verification need a Java runtime that provides it; everything else, including publishing ML-DSA public keys, keeps the Java 17.0.3 floor. See the [post-quantum guide](docs/post-quantum.md#sign-and-verify-jwts-with-ml-dsa).
 
-The examples below use `com.revetsec:revetsec:1.2.0`. See the [available versions on Maven Central](https://central.sonatype.com/artifact/com.revetsec/revetsec/versions).
+The examples below use `com.revetsec:revetsec:1.3.0`. See the [available versions on Maven Central](https://central.sonatype.com/artifact/com.revetsec/revetsec/versions).
 
 #### Maven
 
@@ -148,7 +155,7 @@ The examples below use `com.revetsec:revetsec:1.2.0`. See the [available version
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
 </dependency>
 ```
 
@@ -160,7 +167,7 @@ repositories {
 }
 
 dependencies {
-  implementation 'com.revetsec:revetsec:1.2.0'
+  implementation 'com.revetsec:revetsec:1.3.0'
 }
 ```
 

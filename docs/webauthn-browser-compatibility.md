@@ -31,6 +31,12 @@ credential rows during a reset loses those markers. Before importing after a res
 a current, reconciled inventory. If removal history is unavailable, have users register again. See the
 [1.2.0 migration notes](../CHANGELOG.md#migration-notes).
 
+## Credential signals
+
+The [passkey example](../examples/passkeys-soklet/README.md) demonstrates opt-in browser signals with disposable credentials. Check for each method on `PublicKeyCredential` separately. Ignore unsupported methods and rejected promises. No signal can establish authentication or change the server's credential state.
+
+Use `signalAllAcceptedCredentials` only for a complete, nonempty snapshot after explicit confirmation by the signed-in account. Recheck the session, account, relying party and credential revision immediately before sending. Discard a stale or partial snapshot, a failed read, a changed session or a suspended account. In particular, skip the signal on 403 or 409. Report an unknown credential only after an authoritative lookup confirms its absence. Operational errors and failed assertions do not establish absence.
+
 ## Registration modes
 
 `WebAuthnRegistrationOptions.Builder.mode` selects one of three registrations. The mode is sealed into the pending

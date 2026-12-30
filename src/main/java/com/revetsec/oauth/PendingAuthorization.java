@@ -83,6 +83,22 @@ public final class PendingAuthorization {
 			@NonNull Instant expiresAt, @NonNull Map<@NonNull String, @NonNull String> applicationData,
 			boolean issuerRequired, @NonNull URI authorizationEndpoint, @NonNull URI tokenEndpoint,
 			@Nullable Duration maxAge, @NonNull Set<@NonNull String> acrValues, @Nullable String prompt) {
+		this(kind, issuer, clientId, redirectUri, state, verifier, nonce, scopes, resources, responseMode, createdAt,
+				expiresAt, applicationData, issuerRequired, authorizationEndpoint, tokenEndpoint, maxAge, acrValues, prompt, null);
+	}
+
+	private final @Nullable String sealedKey;
+	@Nullable String sealedKey() { return this.sealedKey; }
+
+	PendingAuthorization(@NonNull String kind, @NonNull String issuer, @NonNull String clientId,
+			@NonNull URI redirectUri, @NonNull String state, @NonNull String verifier, @Nullable String nonce,
+			@NonNull Set<@NonNull String> scopes, @NonNull List<@NonNull URI> resources,
+			AuthorizationRequestOptions.@NonNull ResponseMode responseMode, @NonNull Instant createdAt,
+			@NonNull Instant expiresAt, @NonNull Map<@NonNull String, @NonNull String> applicationData,
+			boolean issuerRequired, @NonNull URI authorizationEndpoint, @NonNull URI tokenEndpoint,
+			@Nullable Duration maxAge, @NonNull Set<@NonNull String> acrValues, @Nullable String prompt,
+			@Nullable String sealedKey) {
+		this.sealedKey = sealedKey;
 		this.kind = requireNonNull(kind);
 		this.issuer = requireNonNull(issuer);
 		this.clientId = requireNonNull(clientId);

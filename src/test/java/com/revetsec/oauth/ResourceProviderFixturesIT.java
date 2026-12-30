@@ -74,6 +74,18 @@ final class ResourceProviderFixturesIT implements AutoCloseable {
 	private ResourceProviderFixturesIT(boolean node) throws Exception { this(node, null); }
 
 	private ResourceProviderFixturesIT(boolean node, @Nullable JsonArray assertionClients) throws Exception {
+		this(node, assertionClients, false);
+	}
+
+	private ResourceProviderFixturesIT(boolean node, @Nullable JsonArray assertionClients, boolean nonceRequired) throws Exception {
+		this(node, assertionClients, nonceRequired, false);
+	}
+
+	static @NonNull ResourceProviderFixturesIT interactive() throws Exception {
+		return new ResourceProviderFixturesIT(true, null, false, true);
+	}
+
+	private ResourceProviderFixturesIT(boolean node, @Nullable JsonArray assertionClients, boolean nonceRequired, boolean interactive) throws Exception {
 		this.tlsDirectory = Files.createTempDirectory("revetsec-resource-provider-tls-");
 		Path storeFile = this.tlsDirectory.resolve("server.p12");
 		Process keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
@@ -103,6 +115,8 @@ final class ResourceProviderFixturesIT implements AutoCloseable {
 				.withCopyFileToContainer(MountableFile.forHostPath(this.tlsDirectory.resolve("key.pem"), 0644), "/tmp/provider-key.pem")
 				.waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofMinutes(3)));
 		if (node) {
+			if (interactive) this.container.withEnv("TEST_STEP_UP", "interactive");
+			if (nonceRequired) this.container.withEnv("TEST_DPOP_NONCE", "required");
 			this.container.withEnv("ISSUER", this.issuer).withEnv("TEST_RESOURCE_MODE", "m5")
 					.withEnv("TLS_CERT_FILE", "/tmp/provider-cert.pem").withEnv("TLS_KEY_FILE", "/tmp/provider-key.pem")
 					.withCopyFileToContainer(MountableFile.forHostPath(Path.of("interop/node-oidc-provider/server.js").toAbsolutePath()), "/app/server.js");
@@ -147,13 +161,14 @@ final class ResourceProviderFixturesIT implements AutoCloseable {
 		}
 	}
 
+	static @NonNull ResourceProviderFixturesIT withRequiredNonce() throws Exception { return new ResourceProviderFixturesIT(true, null, true); }
 	static @NonNull ResourceProviderFixturesIT fromNode() throws Exception { return new ResourceProviderFixturesIT(true); }
 	static @NonNull ResourceProviderFixturesIT fromKeycloak() throws Exception { return new ResourceProviderFixturesIT(false); }
 	static @NonNull ResourceProviderFixturesIT fromNode(@NonNull JsonArray clients) throws Exception { return new ResourceProviderFixturesIT(true, requireNonNull(clients)); }
 	static @NonNull ResourceProviderFixturesIT fromKeycloak(@NonNull JsonArray clients) throws Exception { return new ResourceProviderFixturesIT(false, requireNonNull(clients)); }
 	@NonNull String issuer() { return this.issuer; }
 	@NonNull HttpClient httpClient() { return httpClientBuilder().build(); }
-	private HttpClient.@NonNull Builder httpClientBuilder() {
+	HttpClient.@NonNull Builder httpClientBuilder() {
 		return HttpClient.newBuilder().sslContext(this.sslContext).followRedirects(HttpClient.Redirect.NEVER)
 				.connectTimeout(Duration.ofSeconds(10)).version(HttpClient.Version.HTTP_1_1);
 	}

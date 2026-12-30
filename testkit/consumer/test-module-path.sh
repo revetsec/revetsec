@@ -14,5 +14,5 @@ fi
 if [ -n "${JAVA_HOME:-}" ]; then PATH="$JAVA_HOME/bin:$PATH"; fi
 rm -rf target/module-consumer
 javac --release 17 -Xlint:all,-requires-automatic -Werror --module-path "$module_path" -d target/module-consumer \
-    src/module-test/java/module-info.java src/module-test/java/example/app/ModuleConsumer.java
+    src/module-test/java/module-info.java src/test/java/example/app/KitChecks.java src/module-test/java/example/app/ModuleConsumer.java
 java --module-path "target/module-consumer:$module_path" -m example.app.tests/example.app.ModuleConsumer

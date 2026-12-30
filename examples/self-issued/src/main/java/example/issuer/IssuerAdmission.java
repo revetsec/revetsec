@@ -52,38 +52,96 @@ final class IssuerAdmission implements McpAdmissionController {
         };
         if(scope==null) return fixed(403,"Operation not permitted");
         try {
-            BearerTokenResult token=SokletBearer.bearerTokenResultFor(request);
-            if(token instanceof BearerTokenResult.Absent) return challenge(401,null,scope,resource);
-            if(!(token instanceof BearerTokenResult.Present present)) return challenge(400,BearerError.INVALID_REQUEST,scope,resource);
-            OAuthIssuerAccessTokenResult result=app.server.validateAccessTokenResult(present.getToken(),resource.toString());
-            if(!(result instanceof OAuthIssuerAccessTokenResult.Succeeded success)) return challenge(401,((OAuthIssuerAccessTokenResult.Rejected)result).getBearerError(),scope,resource);
-            VerifiedAccessToken proof=success.getAccessToken();
-            if(!proof.getIssuer().equals(app.config.origin.toString()) || !proof.getAudiences().contains(resource.toString())) return challenge(401,BearerError.INVALID_TOKEN,scope,resource);
-            if(!proof.getScopes().contains(scope)) return challenge(403,BearerError.INSUFFICIENT_SCOPE,scope,resource);
-            String partition=partition(proof.getSubject().orElseThrow());
+            var authorization=LocalInputs.headers(request,"Authorization");
+            var proofs=LocalInputs.headers(request,"DPoP");
+            var route=CredentialRoute.select(authorization,proofs,app.config.dpop);
+            OAuthIssuerCallerResult result;
+            switch(route) {
+                case ABSENT -> {return challenge(401,null,scope,resource);}
+                case MALFORMED -> {
+                    if(app.config.dpop && CredentialRoute.proofPresentation(authorization,proofs))
+                        return proofChallenge(DpopError.INVALID_REQUEST,scope,resource);
+                    return challenge(400,BearerError.INVALID_REQUEST,scope,resource);
+                }
+                case DPOP -> result=app.server.validateDpopCallerResult(resource.toString(),request.getHttpMethod().name(),
+                        request.getRawPath(),authorization,proofs);
+                case BEARER -> {
+                    if(!(SokletBearer.bearerTokenResultFor(request) instanceof BearerTokenResult.Present present))
+                        return challenge(400,BearerError.INVALID_REQUEST,scope,resource);
+                    result=app.server.validateCallerResult(present.getToken(),resource.toString());
+                }
+                default -> {return fixed(403,"Operation not permitted");}
+            }
+            String kind,identifier;
+            Set<String> scopes;
+            if(result instanceof OAuthIssuerCallerResult.User user) {
+                var proof=user.getAccessToken();
+                if(!proof.getIssuer().equals(app.config.origin.toString()) || !proof.getAudiences().contains(resource.toString()))
+                    return route==CredentialRoute.DPOP ? proofChallenge(DpopError.INVALID_TOKEN,scope,resource)
+                            : challenge(401,BearerError.INVALID_TOKEN,scope,resource);
+                kind="user";
+                identifier=proof.getSubject().orElseThrow();
+                scopes=proof.getScopes();
+            } else if(result instanceof OAuthIssuerCallerResult.Client client && client.getResource().equals(resource.toString())) {
+                kind="client";
+                identifier=client.getClientId();
+                scopes=client.getScopes();
+            } else if(result instanceof OAuthIssuerCallerResult.DpopRejected refused) {
+                return proofChallenge(refused.getDpopError(),scope,resource);
+            } else if(result instanceof OAuthIssuerCallerResult.BearerRejected refused) {
+                return challenge(refused.getBearerError().getStatusCode(),refused.getBearerError(),scope,resource);
+            } else return fixed(403,"Operation not permitted");
+            if(!scopes.contains(scope)) return route==CredentialRoute.DPOP
+                    ? proofChallenge(DpopError.INSUFFICIENT_SCOPE,scope,resource)
+                    : challenge(403,BearerError.INSUFFICIENT_SCOPE,scope,resource);
+            String partition=partition(resource,kind,identifier);
             return McpAdmissionDecision.accepted(McpAdmissionIdentity.withRateLimitPartitionKey(partition).authorizationPartitionKey(partition)
-                    .principal(new Principal(proof,partition)).build());
+                    .principal(new Principal(kind,scopes,partition)).build());
         } catch(OAuthServerException unavailable) {return fixed(503,"Validation service unavailable");}
     }
-    private @NonNull String partition(@NonNull String subject) {
+    @NonNull String partition(@NonNull URI resource,@NonNull String kind,@NonNull String identifier) {
         try {
             Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(partitionKey,"HmacSHA256"));
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(subject.getBytes(StandardCharsets.UTF_8)));
+            for(String part:List.of(app.config.origin.toString(),resource.toString(),kind,identifier)) {
+                byte[] value=part.getBytes(StandardCharsets.UTF_8);
+                mac.update(java.nio.ByteBuffer.allocate(4).putInt(value.length).array());
+                mac.update(value);
+            }
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal());
         } catch(java.security.GeneralSecurityException unavailable) {throw new IllegalStateException("Partition service unavailable.");}
     }
     private @NonNull McpAdmissionDecision challenge(int status,@Nullable BearerError error,@NonNull String scope,@NonNull URI resource) {
-        BearerChallenge.Builder b=BearerChallenge.builder().resourceMetadata(app.config.origin.resolve("/.well-known/oauth-protected-resource"+resource.getRawPath())).scopes(List.of(scope)).allowInsecureLoopback(app.config.loopback);
+        BearerChallenge.Builder b=BearerChallenge.builder().resourceMetadata(app.config.origin.resolve("/.well-known/oauth-protected-resource"+resource.getRawPath())).scopes(error==null?IssuerConfig.SCOPES.stream().sorted().toList():List.of(scope)).allowInsecureLoopback(app.config.loopback);
         if(error!=null) b.error(error);
+        var fields=new java.util.ArrayList<String>();
+        fields.add(b.build().getHeaderValue());
+        if(app.config.dpop && error==null) fields.add(proofHeader(null,scope,resource));
+        return refused(status,fields);
+    }
+    private @NonNull String proofHeader(@Nullable DpopError error,@NonNull String scope,@NonNull URI resource) {
+        return DpopChallenge.withAlgorithms(Set.of(com.revetsec.jose.JwsAlgorithm.ES256)).error(error)
+                .resourceMetadata(app.config.origin.resolve("/.well-known/oauth-protected-resource"+resource.getRawPath()))
+                .scopes(error==null?IssuerConfig.SCOPES.stream().sorted().toList():List.of(scope))
+                .allowInsecureLoopback(app.config.loopback).build().getHeaderValue();
+    }
+    private @NonNull McpAdmissionDecision proofChallenge(@NonNull DpopError error,@NonNull String scope,@NonNull URI resource) {
+        return refused(error.getStatusCode(),List.of(proofHeader(error,scope,resource)));
+    }
+    private static @NonNull McpAdmissionDecision refused(int status,@NonNull List<@NonNull String> fields) {
         return McpAdmissionDecision.rejected(McpAdmissionRejection.withStatusCodeAndError(status,McpJsonRpcError.fromApplication(-31901,"Credential or permission required"))
-                .headers(Map.of("WWW-Authenticate",List.of(b.build().getHeaderValue()))).build());
+                .headers(Map.of("WWW-Authenticate",fields)).build());
     }
     private static @NonNull McpAdmissionDecision fixed(int status,@NonNull String message) {
         return McpAdmissionDecision.rejected(McpAdmissionRejection.withStatusCodeAndError(status,McpJsonRpcError.fromApplication(-31903,message)).build());
     }
     static final class Principal {
-        final VerifiedAccessToken proof;
-        final String partition;
-        Principal(@NonNull VerifiedAccessToken proof,@NonNull String partition) {this.proof=proof;this.partition=partition;}
+        final String kind,partition;
+        final Set<String> scopes;
+        Principal(@NonNull String kind,@NonNull Set<@NonNull String> scopes,@NonNull String partition) {
+            this.kind=kind;
+            this.scopes=Set.copyOf(scopes);
+            this.partition=partition;
+        }
         @Override public @NonNull String toString() {return "IssuerPrincipal{<redacted>}";}
     }
 }

@@ -49,6 +49,10 @@ final class OAuthClientTokenStatus {
   if (attempts < 1 || attempts > 8) throw OAuthStoreFormat.invalid();
   this.attempts = attempts;
  }
+ /** Only after signature and exact profile recognition. Membership alone cannot classify a shared audience. */
+ boolean selectsClient(@NonNull String resource, boolean servesUsers, @NonNull JsonObject claims) {
+  return serves(resource) && (!servesUsers || claim(claims, "client_id").equals(claim(claims, "sub")));
+ }
  /** Whether this is one of the issuer's resources for machine clients. */
  boolean serves(@NonNull String resource) { return this.resources.containsKey(resource); }
  /**
@@ -58,6 +62,10 @@ final class OAuthClientTokenStatus {
   */
  <T> @NonNull T validate(@NonNull String compact, @NonNull JsonObject claims, @NonNull String resource, @NonNull OAuthIssuerKeyLifecycle keys,
    @NonNull Deadline deadline, @NonNull Runnable beforeRetry, @NonNull Function<@NonNull JsonObject, @NonNull T> prepare) {
+  return validate(compact, claims, resource, keys, deadline, beforeRetry, prepare, null);
+ }
+ <T> @NonNull T validate(@NonNull String compact, @NonNull JsonObject claims, @NonNull String resource, @NonNull OAuthIssuerKeyLifecycle keys,
+   @NonNull Deadline deadline, @NonNull Runnable beforeRetry, @NonNull Function<@NonNull JsonObject, @NonNull T> prepare, @Nullable OAuthIssuerProof proof) {
   String jti = claim(claims, "jti"), clientId = claim(claims, "client_id");
   // A token with a user is never one of these. No store or repository call has happened yet.
   if (!clientId.equals(claim(claims, "sub"))) throw invalid();
@@ -71,7 +79,10 @@ final class OAuthClientTokenStatus {
      && this.status.admitsTime(session, token) && this.status.matches(claims, token, resource);
    // The registration is read after the session began. A change that came first is therefore always seen.
    T result = issued && permitted(requireNonNull(token), this.clients.registration(clientId, deadline)) ? requireNonNull(prepare.apply(claims)) : null;
-   if (result != null) session.requireBefore(this.status.lastAdmission(requireNonNull(token)));
+   if (result != null) {
+    session.requireBefore(this.status.lastAdmission(requireNonNull(token)));
+    if (proof != null) proof.mark(session, deadline);
+   }
    if (session.barrier() == OAuthStoreCommitStatus.COMMITTED) { if (result == null) throw invalid(); return result; }
   }
   throw new OAuthStoreFailure(UNAVAILABLE);

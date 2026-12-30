@@ -4,7 +4,7 @@
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>com.revetsec</groupId>
 	<artifactId>revetsec</artifactId>
-	<version>1.2.0</version>
+	<version>1.3.0</version>
 	<packaging>jar</packaging>
 	<name>Revetsec</name>
 	<description>Zero-dependency Java library for OAuth 2.0 clients and resource servers, OpenID Connect relying parties, JOSE, SAML 2.0 service providers and SCIM 2.0 servers.</description>
@@ -64,7 +64,7 @@
 		<maven.gpg.plugin.version>3.2.8</maven.gpg.plugin.version>
 		<cyclonedx.maven.plugin.version>2.9.3</cyclonedx.maven.plugin.version>
 		<central.publishing.plugin.version>0.12.0</central.publishing.plugin.version>
-		<central.skipUpload>false</central.skipUpload>
+		<central.skipUpload>true</central.skipUpload>
 
 		<!-- Analysis and quality profiles -->
 		<error.prone.version>2.54.0</error.prone.version>
@@ -484,6 +484,7 @@
 					     undocumented serialized field of an exception. The javadoc CI job makes warnings fatal. -->
 					<doclint>all,-html</doclint>
 					<additionalOptions>
+						<additionalOption>--no-fonts</additionalOption>
 						<additionalOption>-XDignore.symbol.file</additionalOption>
 					</additionalOptions>
 					<linksource>true</linksource>
@@ -551,7 +552,7 @@
 	</dependencies>
 
 	<profiles>
-		<!-- The owner runs the release profile to upload signed artifacts for manual publication. -->
+		<!-- Build a signed local bundle. The owner uploads the coordinated ZIP separately. -->
 		<profile>
 			<id>release</id>
 			<build>
@@ -1735,6 +1736,19 @@
 						<configuration>
 							<testExcludes combine.self="override"/>
 						</configuration>
+						<executions>
+							<execution>
+								<id>default-testCompile</id>
+								<configuration>
+									<!-- Exercise the application with the pinned interactive provider. -->
+									<compileSourceRoots>
+										<compileSourceRoot>${project.basedir}/src/test/java</compileSourceRoot>
+										<compileSourceRoot>${project.basedir}/examples/authentication-step-up/src/main/java</compileSourceRoot>
+										<compileSourceRoot>${project.basedir}/examples/authentication-step-up/src/it/java</compileSourceRoot>
+									</compileSourceRoots>
+								</configuration>
+							</execution>
+						</executions>
 					</plugin>
 					<plugin>
 						<groupId>org.apache.maven.plugins</groupId>
@@ -1765,7 +1779,7 @@
 		<profile>
 			<id>api-diff</id>
 			<properties>
-				<revetsec.api.baseline.version>1.1.0</revetsec.api.baseline.version>
+				<revetsec.api.baseline.version>1.2.0</revetsec.api.baseline.version>
 			</properties>
 			<build>
 				<plugins>
@@ -1793,21 +1807,6 @@
 								<excludes>
 									<exclude>com.revetsec.internal</exclude>
 									<exclude>com.revetsec.internal.*</exclude>
-									<!-- Deliberate 1.2.0 breaks, listed in the CHANGELOG's Migration Notes. Remove them when the baseline becomes 1.2.0. -->
-									<exclude>com.revetsec.oidc.OidcClient#fetchUserInfoResult(com.revetsec.oidc.OidcAuthentication,com.revetsec.oidc.OidcRefresh)</exclude>
-									<exclude>com.revetsec.saml.SamlIdentityProviderMetadataResult$Rejected</exclude>
-									<exclude>com.revetsec.scim.ScimCompatibilityFeature#COMPLEX_VALUE_AS_SCALAR</exclude>
-									<exclude>com.revetsec.oauth.DeviceTokenPollResult$RetryReason#CLIENT_ASSERTION_KEY_UNAVAILABLE</exclude>
-									<exclude>com.revetsec.oauth.server.OAuthAuthorizationServer#getAuthorizationEndpoint()</exclude>
-									<exclude>com.revetsec.oauth.server.OAuthClientMetadataAddressResolver</exclude>
-									<exclude>com.revetsec.oauth.server.OAuthClientMetadataPolicy#getAddressResolver()</exclude>
-									<exclude>com.revetsec.oauth.server.OAuthClientMetadataPolicy#fromAddressResolverAndCache(com.revetsec.oauth.server.OAuthClientMetadataAddressResolver,com.revetsec.oauth.server.OAuthClientMetadataCache)</exclude>
-									<exclude>com.revetsec.oauth.server.OAuthClientMetadataPolicy#withAddressResolver(com.revetsec.oauth.server.OAuthClientMetadataAddressResolver)</exclude>
-									<exclude>com.revetsec.oauth.server.OAuthClientMetadataPolicy$Builder#addressResolver(com.revetsec.oauth.server.OAuthClientMetadataAddressResolver)</exclude>
-									<exclude>com.revetsec.webauthn.WebAuthnAuthentication$Kind</exclude>
-									<exclude>com.revetsec.webauthn.WebAuthnAuthentication#getActionPurpose()</exclude>
-									<exclude>com.revetsec.webauthn.WebAuthnAuthentication#getKind()</exclude>
-									<exclude>com.revetsec.webauthn.WebAuthnRejectionReason#REJECTED</exclude>
 								</excludes>
 								<breakBuildBasedOnSemanticVersioning>true</breakBuildBasedOnSemanticVersioning>
 								<breakBuildOnBinaryIncompatibleModifications>true</breakBuildOnBinaryIncompatibleModifications>

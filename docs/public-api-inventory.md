@@ -1,5 +1,7 @@
 # Current public type inventory
 
+Version 1.3.0 adds 21 top-level and 50 nested types for issuer caller validation, client and issuer DPoP, protected-resource discovery, authentication step-up, backend ID-token verification and delegated refresh. The SCIM and SAML fixtures ship separately in the test kit.
+
 Version 1.2.0 adds WebAuthn registration modes, the second-factor proof and result, the user-verification result, the imports of WebAuthn credentials and TOTP secrets with their results, platform-issued client assertions, OAuth token exchange with its request, tokens and results, the validation of DPoP-bound access tokens, the issuer's identity assertion grant with its policy, authorizer, context and trusted identity provider, the result for the access token of a machine client, the observer's reasons for refused assertions, the unverified outcome of an OIDC refresh, and the reasons for unusable key sets and SAML metadata. It removes `WebAuthnAuthentication.Kind`, and renames `OAuthClientMetadataAddressResolver` to `OAuthServerAddressResolver`. `WebAuthnRelyingParty.toSealedSignIn` and the methods that take its `String` are member-only additions and add no type. The **1.1 releases** add typed browser login starts, back-channel logout outcomes, OAuth device authorization, verified OIDC device authentication and SAML metadata rollover to the 1.0.0 public compatibility baseline. Their ML-DSA support adds members to existing types and no type. See the [compatibility policy](../COMPATIBILITY.md) for what is API and how changes are treated.
 
 ## Counting rules
@@ -26,15 +28,15 @@ For 1.0.0, the attributed source inventory and accessible declarations compiled 
 | [`com.revetsec`](#comrevetsec) | 18 | 11 | 29 |
 | [`com.revetsec.jose`](#comrevetsecjose) | 26 | 14 | 40 |
 | [`com.revetsec.json`](#comrevetsecjson) | 7 | 1 | 8 |
-| [`com.revetsec.oauth`](#comrevetsecoauth) | 67 | 61 | 128 |
-| [`com.revetsec.oauth.server`](#comrevetsecoauthserver) | 45 | 34 | 79 |
-| [`com.revetsec.oidc`](#comrevetsecoidc) | 29 | 41 | 70 |
+| [`com.revetsec.oauth`](#comrevetsecoauth) | 78 | 76 | 154 |
+| [`com.revetsec.oauth.server`](#comrevetsecoauthserver) | 47 | 41 | 88 |
+| [`com.revetsec.oidc`](#comrevetsecoidc) | 37 | 69 | 106 |
 | [`com.revetsec.password`](#comrevetsecpassword) | 15 | 12 | 27 |
 | [`com.revetsec.saml`](#comrevetsecsaml) | 45 | 68 | 113 |
 | [`com.revetsec.scim`](#comrevetsecscim) | 58 | 59 | 117 |
 | [`com.revetsec.totp`](#comrevetsectotp) | 36 | 74 | 110 |
 | [`com.revetsec.webauthn`](#comrevetsecwebauthn) | 32 | 65 | 97 |
-| **Total** | **378** | **440** | **818** |
+| **Total** | **399** | **490** | **889** |
 
 ## com.revetsec
 
@@ -110,7 +112,7 @@ For 1.0.0, the attributed source inventory and accessible declarations compiled 
 
 ## com.revetsec.oauth
 
-67 top-level + 61 nested = **128 types**. Names link to the declaring source file.
+78 top-level + 76 nested = **154 types**. Names link to the declaring source file.
 
 | Top-level declaration | Kind | Accessible nested declarations |
 | --- | --- | --- |
@@ -148,7 +150,12 @@ For 1.0.0, the attributed source inventory and accessible declarations compiled 
 | [`DpopAccessTokenValidator`](../src/main/java/com/revetsec/oauth/DpopAccessTokenValidator.java) | class | [`DpopAccessTokenValidator.Builder`](../src/main/java/com/revetsec/oauth/DpopAccessTokenValidator.java) |
 | [`DpopChallenge`](../src/main/java/com/revetsec/oauth/DpopChallenge.java) | class | [`DpopChallenge.Builder`](../src/main/java/com/revetsec/oauth/DpopChallenge.java) |
 | [`DpopError`](../src/main/java/com/revetsec/oauth/DpopError.java) | enum | — |
+| [`DpopKey`](../src/main/java/com/revetsec/oauth/DpopKey.java) | class | — |
+| [`DpopKeyParseResult`](../src/main/java/com/revetsec/oauth/DpopKeyParseResult.java) | class | [`DpopKeyParseResult.Rejected`](../src/main/java/com/revetsec/oauth/DpopKeyParseResult.java), [`DpopKeyParseResult.Succeeded`](../src/main/java/com/revetsec/oauth/DpopKeyParseResult.java) |
 | [`DpopReplayCache`](../src/main/java/com/revetsec/oauth/DpopReplayCache.java) | interface | [`DpopReplayCache.MarkResult`](../src/main/java/com/revetsec/oauth/DpopReplayCache.java) |
+| [`DpopRequestSigner`](../src/main/java/com/revetsec/oauth/DpopRequestSigner.java) | class | — |
+| [`DpopResponseResult`](../src/main/java/com/revetsec/oauth/DpopResponseResult.java) | class | [`DpopResponseResult.NoRetry`](../src/main/java/com/revetsec/oauth/DpopResponseResult.java), [`DpopResponseResult.Reason`](../src/main/java/com/revetsec/oauth/DpopResponseResult.java), [`DpopResponseResult.Rejected`](../src/main/java/com/revetsec/oauth/DpopResponseResult.java), [`DpopResponseResult.RetryPrepared`](../src/main/java/com/revetsec/oauth/DpopResponseResult.java) |
+| [`DpopSignedRequest`](../src/main/java/com/revetsec/oauth/DpopSignedRequest.java) | class | — |
 | [`InMemoryDpopReplayCache`](../src/main/java/com/revetsec/oauth/InMemoryDpopReplayCache.java) | class | — |
 | [`InMemoryPendingAuthorizationStore`](../src/main/java/com/revetsec/oauth/InMemoryPendingAuthorizationStore.java) | class | [`InMemoryPendingAuthorizationStore.Builder`](../src/main/java/com/revetsec/oauth/InMemoryPendingAuthorizationStore.java) |
 | [`IssuerParameterPolicy`](../src/main/java/com/revetsec/oauth/IssuerParameterPolicy.java) | enum | — |
@@ -171,10 +178,16 @@ For 1.0.0, the attributed source inventory and accessible declarations compiled 
 | [`PendingAuthorizationSource`](../src/main/java/com/revetsec/oauth/PendingAuthorizationSource.java) | class | — |
 | [`PendingAuthorizationStore`](../src/main/java/com/revetsec/oauth/PendingAuthorizationStore.java) | interface | — |
 | [`PendingAuthorizationStoreException`](../src/main/java/com/revetsec/oauth/PendingAuthorizationStoreException.java) | class | — |
+| [`ProtectedResourceDocument`](../src/main/java/com/revetsec/oauth/ProtectedResourceDocument.java) | class | — |
+| [`ProtectedResourceDocumentParseResult`](../src/main/java/com/revetsec/oauth/ProtectedResourceDocumentParseResult.java) | class | [`ProtectedResourceDocumentParseResult.Reason`](../src/main/java/com/revetsec/oauth/ProtectedResourceDocumentParseResult.java), [`ProtectedResourceDocumentParseResult.Rejected`](../src/main/java/com/revetsec/oauth/ProtectedResourceDocumentParseResult.java), [`ProtectedResourceDocumentParseResult.Succeeded`](../src/main/java/com/revetsec/oauth/ProtectedResourceDocumentParseResult.java) |
 | [`ProtectedResourceMetadata`](../src/main/java/com/revetsec/oauth/ProtectedResourceMetadata.java) | class | [`ProtectedResourceMetadata.Builder`](../src/main/java/com/revetsec/oauth/ProtectedResourceMetadata.java) |
 | [`RefreshToken`](../src/main/java/com/revetsec/oauth/RefreshToken.java) | class | — |
+| [`ResourceChallenge`](../src/main/java/com/revetsec/oauth/ResourceChallenge.java) | class | [`ResourceChallenge.Scheme`](../src/main/java/com/revetsec/oauth/ResourceChallenge.java) |
+| [`ResourceChallengeParseResult`](../src/main/java/com/revetsec/oauth/ResourceChallengeParseResult.java) | class | [`ResourceChallengeParseResult.Reason`](../src/main/java/com/revetsec/oauth/ResourceChallengeParseResult.java), [`ResourceChallengeParseResult.Rejected`](../src/main/java/com/revetsec/oauth/ResourceChallengeParseResult.java), [`ResourceChallengeParseResult.Succeeded`](../src/main/java/com/revetsec/oauth/ResourceChallengeParseResult.java) |
+| [`ResourceDiscoveryOptions`](../src/main/java/com/revetsec/oauth/ResourceDiscoveryOptions.java) | class | [`ResourceDiscoveryOptions.Builder`](../src/main/java/com/revetsec/oauth/ResourceDiscoveryOptions.java) |
 | [`SecurityToken`](../src/main/java/com/revetsec/oauth/SecurityToken.java) | class | — |
 | [`SecurityTokenType`](../src/main/java/com/revetsec/oauth/SecurityTokenType.java) | class | — |
+| [`StepUpRequirements`](../src/main/java/com/revetsec/oauth/StepUpRequirements.java) | class | [`StepUpRequirements.Builder`](../src/main/java/com/revetsec/oauth/StepUpRequirements.java) |
 | [`TokenExchangeRequest`](../src/main/java/com/revetsec/oauth/TokenExchangeRequest.java) | class | [`TokenExchangeRequest.Builder`](../src/main/java/com/revetsec/oauth/TokenExchangeRequest.java) |
 | [`TokenIntrospectionClient`](../src/main/java/com/revetsec/oauth/TokenIntrospectionClient.java) | class | [`TokenIntrospectionClient.Builder`](../src/main/java/com/revetsec/oauth/TokenIntrospectionClient.java) |
 | [`TokenRequestOptions`](../src/main/java/com/revetsec/oauth/TokenRequestOptions.java) | class | [`TokenRequestOptions.Builder`](../src/main/java/com/revetsec/oauth/TokenRequestOptions.java) |
@@ -184,7 +197,7 @@ For 1.0.0, the attributed source inventory and accessible declarations compiled 
 
 ## com.revetsec.oauth.server
 
-45 top-level + 34 nested = **79 types**. Names link to the declaring source file.
+47 top-level + 41 nested = **88 types**. Names link to the declaring source file.
 
 | Top-level declaration | Kind | Accessible nested declarations |
 | --- | --- | --- |
@@ -208,7 +221,9 @@ For 1.0.0, the attributed source inventory and accessible declarations compiled 
 | [`OAuthIdentityAssertionPolicy`](../src/main/java/com/revetsec/oauth/server/OAuthIdentityAssertionPolicy.java) | class | [`OAuthIdentityAssertionPolicy.Builder`](../src/main/java/com/revetsec/oauth/server/OAuthIdentityAssertionPolicy.java) |
 | [`OAuthIntrospectionResult`](../src/main/java/com/revetsec/oauth/server/OAuthIntrospectionResult.java) | class | [`OAuthIntrospectionResult.Rejected`](../src/main/java/com/revetsec/oauth/server/OAuthIntrospectionResult.java), [`OAuthIntrospectionResult.Succeeded`](../src/main/java/com/revetsec/oauth/server/OAuthIntrospectionResult.java) |
 | [`OAuthIssuerAccessTokenResult`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerAccessTokenResult.java) | class | [`OAuthIssuerAccessTokenResult.Rejected`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerAccessTokenResult.java), [`OAuthIssuerAccessTokenResult.Succeeded`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerAccessTokenResult.java) |
+| [`OAuthIssuerCallerResult`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerCallerResult.java) | class | [`OAuthIssuerCallerResult.BearerRejected`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerCallerResult.java), [`OAuthIssuerCallerResult.Client`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerCallerResult.java), [`OAuthIssuerCallerResult.DpopRejected`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerCallerResult.java), [`OAuthIssuerCallerResult.NotPresented`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerCallerResult.java), [`OAuthIssuerCallerResult.Rejected`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerCallerResult.java), [`OAuthIssuerCallerResult.User`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerCallerResult.java) |
 | [`OAuthIssuerClientAccessTokenResult`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerClientAccessTokenResult.java) | class | [`OAuthIssuerClientAccessTokenResult.Rejected`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerClientAccessTokenResult.java), [`OAuthIssuerClientAccessTokenResult.Succeeded`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerClientAccessTokenResult.java) |
+| [`OAuthIssuerDpopPolicy`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerDpopPolicy.java) | class | [`OAuthIssuerDpopPolicy.Builder`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerDpopPolicy.java) |
 | [`OAuthIssuerKeyProvider`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerKeyProvider.java) | interface | — |
 | [`OAuthIssuerKeySnapshot`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerKeySnapshot.java) | class | [`OAuthIssuerKeySnapshot.Builder`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerKeySnapshot.java) |
 | [`OAuthIssuerSigningKey`](../src/main/java/com/revetsec/oauth/server/OAuthIssuerSigningKey.java) | class | — |
@@ -236,10 +251,18 @@ For 1.0.0, the attributed source inventory and accessible declarations compiled 
 
 ## com.revetsec.oidc
 
-29 top-level + 41 nested = **70 types**. Names link to the declaring source file.
+37 top-level + 69 nested = **106 types**. Names link to the declaring source file.
 
 | Top-level declaration | Kind | Accessible nested declarations |
 | --- | --- | --- |
+| [`BackendIdTokenResult`](../src/main/java/com/revetsec/oidc/BackendIdTokenResult.java) | class | [`BackendIdTokenResult.Reason`](../src/main/java/com/revetsec/oidc/BackendIdTokenResult.java), [`BackendIdTokenResult.Rejected`](../src/main/java/com/revetsec/oidc/BackendIdTokenResult.java), [`BackendIdTokenResult.Succeeded`](../src/main/java/com/revetsec/oidc/BackendIdTokenResult.java) |
+| [`BackendIdTokenValidator`](../src/main/java/com/revetsec/oidc/BackendIdTokenValidator.java) | class | [`BackendIdTokenValidator.AppleBuilder`](../src/main/java/com/revetsec/oidc/BackendIdTokenValidator.java), [`BackendIdTokenValidator.GoogleBuilder`](../src/main/java/com/revetsec/oidc/BackendIdTokenValidator.java) |
+| [`BackendIdentity`](../src/main/java/com/revetsec/oidc/BackendIdentity.java) | class | [`BackendIdentity.Provider`](../src/main/java/com/revetsec/oidc/BackendIdentity.java) |
+| [`DelegatedRefreshCleanupStore`](../src/main/java/com/revetsec/oidc/DelegatedRefreshCleanupStore.java) | interface | [`DelegatedRefreshCleanupStore.Status`](../src/main/java/com/revetsec/oidc/DelegatedRefreshCleanupStore.java) |
+| [`DelegatedRefreshCoordinator`](../src/main/java/com/revetsec/oidc/DelegatedRefreshCoordinator.java) | class | [`DelegatedRefreshCoordinator.Builder`](../src/main/java/com/revetsec/oidc/DelegatedRefreshCoordinator.java), [`DelegatedRefreshCoordinator.ResealStatus`](../src/main/java/com/revetsec/oidc/DelegatedRefreshCoordinator.java) |
+| [`DelegatedRefreshResult`](../src/main/java/com/revetsec/oidc/DelegatedRefreshResult.java) | class | [`DelegatedRefreshResult.InProgress`](../src/main/java/com/revetsec/oidc/DelegatedRefreshResult.java), [`DelegatedRefreshResult.Ready`](../src/main/java/com/revetsec/oidc/DelegatedRefreshResult.java), [`DelegatedRefreshResult.Reason`](../src/main/java/com/revetsec/oidc/DelegatedRefreshResult.java), [`DelegatedRefreshResult.ReauthenticationRequired`](../src/main/java/com/revetsec/oidc/DelegatedRefreshResult.java), [`DelegatedRefreshResult.RecoveryRequired`](../src/main/java/com/revetsec/oidc/DelegatedRefreshResult.java), [`DelegatedRefreshResult.Unavailable`](../src/main/java/com/revetsec/oidc/DelegatedRefreshResult.java) |
+| [`DelegatedRefreshSeedResult`](../src/main/java/com/revetsec/oidc/DelegatedRefreshSeedResult.java) | class | [`DelegatedRefreshSeedResult.Prepared`](../src/main/java/com/revetsec/oidc/DelegatedRefreshSeedResult.java), [`DelegatedRefreshSeedResult.Reason`](../src/main/java/com/revetsec/oidc/DelegatedRefreshSeedResult.java), [`DelegatedRefreshSeedResult.Rejected`](../src/main/java/com/revetsec/oidc/DelegatedRefreshSeedResult.java) |
+| [`DelegatedRefreshStore`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java) | interface | [`DelegatedRefreshStore.Change`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java), [`DelegatedRefreshStore.ChangeStatus`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java), [`DelegatedRefreshStore.ReadResult`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java), [`DelegatedRefreshStore.ReadResult.Closed`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java), [`DelegatedRefreshStore.ReadResult.Found`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java), [`DelegatedRefreshStore.ReadResult.Invalid`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java), [`DelegatedRefreshStore.ReadResult.Missing`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java), [`DelegatedRefreshStore.ReadResult.Unavailable`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java), [`DelegatedRefreshStore.Snapshot`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java), [`DelegatedRefreshStore.Snapshot.Builder`](../src/main/java/com/revetsec/oidc/DelegatedRefreshStore.java) |
 | [`IdToken`](../src/main/java/com/revetsec/oidc/IdToken.java) | class | — |
 | [`OidcAuthentication`](../src/main/java/com/revetsec/oidc/OidcAuthentication.java) | class | — |
 | [`OidcAuthenticationOptions`](../src/main/java/com/revetsec/oidc/OidcAuthenticationOptions.java) | class | [`OidcAuthenticationOptions.Builder`](../src/main/java/com/revetsec/oidc/OidcAuthenticationOptions.java) |

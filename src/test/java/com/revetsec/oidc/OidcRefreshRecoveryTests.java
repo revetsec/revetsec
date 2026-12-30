@@ -247,14 +247,14 @@ final class OidcRefreshRecoveryTests {
 						+ "},\"required_acr_values\":[]}")).getReference();
 	}
 
-	private static @NonNull String idToken(@NonNull TestHttpsServer server, @NonNull String keyId, @NonNull String subject) {
+	static @NonNull String idToken(@NonNull TestHttpsServer server, @NonNull String keyId, @NonNull String subject) {
 		return TestJws.withAlgorithm(TestJws.Algorithm.RS256).kid(keyId).payload(JsonText.object(List.of(
 				Map.entry("iss", JsonText.string(server.getBaseUri().toString())), Map.entry("aud", JsonText.string("client")),
 				Map.entry("sub", JsonText.string(subject)), Map.entry("iat", Long.toString(NOW.getEpochSecond())),
 				Map.entry("exp", Long.toString(NOW.plusSeconds(3_600).getEpochSecond()))))).sign(Fixture.IDP_SIGNING_RSA_2048.getPrivateKey());
 	}
 
-	private static @NonNull Response keySet(@NonNull String keyId) {
+	static @NonNull Response keySet(@NonNull String keyId) {
 		return Response.fromJwks(TestJwk.withFixture(Fixture.IDP_SIGNING_RSA_2048).kid(keyId).alg("RS256").toKeySetJson());
 	}
 }

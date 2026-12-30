@@ -174,6 +174,7 @@ final class OAuthServerOutcomeTests {
   String expected=switch(reason) {
    case INVALID_CLIENT,UNKNOWN_CLIENT -> "invalid_client";case UNAUTHORIZED_CLIENT -> "unauthorized_client";
    case UNSUPPORTED_GRANT_TYPE -> "unsupported_grant_type";case UNSUPPORTED_RESPONSE_TYPE -> "unsupported_response_type";
+   case INVALID_DPOP_PROOF -> "invalid_dpop_proof";
    case INVALID_SCOPE -> "invalid_scope";case INVALID_RESOURCE -> "invalid_target";
    case INVALID_GRANT,REFRESH_REUSE,PKCE_MISMATCH -> "invalid_grant";case ACCESS_DENIED -> "access_denied";default -> "invalid_request";
   };
@@ -227,7 +228,7 @@ final class OAuthServerOutcomeTests {
    @Override public void didRejectEndpoint(@NonNull Endpoint e,OAuthServerException.@NonNull Reason reason,@Nullable Integer status,@NonNull Duration elapsed) {assertSame(caller,Thread.currentThread());assertSame(endpoint,e);assertEquals(ACCESS_DENIED,reason);events.add("rejected");}
    @Override public void didFailToHandleEndpoint(@NonNull Endpoint e,@NonNull OAuthServerException f,@NonNull Duration elapsed) {assertSame(caller,Thread.currentThread());assertSame(endpoint,e);assertEquals(COMMIT_OUTCOME_UNKNOWN,f.getReason());events.add("failed");}
   };
-  Integer status=switch(endpoint){case ACCESS_TOKEN_VALIDATION,CLIENT_ACCESS_TOKEN_VALIDATION,GRANT_REVOCATION,SUBJECT_REVOCATION,ISSUER_REVOCATION,STORE_RESEAL,ISSUER_INITIALIZATION,SUBJECT_REGISTRATION -> null;default -> 200;};
+  Integer status=switch(endpoint){case ACCESS_TOKEN_VALIDATION,CLIENT_ACCESS_TOKEN_VALIDATION,CALLER_VALIDATION,GRANT_REVOCATION,SUBJECT_REVOCATION,ISSUER_REVOCATION,STORE_RESEAL,ISSUER_INITIALIZATION,SUBJECT_REGISTRATION -> null;default -> 200;};
   OAuthServerObservation ok=new OAuthServerObservation(observer,endpoint);ok.succeeded(status);
   assertThrows(IllegalStateException.class,()->ok.succeeded(status));assertThrows(IllegalStateException.class,()->ok.rejected(ACCESS_DENIED,status));assertThrows(IllegalStateException.class,()->ok.failed(failure(COMMIT_OUTCOME_UNKNOWN,false)));
   new OAuthServerObservation(observer,endpoint).rejected(ACCESS_DENIED,status);new OAuthServerObservation(observer,endpoint).failed(failure(COMMIT_OUTCOME_UNKNOWN,false));

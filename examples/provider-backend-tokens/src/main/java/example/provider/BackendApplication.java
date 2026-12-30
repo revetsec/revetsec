@@ -13,6 +13,8 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.security.MessageDigest;
+import com.revetsec.oidc.BackendIdentity;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -87,6 +89,7 @@ public final class BackendApplication {
     private final @NonNull Admission admission;
     private final @NonNull Clock clock;
     private final @NonNull LongSupplier nanoTime;
+    private static boolean same(@NonNull String expected,@Nullable String actual){return actual!=null&&actual.length()<=1024&&MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),actual.getBytes(StandardCharsets.UTF_8));}
     private final @NonNull ProviderTokens tokens;
     private final @NonNull SecureRandom random;
     private final @NonNull Semaphore work=new Semaphore(8);
@@ -125,7 +128,7 @@ public final class BackendApplication {
         post(request);Map<String,String> form=form(request);if(!"1".equals(form.get("begin")))throw new Denied(400);
         boolean nativeFlow=provider==Provider.APPLE;if(nativeFlow)nativeRequest(request);else sameOrigin(request);
         Session old=session(request,nativeFlow,false);
-        if(old!=null&&!nativeFlow&&!ProviderTokens.same(old.csrf,form.get("csrf")))throw new Denied(403);
+        if(old!=null&&!nativeFlow&&!same(old.csrf,form.get("csrf")))throw new Denied(403);
         if(!this.admission.allow(provider,request.peerKey(),budget.remaining()))throw new Denied(429);budget.check();
         String id=token(),binding=token(),nonce=token();Instant now=this.clock.instant();long elapsed=this.nanoTime.getAsLong();
         synchronized(this.sessions){
@@ -146,7 +149,7 @@ public final class BackendApplication {
             // Google's form POST callback is cross-site by design; its double-submit token and pending attempt bind it.
             List<String> origin=values(request,"origin");if(!origin.isEmpty()&&!origin.equals(List.of(this.config.origin().toString()))&&!origin.equals(List.of(ProviderTokens.GOOGLE)))throw new Denied(403);
             String csrfCookie=cookieValue(request,"g_csrf_token"),csrfBody=field(form,"g_csrf_token",512);
-            if(csrfCookie==null||!ProviderTokens.same(csrfCookie,csrfBody))throw new Denied(403);
+            if(csrfCookie==null||!same(csrfCookie,csrfBody))throw new Denied(403);
             String pending=cookieValue(request,LOGIN_COOKIE);if(pending==null||!pending.matches("[A-Za-z0-9_-]{43}\\.[A-Za-z0-9_-]{43}"))throw new Denied(401);
             id=pending.substring(0,43);binding=pending.substring(44);compact=field(form,"credential",8192);
         }
@@ -156,15 +159,15 @@ public final class BackendApplication {
         try{
             synchronized(this.sessions){
                 Attempt selected=this.attempts.get(id);Instant now=this.clock.instant();long elapsed=this.nanoTime.getAsLong();
-                if(selected==null||selected.claimed||selected.provider!=provider||!ProviderTokens.same(selected.binding,binding)||!selected.live(now,elapsed))throw new Denied(401);
+                if(selected==null||selected.claimed||selected.provider!=provider||!same(selected.binding,binding)||!selected.live(now,elapsed))throw new Denied(401);
                 selected.claimed=true;attempt=selected;
             }
-            ProviderTokens.Identity identity=this.tokens.validate(provider,compact,attempt.nonce,budget);if(identity==null)throw new Denied(401);
-            Optional<Account> found=this.accounts.findAndAuthorizeLogin(identity.issuer(),identity.subject(),budget.remaining());budget.check();
+            BackendIdentity identity=this.tokens.validate(provider,compact,attempt.nonce,budget);if(identity==null)throw new Denied(401);
+            Optional<Account> found=this.accounts.findAndAuthorizeLogin(identity.getAccountIssuer(),identity.getSubject(),budget.remaining());budget.check();
             if(found.isEmpty())throw new Denied(403);Account account=found.orElseThrow();String sid=token(),csrf=token();
             synchronized(this.sessions){
                 Instant now=this.clock.instant();long elapsed=this.nanoTime.getAsLong();
-                if(this.attempts.get(id)!=attempt||!attempt.live(now,elapsed)||now.plus(ProviderTokens.CLOCK_SKEW).isBefore(identity.issued())||!now.minus(ProviderTokens.CLOCK_SKEW).isBefore(identity.expires())||(attempt.old!=null&&!current(attempt.old,now,elapsed)))throw new Denied(401);
+                if(this.attempts.get(id)!=attempt||!attempt.live(now,elapsed)||now.plus(ProviderTokens.CLOCK_SKEW).isBefore(identity.getIssuedAt())||!now.minus(ProviderTokens.CLOCK_SKEW).isBefore(identity.getExpiresAt())||(attempt.old!=null&&!current(attempt.old,now,elapsed)))throw new Denied(401);
                 Session replacement=new Session(sid,csrf,account,nativeFlow,now,elapsed+SESSION_NANOS);
                 long released=attempt.charge+(attempt.old==null?0:attempt.old.charge);
                 int count=this.sessions.size()-(attempt.old==null?0:1)+1;
@@ -184,7 +187,7 @@ public final class BackendApplication {
     }
     private @NonNull Reply logout(@NonNull Request request,boolean nativeFlow){
         post(request);Map<String,String> body=form(request);if(nativeFlow)nativeRequest(request);else sameOrigin(request);
-        Session session=session(request,nativeFlow,true);if(!nativeFlow&&!ProviderTokens.same(requireNonNull(session).csrf,body.get("csrf")))throw new Denied(403);
+        Session session=session(request,nativeFlow,true);if(!nativeFlow&&!same(requireNonNull(session).csrf,body.get("csrf")))throw new Denied(403);
         synchronized(this.sessions){if(this.sessions.remove(requireNonNull(session).id,session))this.stateBytes-=session.charge;}
         return new Reply(200,Map.of("authenticated","false"),nativeFlow?List.of():List.of(cookie(SESSION_COOKIE,"",0,false),cookie(LOGIN_COOKIE,"",0,true)));
     }

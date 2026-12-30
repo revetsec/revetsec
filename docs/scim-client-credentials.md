@@ -25,7 +25,7 @@ OAuthAuthorizationServer issuer = OAuthAuthorizationServer.withIssuer("https://a
 
 For a new store, call `issuer.initializeFreshIssuer()` once before the first request. Without it, every request fails with `STORE_CORRUPT`. Never call it for a store that was already in use, [also not after a restore](oauth-server-application-contracts.md#initialize-and-maintain-an-admitted-namespace).
 
-`clientCredentialsResources` turns the grant on and names what machines can reach: the resource, here the base URL of your SCIM service, and its scopes. This issuer serves machines only, so it has no authorization endpoint, no grant policy and no `resources(...)` map. If users also sign in through your issuer, set those three as before and add `clientCredentialsResources`. A resource can be in one of the two maps only. If users and machines call the same API, give it two resource identifiers, and choose the validation method by route.
+`clientCredentialsResources` turns the grant on and names what machines can reach: the resource, here the base URL of your SCIM service, and its scopes. This issuer serves machines only, so it has no authorization endpoint, no grant policy and no `resources(...)` map. If users also sign in through your issuer, set those three as before and add `clientCredentialsResources`. List a resource in both maps only when you also declare it in `sharedResources`. Keep provisioning routes machine-only with `validateClientAccessTokenResult`.
 
 Your token route stays as it is. Pass the method, query, body and headers to `tokenResult(...)`, through the Servlet or Soklet helper if you use one, and write the response.
 
@@ -177,4 +177,4 @@ The client gets a short standard error. Your `OAuthServerObserver`, or `getReaso
 
 Any registered machine can use this grant in the same way, for example a nightly job or another of your services. Use a separate resource and separate scopes for each API, so that a token for one of them is useless at another.
 
-A server for the Model Context Protocol (MCP) uses one resource for all its callers. If users sign in to it, machine clients cannot use the same server, because a resource serves users or machines.
+A server for the Model Context Protocol (MCP) uses one resource for all its callers. Use [explicit sharing](oauth-server-application-contracts.md#share-a-resource-between-users-and-machines) and `validateCallerResult` on mixed routes. Give each kind its own permissions and session keys.

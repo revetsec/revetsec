@@ -16,6 +16,9 @@
 package example.issuer;
 
 import com.revetsec.oauth.server.InMemoryOAuthClientMetadataCache;
+import com.revetsec.jose.Jwks;
+import com.revetsec.jose.JwksParseResult;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.net.URI;
@@ -35,7 +38,9 @@ final class IssuerConfig {
     final URI origin,resource,redirect,browserOrigin;
     final int httpPort,mcpPort;
     final String loginKey,clientKey,resourceKey;
-    final boolean loopback,secondResourceEnabled;
+    final boolean loopback,secondResourceEnabled,dpop;
+    final @Nullable String machineSecret;
+    final @Nullable Jwks machineKeys;
     final @NonNull OAuthClientMetadataPolicy metadataPolicy;
     final @NonNull OAuthIdentityAssertionPolicy identityAssertionPolicy;
     IssuerConfig(@NonNull URI origin,@NonNull URI resource,@NonNull URI redirect,int httpPort,int mcpPort,
@@ -58,6 +63,26 @@ final class IssuerConfig {
     IssuerConfig(@NonNull URI origin,@NonNull URI resource,@NonNull URI redirect,@NonNull URI browserOrigin,int httpPort,int mcpPort,
             @NonNull String loginKey,@NonNull String clientKey,@NonNull String resourceKey,boolean loopback,boolean secondResourceEnabled,
             @NonNull OAuthClientMetadataPolicy metadataPolicy,@NonNull OAuthIdentityAssertionPolicy identityAssertionPolicy) {
+        this(origin,resource,redirect,browserOrigin,httpPort,mcpPort,loginKey,clientKey,resourceKey,loopback,
+                secondResourceEnabled,metadataPolicy,identityAssertionPolicy,null,null);
+    }
+    IssuerConfig(@NonNull URI origin,@NonNull URI resource,@NonNull URI redirect,@NonNull URI browserOrigin,int httpPort,int mcpPort,
+            @NonNull String loginKey,@NonNull String clientKey,@NonNull String resourceKey,boolean loopback,boolean secondResourceEnabled,
+            @NonNull OAuthClientMetadataPolicy metadataPolicy,@NonNull OAuthIdentityAssertionPolicy identityAssertionPolicy,
+            @Nullable String machineSecret,@Nullable Jwks machineKeys) {
+        this(origin,resource,redirect,browserOrigin,httpPort,mcpPort,loginKey,clientKey,resourceKey,loopback,secondResourceEnabled,
+                metadataPolicy,identityAssertionPolicy,machineSecret,machineKeys,false);
+    }
+    IssuerConfig(@NonNull URI origin,@NonNull URI resource,@NonNull URI redirect,@NonNull URI browserOrigin,int httpPort,int mcpPort,
+            @NonNull String loginKey,@NonNull String clientKey,@NonNull String resourceKey,boolean loopback,boolean secondResourceEnabled,
+            @NonNull OAuthClientMetadataPolicy metadataPolicy,@NonNull OAuthIdentityAssertionPolicy identityAssertionPolicy,
+            @Nullable String machineSecret,@Nullable Jwks machineKeys,boolean dpop) {
+        this.dpop=dpop;
+        if(machineSecret!=null && (!machineSecret.matches("[A-Za-z0-9_-]{43}") || Set.of(loginKey,clientKey,resourceKey).contains(machineSecret)))
+            throw invalid();
+        if(machineKeys!=null && machineKeys.getKeys().isEmpty()) throw invalid();
+        this.machineSecret=machineSecret;
+        this.machineKeys=machineKeys;
         this.metadataPolicy=java.util.Objects.requireNonNull(metadataPolicy);
         this.identityAssertionPolicy=java.util.Objects.requireNonNull(identityAssertionPolicy);
         // Used only for CORS. Login and consent still require the exact issuer origin.
@@ -81,10 +106,19 @@ final class IssuerConfig {
         URI resource=URI.create(env.getOrDefault("REVETSEC_ISSUER_RESOURCE",local?"http://127.0.0.1:"+mp+"/mcp":origin+"/mcp"));
         URI redirect=URI.create(env.getOrDefault("REVETSEC_ISSUER_REDIRECT","https://client.example/callback"));
         URI browserOrigin=URI.create(env.getOrDefault("REVETSEC_ISSUER_BROWSER_ORIGIN",redirect.getScheme()+"://"+redirect.getRawAuthority()));
+        String secretFile=env.get("REVETSEC_ISSUER_MACHINE_KEY_FILE");
+        String publicSet=env.get("REVETSEC_ISSUER_MACHINE_PUBLIC_JWKS");
+        Jwks keys=null;
+        if(publicSet!=null) {
+            if(publicSet.length()>16384 || !(Jwks.fromJsonResult(publicSet) instanceof JwksParseResult.Succeeded parsed)) throw invalid();
+            keys=parsed.getJwks();
+        }
         return new IssuerConfig(origin,resource,redirect,browserOrigin,hp,mp,
                 LocalInputs.keyFile(required(env,"REVETSEC_ISSUER_LOGIN_KEY_FILE")),
                 LocalInputs.keyFile(required(env,"REVETSEC_ISSUER_CLIENT_KEY_FILE")),
-                LocalInputs.keyFile(required(env,"REVETSEC_ISSUER_RESOURCE_KEY_FILE")),local,"true".equals(env.get("REVETSEC_ISSUER_SECOND_RESOURCE")),metadataPolicy(env));
+                LocalInputs.keyFile(required(env,"REVETSEC_ISSUER_RESOURCE_KEY_FILE")),local,"true".equals(env.get("REVETSEC_ISSUER_SECOND_RESOURCE")),
+                metadataPolicy(env),OAuthIdentityAssertionPolicy.disabledInstance(),
+                secretFile==null?null:LocalInputs.keyFile(secretFile),keys,"true".equals(env.get("REVETSEC_ISSUER_DPOP")));
     }
     // Trusted app configuration only. Never derive this mapping from request input or perform DNS.
     static @NonNull OAuthClientMetadataPolicy metadataPolicy(@NonNull Map<@NonNull String,@NonNull String> env) throws IOException {

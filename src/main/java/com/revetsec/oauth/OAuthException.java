@@ -115,6 +115,14 @@ public abstract sealed class OAuthException extends RevetsecException permits Au
 		 * @since 1.2.0
 		 */
 		ISSUED_TOKEN_TYPE_MISMATCH(ErrorCategory.VALIDATION_FAILURE, "The issued token type does not match the request."),
+		/** The grant key cannot be restored. @since 1.3.0 */
+		DPOP_KEY_INVALID(ErrorCategory.VALIDATION_FAILURE, "The sealed DPoP key is invalid."),
+		/** The provider does not advertise the required algorithm. @since 1.3.0 */
+		DPOP_UNSUPPORTED(ErrorCategory.VALIDATION_FAILURE, "The provider does not support the required proof algorithm."),
+		/** The operation requires a bound token. @since 1.3.0 */
+		DPOP_TOKEN_REQUIRED(ErrorCategory.VALIDATION_FAILURE, "A DPoP token with the grant key is required."),
+		/** Proof preparation failed. @since 1.3.0 */
+		DPOP_KEY_UNAVAILABLE(ErrorCategory.CONFIGURATION, "The DPoP key operation is unavailable."),
 		/** A token cannot be returned because its lifetime has already ended. */
 		TOKEN_EXPIRED(ErrorCategory.VALIDATION_FAILURE, "The token has expired."),
 		/** The in-memory store has reached a configured live capacity. */

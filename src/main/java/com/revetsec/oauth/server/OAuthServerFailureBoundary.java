@@ -34,6 +34,7 @@ final class OAuthServerFailureBoundary {
 		return switch(requireNonNull(failure).reason()) {
 			case INVALID_TOKEN -> OAuthServerValidationException.fromReason(TOKEN_REVOKED);
 			case INVALID_GRANT -> OAuthServerValidationException.fromReason(INVALID_GRANT);
+			case INVALID_DPOP_PROOF -> OAuthServerValidationException.fromReason(INVALID_DPOP_PROOF);
 			case PKCE_MISMATCH -> OAuthServerValidationException.fromReason(PKCE_MISMATCH);
 			case REFRESH_REUSE -> OAuthServerValidationException.fromReason(REFRESH_REUSE);
 			case INVALID_REQUEST -> OAuthServerValidationException.fromReason(MALFORMED_REQUEST);
@@ -95,6 +96,7 @@ final class OAuthServerFailureBoundary {
 			case INVALID_SCOPE -> "invalid_scope";
 			case INVALID_RESOURCE -> "invalid_target";
 			case INVALID_GRANT,REFRESH_REUSE,PKCE_MISMATCH -> "invalid_grant";
+			case INVALID_DPOP_PROOF -> "invalid_dpop_proof";
 			case ACCESS_DENIED -> "access_denied";
 			default -> "invalid_request";
 		};

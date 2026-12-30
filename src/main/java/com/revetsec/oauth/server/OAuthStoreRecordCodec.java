@@ -94,6 +94,9 @@ final class OAuthStoreRecordCodec {
  }
  /** A new grant must still fit after its code, if any, was exchanged and after it was revoked. Performs no sealing or I/O. */
  void requireGrantCapacity(@NonNull OAuthAuthorizationRecord created) { admittedCodec().requireGrantCapacity(created); }
+ void requireGrantCapacity(@NonNull OAuthAuthorizationRecord created, boolean mayBind) {
+  admittedCodec().requireGrantCapacity(created, mayBind);
+ }
  /** A new access token of a client must still fit after its revocation. Performs no sealing or I/O. */
  void requireClientTokenCapacity(@NonNull OAuthAuthorizationRecord issued) { admittedCodec().requireClientTokenCapacity(issued); }
  /** Normal admission opens only schema two; it supplies no worker-selected time fallback. */

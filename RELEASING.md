@@ -1,8 +1,7 @@
 # Releasing Revetsec
 
-The project owner runs `mvn clean deploy -Prelease` to sign and upload an artifact.
-Maven waits for Central validation. Publish the validated deployment in the
-[Central Portal](https://central.sonatype.com/publishing).
+The owner prepares one signed ZIP locally for each coordinated release. Upload
+that ZIP once and publish the validated deployment in the Central Portal.
 
 ## Prepare the release commits
 
@@ -11,7 +10,7 @@ Maven waits for Central validation. Publish the validated deployment in the
    the same version, and give both kits the core SCM tag. Update the example and verification inputs
    that refer to the old core version. When a new release line starts, update
    the supported versions in `SECURITY.md` and copy the file to the adapters.
-2. Set each released adapter's `revetsec.version` to the minimum published core
+2. Set each released adapter's `revetsec.version` to the minimum core
    version it requires. Keep the README coordinates and dated changelogs in
    sync with the release POMs.
 3. Commit and push core. Set each adapter's `REVETSEC_CORE_SHA` in
@@ -22,95 +21,72 @@ Maven waits for Central validation. Publish the validated deployment in the
 
 ```sh
 git status --short
-git tag -a v1.2.0 -m "Release 1.2.0"
-git push origin refs/tags/v1.2.0
+git tag -a v1.3.0 -m "Release 1.3.0"
+git push origin refs/tags/v1.3.0
 ```
 
-## Set up Maven and signing
+## Prepare one signed bundle
 
-Use Maven 3.9.x. Build core, both kits and the Servlet adapters with Corretto 17.
-Build the Soklet adapter with Corretto 21. Point `REVETSEC_JAVADOC_HOME` at the
-Corretto 26 JDK used by CI. Make the release OpenPGP key available to your GPG
-agent. Maven signs with the selected key. If you have several keys, pass
-`-Dgpg.keyname=YOUR_RELEASE_KEY_FINGERPRINT`. The public key is in
-[`release/release-key.asc`](release/release-key.asc).
-
-Add a server entry to the `<servers>` section of your Maven `settings.xml`.
-Use the username and password from a Central Portal user token. This example
-takes them from the environment.
-
-```xml
-<server>
-  <id>central-portal</id>
-  <username>${env.CENTRAL_TOKEN_USERNAME}</username>
-  <password>${env.CENTRAL_TOKEN_PASSWORD}</password>
-</server>
-```
-
-## Deploy and publish
-
-Build from clean checkouts of the tags. Use `git switch --detach v1.2.0` in
-each checkout before building that release. In the commands below, `WS` is
-the directory containing the four sibling code checkouts.
-
-Start with a fresh local Maven repository so a locally installed build of a
-dependency cannot take the place of the published JAR. Run this once in the
-release shell and keep the same repository for core, both kits and all adapters.
+Use clean checkouts of the selected tags. Keep the adapter checkouts next to
+`revetsec/`, named `revetsec-servlet-jakarta`, `revetsec-servlet-javax` and
+`revetsec-soklet`. Run the commands from the core checkout. You need Python 3.10+,
+Maven 3.9.x and GnuPG. Unlock the signing key in your GPG agent and supply the
+full fingerprint of the exact signing key or signing subkey. Check it against
+the [release public key](release/release-key.asc). No Portal token is needed.
 
 ```sh
-RELEASE_REPO=$(mktemp -d)
-export MAVEN_ARGS="${MAVEN_ARGS:-} -Dmaven.repo.local=$RELEASE_REPO"
+export REVETSEC_JDK17_HOME=/path/to/corretto-17
+export REVETSEC_JDK21_HOME=/path/to/corretto-21
+export REVETSEC_JAVADOC_HOME=/path/to/corretto-26
+export RELEASE_SIGNER=FULL_SIGNING_KEY_FINGERPRINT
+version=1.3.0
+
+python3 release/prepare_bundle.py --version "$version" \
+  --signing-fingerprint "$RELEASE_SIGNER" --output "../revetsec-$version.zip"
 ```
 
-First, set `JAVA_HOME` to Corretto 17 and run from the tagged core checkout.
+The [preparation script](release/prepare_bundle.py) checks the selected POMs
+before any build. It uses fresh Maven user settings and one temporary Maven
+repository for the run. Dependency resolution needs access to Maven Central.
+Each project runs its tests and signs its local artifacts with
+`mvn -Prelease -Dcentral.skipUpload=true clean deploy`. The release profile
+also defaults to skipping upload. The core build installs its JARs locally
+so both kits and any adapters targeting that version can build immediately.
 
-```sh
-cd "$WS/revetsec"
-mvn clean deploy -Prelease
-```
+| Selection | Build JDK | Contents |
+| --- | --- | --- |
+| Default | 17 and 21 | Core, both kits and all three adapters |
+| `--modules core` | 17 | Core, store conformance kit and test kit |
+| `--modules revetsec-servlet-jakarta revetsec-servlet-javax` | 17 | Both Servlet adapters |
+| `--modules revetsec-soklet` | 21 | Soklet adapter alone |
 
-Publish core in the Central Portal before publishing anything that depends on it.
-Core's deploy lifecycle installs the artifact in the build's local Maven
-repository for the store kit and the test kit. From the same tagged checkout,
-run both kit deploys.
+Select only new coordinates. All selected modules must declare the requested
+version and matching SCM tag. An adapter can require an older published core.
+The script uses the Javadoc index from its declared minimum core, fetching that
+version from Central if needed. JDK 26 generates the release documentation with
+`--no-fonts` so it uses system fonts.
 
-```sh
-mvn -f store-conformance/pom.xml clean deploy -Prelease
-mvn -f testkit/pom.xml clean deploy -Prelease
-```
+Each project's `target/central-publishing/central-bundle.zip` is an intermediate
+file. The script verifies the POM, main JAR, sources, Javadoc, CycloneDX SBOM,
+detached signatures and all four checksum files per artifact. It preserves their
+bytes in one [Maven-layout ZIP](https://central.sonatype.org/publish/publish-portal-upload/)
+and reports the file count, uncompressed byte count, ZIP size and SHA-256.
+An existing output is never replaced. If a check fails, fix it and rerun the
+command. Discard any intermediate bundles from a failed attempt.
 
-Open each kit's validated deployment in Central and publish it. For the
-adapters, wait for their minimum core release to be available on Central.
-Extract that core release's Javadoc JAR so Maven can link to the exact core
-API. When deploying matching versions from sibling checkouts, use the JAR
-built in the core deploy. For an adapter-only release, use its minimum core
-version's Javadoc JAR from Central.
+## Upload and publish
 
-```sh
-CORE_JAVADOC_DIR=$(mktemp -d)
-unzip -q "$WS/revetsec/target/revetsec-1.2.0-javadoc.jar" -d "$CORE_JAVADOC_DIR"
-test -s "$CORE_JAVADOC_DIR/element-list"
-
-# Run each command from the corresponding tagged checkout.
-# Use Corretto 17 for the Servlet adapters.
-cd "$WS/revetsec-servlet-jakarta"
-mvn clean deploy -Prelease -Drevetsec.core.javadoc.location="$CORE_JAVADOC_DIR"
-
-cd "$WS/revetsec-servlet-javax"
-mvn clean deploy -Prelease -Drevetsec.core.javadoc.location="$CORE_JAVADOC_DIR"
-
-# Switch JAVA_HOME to Corretto 21 for Soklet.
-cd "$WS/revetsec-soklet"
-mvn clean deploy -Prelease -Drevetsec.core.javadoc.location="$CORE_JAVADOC_DIR"
-```
-
-Publish each validated adapter deployment in the Central Portal. Once published,
-check that the coordinates resolve from a fresh Maven repository. Create the
-GitHub Releases from the existing tags and their changelog entries.
-
-To build a signed ZIP locally for inspection, run the same deploy command with
-`-Dcentral.skipUpload=true`. The ZIP is written to
-`target/central-publishing/central-bundle.zip` within each project.
+1. Inspect the final ZIP with `unzip -l "../revetsec-$version.zip"`. A full release
+   contains 180 files across six coordinates. Check the monthly totals in the
+   [Usage Center](https://central.sonatype.com/publishing/usage). One coordinated
+   publication counts as one release. The files and their sizes still count.
+2. In the [Central Portal](https://central.sonatype.com/publishing/deployments),
+   choose **Publish Component** and upload only the final ZIP. Wait for validation.
+   If interrupted, look for that deployment before uploading again.
+3. Review all coordinates and versions, then select **Publish** once. Published
+   coordinates are immutable. Check that every coordinate resolves from a fresh
+   Maven repository and compare the downloaded artifacts with the signed files.
+4. Create the GitHub Releases from the existing tags and their changelog entries.
 
 ## Publish documentation
 

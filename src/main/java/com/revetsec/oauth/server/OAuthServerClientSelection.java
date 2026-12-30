@@ -176,7 +176,7 @@ final class OAuthServerClientSelection {
    .configurationVersion(OAuthServerClientIdentity.DOCUMENT_VERSION).clientName(document.clientName()).redirectUris(document.redirectUris())
    .authentication(requireNonNull(this.metadata).authentication(document, known))
    .allowedScopesByResource(ceiling).refreshTokenPermitted(document.refreshTokenPermitted())
-   .identityAssertionPermitted(document.identityAssertionPermitted()).build();
+   .identityAssertionPermitted(document.identityAssertionPermitted()).requireDpop(document.dpopRequired()).build();
   return new Selected(client, OAuthServerClientIdentity.metadataDocument(client), false);
  }
  /** The current registration behind a token that this client got for itself. Its ID is never looked up on the web. */

@@ -145,7 +145,8 @@ final class IssuerSigningFuzzModel {
 			boolean userNamedLikeClient = this.machineFlow && M6FuzzOracle.choice(input, 7, 2) == 1;
 			this.subject = userNamedLikeClient ? this.clientId : subject(input, M6FuzzOracle.choice(input, 4, SUBJECTS.size()));
 			this.machineId = userNamedLikeClient ? "machine" : this.subject;
-			this.machineResource = RESOURCES.get(1 - RESOURCES.indexOf(this.resource));
+			this.machineResource = this.machineFlow && !userNamedLikeClient && M6FuzzOracle.choice(input, 8, 2) == 1
+				? this.resource : RESOURCES.get(1 - RESOURCES.indexOf(this.resource));
 			this.lifetime = LIFETIMES.get(M6FuzzOracle.choice(input, 6, LIFETIMES.size()));
 			this.machineLifetime = MACHINE_LIFETIMES.get(M6FuzzOracle.choice(input, 6, MACHINE_LIFETIMES.size()));
 			KeyPair activePair = active == 0 ? M6FuzzOracle.KEY : M6FuzzOracle.OTHER;
@@ -179,6 +180,7 @@ final class IssuerSigningFuzzModel {
 				.clientRepository((id, budget) -> Optional.ofNullable(this.clients.get(id)))
 				.store(this.store).stateSealer(this.sealer).signingKeys(this.signingKeys)
 				.resources(Map.of(users, Set.of("audit:all", "read", "write"))).clock(this.clock)
+				.sharedResources(users.equals(machines) ? Set.of(users) : Set.of())
 				.clientCredentialsResources(Map.of(machines, Set.of("audit:all", "read", "write"))).clientAccessTokenLifetime(this.machineLifetime)
 				.accessTokenLifetime(this.lifetime).clockSkew(Duration.ofSeconds(5)).refreshTokenIdleLifetime(Duration.ofMinutes(15))
 				.refreshTokenAbsoluteLifetime(Duration.ofHours(1)).refreshTokensEnabled(true)
@@ -257,7 +259,10 @@ final class IssuerSigningFuzzModel {
 			assertEquals(this.machineId, caller.getClientId()); assertEquals(this.machineResource, caller.getResource()); assertEquals(this.scopes, caller.getScopes());
 			assertFalse(acceptsUser(this.server, machine, this.resource)); assertFalse(acceptsMachine(this.server, user, this.machineResource));
 			assertTrue(active(machine, this.machineResource)); assertTrue(active(user, this.resource));
-			assertFalse(active(machine, this.resource)); assertFalse(active(user, this.machineResource));
+			assertEquals(this.resource.equals(this.machineResource), active(machine, this.resource));
+			assertEquals(this.resource.equals(this.machineResource), active(user, this.machineResource));
+			assertInstanceOf(OAuthIssuerCallerResult.User.class, this.server.validateCallerResult(bearer(user), this.resource));
+			assertInstanceOf(OAuthIssuerCallerResult.Client.class, this.server.validateCallerResult(bearer(machine), this.machineResource));
 			// The same resources with exchanged roles: the audience now fits, so only the stored records tell the two kinds apart.
 			OAuthAuthorizationServer exchanged = server(this.machineResource, this.resource);
 			assertInstanceOf(OAuthTokenResult.Rejected.class, requestForItself(exchanged, this.clientId, Map.of()), "an application for users gets nothing for itself");

@@ -497,6 +497,7 @@
 						 root build, whose basedir they assume. Fuzz targets are named *FuzzTests; see README.md. -->
 					<includes>
 						<include>**/*FuzzTests.java</include>
+						<include>com/revetsec/oauth/ResourceProtocolRegressionTests.java</include>
 						<include>com/revetsec/FuzzSeedLayoutTests.java</include>
 						<include>com/revetsec/FuzzSeedProvenanceTests.java</include>
 						<include>com/revetsec/FuzzNullabilityContractTests.java</include>

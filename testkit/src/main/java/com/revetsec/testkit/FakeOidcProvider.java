@@ -170,6 +170,7 @@ public final class FakeOidcProvider {
 	private final boolean issuerParameterSupported;
 	private final @NonNull Map<@NonNull String, @NonNull Route> routes;
 	private final @NonNull HttpClient httpClient;
+	private final @Nullable TestProofs proofs;
 	private final @NonNull SecureRandom random = new SecureRandom();
 
 	private final @NonNull ReentrantLock lock = new ReentrantLock();
@@ -208,9 +209,12 @@ public final class FakeOidcProvider {
 
 	private FakeOidcProvider(@NonNull Builder builder) {
 		this.issuer = builder.issuer;
+		if (builder.nonceRequired && !builder.dpopRequired) throw new IllegalStateException("Require DPoP to require nonces.");
+		this.proofs = builder.dpopRequired ? new TestProofs(builder.nonceRequired) : null;
 		this.clock = builder.clock;
 		this.keys = ProviderKeys.fromAlgorithm(builder.signingAlgorithm, "testkit-" + randomValue());
 		JsonObject metadata = merge(defaultMetadata(this.issuer, builder.signingAlgorithm), builder.metadata);
+		if (this.proofs != null) metadata = merge(metadata, JsonObject.builder().put("dpop_signing_alg_values_supported", strings("ES256")).build());
 		this.discoveryJson = metadata.toJson();
 		this.authorizationEndpoint = text(metadata, "authorization_endpoint").orElse("");
 		this.issuerParameterSupported = JsonBoolean.trueInstance().equals(
@@ -624,7 +628,16 @@ public final class FakeOidcProvider {
 				case REVOCATION -> revoke(form(request, body));
 				case PUSHED_AUTHORIZATION -> push(request, form(request, body));
 			};
+		} catch (TestProofs.Challenge challenge) {
+			Map<String, String> headers = new HashMap<>();
+			headers.put("cache-control", "no-store");
+			headers.put("content-type", "application/json");
+			headers.put("dpop-nonce", challenge.nonce);
+			if (route == Route.USER_INFO) headers.put("www-authenticate", "DPoP error=\"use_dpop_nonce\"");
+			return new Reply(route == Route.USER_INFO ? 401 : 400, headers, "{\"error\":\"use_dpop_nonce\"}");
 		} catch (EndpointException failure) {
+			if (this.proofs != null && route == Route.USER_INFO && failure.status == 401)
+				return new Reply(401, Map.of("www-authenticate", "DPoP error=\"" + failure.error + "\"", "cache-control", "no-store"), "");
 			return error(route, failure.status, failure.error, JsonObject.emptyInstance());
 		} catch (IllegalStateException | IllegalArgumentException failure) {
 			// The test asked for something that this provider cannot do, such as signing a huge claims set. Its
@@ -633,24 +646,34 @@ public final class FakeOidcProvider {
 		}
 	}
 
-	private @NonNull Reply token(@NonNull HttpRequest request, @NonNull RequestParameters form) throws EndpointException {
+	private @Nullable String proof(@NonNull HttpRequest request, @Nullable String token) throws TestProofs.Challenge, EndpointException {
+		if (this.proofs == null) return null;
+		try { return this.proofs.check(request, token, now()); }
+		catch (IllegalArgumentException invalid) { throw new EndpointException(token == null ? 400 : 401, "invalid_dpop_proof"); }
+	}
+
+	private @NonNull Reply token(@NonNull HttpRequest request, @NonNull RequestParameters form) throws EndpointException, TestProofs.Challenge {
+		String key = proof(request, null);
 		String clientId = clientId(request, form);
 		return switch (required(form, "grant_type")) {
-			case "authorization_code" -> redeemCode(form, clientId);
-			case "refresh_token" -> refresh(form, clientId);
-			case "client_credentials" -> grantToClient(form, clientId);
-			case TOKEN_EXCHANGE_GRANT -> exchange(form, clientId);
-			case JWT_BEARER_GRANT -> redeemAssertion(form, clientId);
+			case "authorization_code" -> redeemCode(form, clientId, key);
+			case "refresh_token" -> refresh(form, clientId, key);
+			case "client_credentials" -> grantToClient(form, clientId, key);
+			case TOKEN_EXCHANGE_GRANT -> exchange(form, clientId, key);
+			case JWT_BEARER_GRANT -> redeemAssertion(form, clientId, key);
 			default -> throw new EndpointException(400, "unsupported_grant_type");
 		};
 	}
 
-	private @NonNull Reply redeemCode(@NonNull RequestParameters form, @NonNull String clientId) throws EndpointException {
+	private @NonNull Reply redeemCode(@NonNull RequestParameters form, @NonNull String clientId, @Nullable String key) throws EndpointException {
 		String code = required(form, "code");
 		CodeGrant grant;
 		this.lock.lock();
 		try {
-			grant = this.codes.remove(code);
+			grant = this.codes.get(code);
+			if (key != null && grant != null && grant.request.binding != null && !key.equals(grant.request.binding))
+				throw new EndpointException(400, "invalid_grant");
+			this.codes.remove(code);
 		} finally {
 			this.lock.unlock();
 		}
@@ -661,15 +684,17 @@ public final class FakeOidcProvider {
 		JsonObject.Builder defaults = idTokenDefaults(grant.grant);
 		if (grant.request.nonce != null)
 			defaults.put("nonce", grant.request.nonce);
-		return tokens(grant.grant, form, merge(defaults.build(), grant.grant.claims));
+		return tokens(grant.grant.bound(key), form, merge(defaults.build(), grant.grant.claims));
 	}
 
-	private @NonNull Reply refresh(@NonNull RequestParameters form, @NonNull String clientId) throws EndpointException {
+	private @NonNull Reply refresh(@NonNull RequestParameters form, @NonNull String clientId, @Nullable String key) throws EndpointException {
 		String refreshToken = required(form, "refresh_token");
 		Grant grant;
 		this.lock.lock();
 		try {
-			grant = this.refreshTokens.remove(refreshToken);
+			grant = this.refreshTokens.get(refreshToken);
+			if (grant != null && !java.util.Objects.equals(key, grant.binding)) throw new EndpointException(400, "invalid_grant");
+			this.refreshTokens.remove(refreshToken);
 		} finally {
 			this.lock.unlock();
 		}
@@ -678,24 +703,24 @@ public final class FakeOidcProvider {
 		return tokens(grant, form, merge(idTokenDefaults(grant).build(), without(grant.claims, SINGLE_TOKEN_CLAIMS)));
 	}
 
-	private @NonNull Reply grantToClient(@NonNull RequestParameters form, @NonNull String clientId)
+	private @NonNull Reply grantToClient(@NonNull RequestParameters form, @NonNull String clientId, @Nullable String key)
 			throws EndpointException {
 		JsonObject subject = JsonObject.builder().put("sub", clientId).build();
 		Grant grant = new Grant(clientId, optional(form, "scope"), form.findAll("resource"), subject, now());
-		return json(200, tokenResponse(grant, form).build().toJson());
+		return json(200, tokenResponse(grant.bound(key), form).build().toJson());
 	}
 
 	/**
 	 * RFC 8693. Section 2.2.2 requires {@code invalid_request} for a token that is not accepted.
 	 */
-	private @NonNull Reply exchange(@NonNull RequestParameters form, @NonNull String clientId) throws EndpointException {
+	private @NonNull Reply exchange(@NonNull RequestParameters form, @NonNull String clientId, @Nullable String key) throws EndpointException {
 		JsonObject.Builder claims = JsonObject.builder().put("sub", exchangedSubject(form, "subject_token"));
 		if (!form.findAll("actor_token").isEmpty())
 			claims.put("act", JsonObject.builder().put("sub", exchangedSubject(form, "actor_token")).build());
 		String requestedType = optional(form, "requested_token_type");
 		if (requestedType != null && !requestedType.equals(ACCESS_TOKEN_TYPE))
 			throw new EndpointException(400, "invalid_request");
-		return json(200, tokenResponse(presentedGrant(form, clientId, claims), form)
+		return json(200, tokenResponse(presentedGrant(form, clientId, claims).bound(key), form)
 				.put("issued_token_type", ACCESS_TOKEN_TYPE).build().toJson());
 	}
 
@@ -710,12 +735,12 @@ public final class FakeOidcProvider {
 	/**
 	 * RFC 7523. Section 3.1 requires {@code invalid_grant} for an assertion that is not accepted.
 	 */
-	private @NonNull Reply redeemAssertion(@NonNull RequestParameters form, @NonNull String clientId)
+	private @NonNull Reply redeemAssertion(@NonNull RequestParameters form, @NonNull String clientId, @Nullable String key)
 			throws EndpointException {
 		JsonValue subject = presentedSubject(required(form, "assertion"));
 		if (subject == null)
 			throw new EndpointException(400, "invalid_grant");
-		return json(200, tokenResponse(presentedGrant(form, clientId, JsonObject.builder().put("sub", subject)), form)
+		return json(200, tokenResponse(presentedGrant(form, clientId, JsonObject.builder().put("sub", subject)).bound(key), form)
 				.build().toJson());
 	}
 
@@ -725,7 +750,7 @@ public final class FakeOidcProvider {
 	 */
 	private @Nullable JsonValue presentedSubject(@NonNull String token) {
 		IssuedAccessToken issued = findActive(token);
-		return issued == null ? null : issued.claims.find("sub").orElse(null);
+		return issued == null || issued.claims.find("cnf").isPresent() ? null : issued.claims.find("sub").orElse(null);
 	}
 
 	private @NonNull Grant presentedGrant(@NonNull RequestParameters form, @NonNull String clientId,
@@ -763,12 +788,13 @@ public final class FakeOidcProvider {
 				.put("aud", JsonArray.fromElements(audiences.stream().map(JsonString::fromValue).toList()));
 		for (String name : List.of("sub", "act"))
 			grant.claims.find(name).ifPresent(value -> claims.put(name, value));
-		JsonObject.Builder response = JsonObject.builder().put("token_type", "Bearer")
+		JsonObject.Builder response = JsonObject.builder().put("token_type", grant.binding == null ? "Bearer" : "DPoP")
 				.put("expires_in", TOKEN_LIFETIME.toSeconds());
 		if (scope != null) {
 			claims.put("scope", scope);
 			response.put("scope", scope);
 		}
+		if (grant.binding != null) claims.put("cnf", JsonObject.builder().put("jkt", grant.binding).build());
 		return response.put("access_token", issueAccessToken(JwtType.ACCESS_TOKEN, claims.build(), grant));
 	}
 
@@ -788,11 +814,14 @@ public final class FakeOidcProvider {
 		return token;
 	}
 
-	private @NonNull Reply userInfo(@NonNull HttpRequest request) throws EndpointException {
-		String authorization = request.headers().firstValue("Authorization").orElse("");
-		IssuedAccessToken token = authorization.regionMatches(true, 0, "Bearer ", 0, 7)
-				? findActive(authorization.substring(7).trim()) : null;
-		if (token == null || token.grant == null)
+	private @NonNull Reply userInfo(@NonNull HttpRequest request) throws EndpointException, TestProofs.Challenge {
+		String prefix = this.proofs == null ? "Bearer " : "DPoP ";
+		var fields = request.headers().allValues("Authorization");
+		if (fields.size() != 1 || !fields.get(0).regionMatches(true, 0, prefix, 0, prefix.length()))
+			throw new EndpointException(401, "invalid_token");
+		String value = fields.get(0).substring(prefix.length()).trim();
+		IssuedAccessToken token = findActive(value);
+		if (token == null || token.grant == null || !java.util.Objects.equals(token.grant.binding, proof(request, value)))
 			throw new EndpointException(401, "invalid_token");
 		if (!token.grant.isOpenId())
 			throw new EndpointException(403, "insufficient_scope");
@@ -808,7 +837,7 @@ public final class FakeOidcProvider {
 			// RFC 7662 section 2.2 defines these as whole seconds; a JWT may carry fractions.
 			members.computeIfPresent(name, (ignored, value) -> value instanceof JsonNumber number
 					? JsonNumber.fromValue(number.getValue().setScale(0, RoundingMode.FLOOR).longValueExact()) : value);
-		members.putIfAbsent("token_type", JsonString.fromValue("Bearer"));
+		members.putIfAbsent("token_type", JsonString.fromValue(token.claims.find("cnf").isPresent() ? "DPoP" : "Bearer"));
 		members.put("active", JsonBoolean.trueInstance());
 		return json(200, JsonObject.fromMembers(members).toJson());
 	}
@@ -828,7 +857,9 @@ public final class FakeOidcProvider {
 		return new Reply(200, Map.of("cache-control", "no-store"), "");
 	}
 
-	private @NonNull Reply push(@NonNull HttpRequest request, @NonNull RequestParameters form) throws EndpointException {
+	private @NonNull Reply push(@NonNull HttpRequest request, @NonNull RequestParameters form) throws EndpointException, TestProofs.Challenge {
+		String key = proof(request, null);
+		if (key != null && !key.equals(optional(form, "dpop_jkt"))) throw new EndpointException(400, "invalid_dpop_proof");
 		if (!form.findAll("request_uri").isEmpty())
 			throw new EndpointException(400, "invalid_request");
 		String requestUri = REQUEST_URI_PREFIX + randomValue();
@@ -1159,6 +1190,7 @@ public final class FakeOidcProvider {
 		private final @NonNull URI redirectUri;
 		private final @NonNull String state;
 		private final @NonNull String codeChallenge;
+		private final @Nullable String binding;
 		private final @Nullable String nonce;
 		private final @Nullable String scope;
 		private final @NonNull List<@NonNull String> resources;
@@ -1171,6 +1203,7 @@ public final class FakeOidcProvider {
 			this.redirectUri = redirectUri(parameters.require("redirect_uri"));
 			this.state = parameters.require("state");
 			this.codeChallenge = parameters.require("code_challenge");
+			this.binding = parameters.find("dpop_jkt").orElse(null);
 			this.nonce = parameters.find("nonce").orElse(null);
 			this.scope = parameters.find("scope").orElse(null);
 			this.resources = parameters.findAll("resource");
@@ -1213,9 +1246,20 @@ public final class FakeOidcProvider {
 		private final @NonNull List<@NonNull String> resources;
 		private final @NonNull JsonObject claims;
 		private final @NonNull Instant authenticatedAt;
+		private final @Nullable String binding;
+
+		private @NonNull Grant bound(@Nullable String key) {
+			return key == null ? this : new Grant(this.clientId, this.scope, this.resources, this.claims, this.authenticatedAt, key);
+		}
 
 		private Grant(@NonNull String clientId, @Nullable String scope, @NonNull List<@NonNull String> resources,
 				@NonNull JsonObject claims, @NonNull Instant authenticatedAt) {
+			this(clientId, scope, resources, claims, authenticatedAt, null);
+		}
+
+		private Grant(@NonNull String clientId, @Nullable String scope, @NonNull List<@NonNull String> resources,
+				@NonNull JsonObject claims, @NonNull Instant authenticatedAt, @Nullable String binding) {
+			this.binding = binding;
 			this.clientId = clientId;
 			this.scope = scope;
 			this.resources = resources;
@@ -1300,6 +1344,22 @@ public final class FakeOidcProvider {
 	public static final class Builder {
 		private final @NonNull String issuer;
 		private @NonNull Clock clock = Clock.systemUTC();
+		private boolean dpopRequired;
+		private boolean nonceRequired;
+
+		/** Requires checked ES256 proofs for PAR, token requests and UserInfo. Use a fresh fixture per test.
+		 * @param value true to require proofs, false or null to disable
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder requireDpop(@Nullable Boolean value) { this.dpopRequired = Boolean.TRUE.equals(value); return this; }
+
+		/** Challenges missing or stale proof nonces. Enable DPoP before building.
+		 * @param value true to require a nonce, false or null to disable
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder requireDpopNonce(@Nullable Boolean value) { this.nonceRequired = Boolean.TRUE.equals(value); return this; }
 		private @NonNull JwsAlgorithm signingAlgorithm = JwsAlgorithm.RS256;
 		private @NonNull JsonObject metadata = JsonObject.emptyInstance();
 

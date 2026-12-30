@@ -94,6 +94,17 @@ public final class DpopChallenge {
 		public @NonNull Builder error(@Nullable DpopError value) {
 			this.parameters.error(value == null ? null : value.getWireValue()); return this;
 		}
+		/** Adds RFC 9470 requirements and implies insufficient user authentication at build time.
+		 * An explicit conflicting error is refused in either setter order.
+		 * @param value requirements or null to clear only the implied error and hints
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder stepUpRequirements(@Nullable StepUpRequirements value) {
+			this.parameters.requirements(value);
+			return this;
+		}
+
 		/**
 		 * Sets trusted ASCII prose satisfying RFC 6750's error_description grammar; quotes/backslashes are invalid.
 		 * @param value the description, or null to omit

@@ -23,6 +23,8 @@ import com.revetsec.internal.http.MediaType;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import java.nio.charset.StandardCharsets;
+import java.net.URI;
+import com.revetsec.internal.http.Deadline;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,7 +37,7 @@ import static com.revetsec.oauth.server.OAuthServerAdmissionFailure.Reason.INVAL
 /** Bounded, collapse-free wire admission. Trusted edge owns raw allocation, framing, routing and TLS. */
 final class OAuthServerRequest implements AutoCloseable {
 	enum Endpoint { AUTHORIZATION, TOKEN, REVOCATION, INTROSPECTION }
-	private static final @NonNull Set<@NonNull String> RECOGNIZED = Set.of("response_type", "client_id",
+	private static final @NonNull Set<@NonNull String> RECOGNIZED = Set.of("response_type", "client_id", "dpop_jkt",
 			"redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource", "grant_type",
 			"code", "code_verifier", "refresh_token", "assertion", "token", "token_type_hint", "client_secret", "client_assertion",
 			"client_assertion_type", "request", "request_uri", "response_mode", "authorization_details", "username", "password");
@@ -46,6 +48,8 @@ final class OAuthServerRequest implements AutoCloseable {
 	private final @Nullable String authorization;
 	private final byte @Nullable [] clientSecret;
 	private final @Nullable ClientAssertion clientAssertion;
+	private @Nullable String rawProof;
+	private @Nullable OAuthIssuerProof proof;
 	private OAuthServerRequest(@NonNull Endpoint endpoint, @NonNull Map<@NonNull String, @NonNull String> parameters,
 			@Nullable String authorization, byte @Nullable [] clientSecret, @Nullable ClientAssertion clientAssertion) {
 		this.endpoint = endpoint; this.parameters = Map.copyOf(parameters); this.authorization = authorization;
@@ -81,6 +85,9 @@ final class OAuthServerRequest implements AutoCloseable {
 				} finally { Arrays.fill(form, (byte) 0); }
 			}
 			OAuthServerRequest request = checked(endpoint, parameters, headers.get("authorization"), clientSecret, limits);
+			String key = parameters.get("dpop_jkt");
+			if (key != null && (!authorizationEndpoint || !OAuthServerAuthorizationAdmission.challenge(key))) throw invalid();
+			if (endpoint == Endpoint.TOKEN) request.rawProof = headers.get("dpop");
 			accepted = true;
 			return request;
 		} catch (EncodingException failure) { throw invalid(); }
@@ -139,6 +146,36 @@ final class OAuthServerRequest implements AutoCloseable {
 		}
 		return new OAuthServerRequest(endpoint, parameters, authorization, clientSecret, clientAssertion);
 	}
+	void configureProof(@Nullable OAuthIssuerDpopPolicy policy, @NonNull URI token, boolean loopback) {
+		if (policy == null && (this.rawProof != null || value("dpop_jkt") != null)) throw invalid();
+		if (this.rawProof != null) {
+			this.proof = new OAuthIssuerProof(requireNonNull(policy), this.rawProof,
+					URI.create(token.getScheme() + "://" + token.getRawAuthority()),
+					token.getRawPath().isEmpty() ? "/" : token.getRawPath(), "POST", loopback, null);
+		}
+	}
+
+	void checkProof(@NonNull OAuthServerClientRegistration client, @Nullable String expected,
+			OAuthStoreCoordinator.@NonNull Session session) {
+		if (this.proof != null) this.proof.requireBinding(expected, session);
+		else if (client.isDpopRequired() || expected != null)
+			throw OAuthServerClientAdmission.failure(OAuthServerAdmissionFailure.Reason.INVALID_DPOP_PROOF);
+	}
+
+	void markProof(OAuthStoreCoordinator.@NonNull Session session, @NonNull Deadline deadline) {
+		if (this.proof != null) this.proof.mark(session, deadline);
+	}
+
+	@Nullable String thumbprint() { return this.proof == null ? null : this.proof.thumbprint(); }
+
+	record Binding(@Nullable String access, @Nullable String refresh) {
+		@Override public @NonNull String toString() { return "Binding{<redacted>}"; }
+	}
+	@NonNull Binding binding(@NonNull OAuthServerClientRegistration client, boolean refresh) {
+		String key = thumbprint();
+		return new Binding(key, refresh && !client.getAuthentication().isConfidential() ? key : null);
+	}
+
 	/** Same aggregate admission as parse, with the public fixed method verdict. */
 	static @NonNull OAuthServerRequest parseForServer(@NonNull Endpoint endpoint,@NonNull String method,@Nullable String query,
 		byte @NonNull [] body,@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers,@NonNull OAuthServerIngressLimits limits) {
@@ -194,6 +231,10 @@ final class OAuthServerRequest implements AutoCloseable {
 		Map<String, String> selected = new LinkedHashMap<>();
 		for (Map.Entry<String, List<String>> entry : raw.entrySet()) {
 			String name = entry.getKey().toLowerCase(Locale.ROOT);
+			if (name.equals("dpop")) {
+				// Keep malformed occurrences distinct from absence until the credential has been admitted.
+				selected.put(name, entry.getValue().size() == 1 && !selected.containsKey(name) ? entry.getValue().get(0) : "");
+			}
 			if (name.equals("authorization") || name.equals("content-type") || name.equals("content-encoding")) {
 				if (entry.getValue().size() != 1 || selected.putIfAbsent(name, entry.getValue().get(0)) != null) throw invalid();
 			}

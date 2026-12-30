@@ -21,6 +21,7 @@ import com.revetsec.internal.json.JsonLimits;
 import com.revetsec.internal.json.JsonParseException;
 import com.revetsec.json.JsonArray;
 import com.revetsec.json.JsonObject;
+import com.revetsec.json.JsonBoolean;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
 import com.revetsec.jose.Jwks;
@@ -48,10 +49,13 @@ final class OAuthClientMetadataDocument {
  record Keys(@Nullable StaticJwksSource inline, @Nullable URI uri, @Nullable JwsAlgorithm algorithm, @NonNull String published) {}
  private final @NonNull String clientId, clientName, fingerprint;
  private final @NonNull List<@NonNull URI> redirectUris;
+ private final boolean dpopRequired;
+ boolean dpopRequired() { return this.dpopRequired; }
  private final boolean nativeApplication, refreshTokenPermitted, identityAssertionPermitted;
  private final @Nullable Keys keys;
  private OAuthClientMetadataDocument(@NonNull String clientId, @NonNull String name,
-   @NonNull List<@NonNull URI> redirects, boolean nativeApplication, boolean refresh, boolean identityAssertion, @Nullable Keys keys) {
+   @NonNull List<@NonNull URI> redirects, boolean nativeApplication, boolean refresh, boolean identityAssertion, boolean dpopRequired, @Nullable Keys keys) {
+  this.dpopRequired = dpopRequired;
   this.clientId = clientId; this.clientName = name; this.redirectUris = List.copyOf(redirects);
   this.nativeApplication = nativeApplication; this.refreshTokenPermitted = refresh; this.identityAssertionPermitted = identityAssertion; this.keys = keys;
   // Canonical structured facts, never delimiter concatenation or display text.
@@ -65,6 +69,7 @@ final class OAuthClientMetadataDocument {
    JwsAlgorithm algorithm = keys.algorithm();
    facts.put("keys", keys.published()).put("alg", algorithm == null ? "" : algorithm.getWireValue());
   }
+  if (dpopRequired) facts.put("dpop_bound_access_tokens", true);
   this.fingerprint = OAuthAuthorizationRecord.digest(facts.build().toJson());
  }
  static @NonNull OAuthClientMetadataDocument parse(@NonNull String clientId, byte @NonNull [] body,
@@ -130,9 +135,11 @@ final class OAuthClientMetadataDocument {
    if (json.getMembers().containsKey("token_endpoint_auth_signing_alg"))
     OAuthServerConfiguration.text(string(json, "token_endpoint_auth_signing_alg", null), OAuthServerConfiguration.MAXIMUM_TEXT_LENGTH);
    if (json.getMembers().containsKey("jwks")) publicKeys(json.getMembers().get("jwks"));
+   var flag = json.getMembers().get("dpop_bound_access_tokens");
+   if (flag != null && !(flag instanceof JsonBoolean)) throw invalid();
    return new OAuthClientMetadataDocument(clientId, name, redirects, nativeApplication, grants.contains(OAuthServerGrant.REFRESH_TOKEN.wireName()),
     grants.contains(OAuthServerGrant.IDENTITY_ASSERTION.wireName()),
-    authenticates ? keys(json, clientId, limits, algorithm) : null);
+    flag != null && ((JsonBoolean) flag).getValue(), authenticates ? keys(json, clientId, limits, algorithm) : null);
   } catch (JsonParseException | IllegalArgumentException failure) { throw invalid(); }
  }
  private static void secrets(@NonNull JsonValue value) {

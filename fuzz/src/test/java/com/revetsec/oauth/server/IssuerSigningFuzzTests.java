@@ -13,5 +13,6 @@ public final class IssuerSigningFuzzTests {
 	public void accessTokensMatchFixedProfileAndIndependentSignature(byte @NonNull [] input) throws Exception {
 		IssuerSigningFuzzModel.run(input);
 	}
+	@Test public void sharedAudienceCalibration() throws Exception { IssuerSigningFuzzModel.run(new byte[]{0, 1, 0, 3, 4, 2, 2, 0, 1}); }
 	@Test public void fixedProfileCalibration() throws Exception { IssuerSigningFuzzModel.run(new byte[]{0, 1, 1, 3, 4, 1, 2}); }
 }

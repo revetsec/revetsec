@@ -456,6 +456,12 @@ application chooses between the SP-initiated and IdP-initiated methods by lookin
 requires the exact RelayState from its request. Apply explicit application session and account
 linking policy to this flow.
 
+### Test the application's sign-in path
+
+Add [the test kit](../testkit/README.md) in test scope. Configure `FakeSamlIdentityProvider` with the same connection ID, entity IDs, Redirect SSO service, assertion consumer URL and clock as the application. Supply `getIdentityProvider()` to the service provider. Pass a real sign-in redirect to `approve` or `reject` and deliver the returned form to the application's POST handler with its original browser binding.
+
+Assert that a successful login maps the expected account once. Repeat the callback and check that it cannot create another session. A signed denial must leave the caller signed out. Keep the scripted IdP integration tests for partner interoperability, encryption, logout and the full binding matrix. Use only disposable test identities.
+
 ## Choosing the connection
 
 Every completion method takes the `SamlIdentityProvider` to validate against, so the application must pick

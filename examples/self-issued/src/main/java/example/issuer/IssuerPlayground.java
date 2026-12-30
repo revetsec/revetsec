@@ -84,7 +84,7 @@ public final class IssuerPlayground {
         if(!Set.of("tenant","object").containsAll(arguments.getMembers().keySet())
                 || !argument(arguments,"tenant","local").equals("local") || !argument(arguments,"object","self").equals("self"))
             return McpCompleteResult.fromToolErrorText("Operation not permitted");
-        return McpCompleteResult.fromToolText("Checked identity partition: "+principal.partition+"; permitted scopes: "+principal.proof.getScopes().stream().sorted().toList());
+        return McpCompleteResult.fromToolText("Checked identity partition: "+principal.partition+" ("+principal.kind+") permitted scopes "+principal.scopes.stream().sorted().toList());
     }
     private static @NonNull String argument(@NonNull McpJsonObject object,@NonNull String name,@NonNull String fallback) {
         McpJsonValue value=object.find(name).orElse(null);return value==null?fallback:value instanceof McpJsonString text?text.getValue():"denied";

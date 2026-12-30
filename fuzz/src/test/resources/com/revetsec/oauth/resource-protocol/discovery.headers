@@ -1,0 +1,2 @@
+Bearer resource_metadata="https://api.example/.well-known/oauth-protected-resource/mcp", scope="read"
+DPoP algs="ES256", resource_metadata="https://api.example/.well-known/oauth-protected-resource/mcp"

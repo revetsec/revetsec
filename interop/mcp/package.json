@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "name": "revetsec-mcp-interop",
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/inspector": "2.13.0"
+  }
+}

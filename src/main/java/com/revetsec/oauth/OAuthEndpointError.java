@@ -59,6 +59,10 @@ public enum OAuthEndpointError {
 	INVALID_TOKEN,
 	/** The endpoint reported insufficient_scope. */
 	INSUFFICIENT_SCOPE,
+	/** The provider could not meet the requested authentication requirements.
+	 * @since 1.3.0
+	 */
+	UNMET_AUTHENTICATION_REQUIREMENTS,
 	/** The endpoint reported login_required. */
 	LOGIN_REQUIRED,
 	/** The endpoint reported interaction_required. */
@@ -81,6 +85,10 @@ public enum OAuthEndpointError {
 	 * @since 1.1.0
 	 */
 	AUTHORIZATION_PENDING,
+	/** The endpoint requires a fresh proof with its nonce. @since 1.3.0 */
+	USE_DPOP_NONCE,
+	/** The endpoint refused the proof. @since 1.3.0 */
+	INVALID_DPOP_PROOF,
 	/** The device must increase its polling interval.
 	 * @since 1.1.0
 	 */
@@ -102,6 +110,8 @@ public enum OAuthEndpointError {
 	public static @NonNull OAuthEndpointError fromWireValue(@NonNull String wireValue) {
 		return switch (requireNonNull(wireValue)) {
 			case "authorization_pending" -> AUTHORIZATION_PENDING;
+			case "use_dpop_nonce" -> USE_DPOP_NONCE;
+			case "invalid_dpop_proof" -> INVALID_DPOP_PROOF;
 			case "slow_down" -> SLOW_DOWN;
 			case "expired_token" -> EXPIRED_TOKEN;
 			case "invalid_request" -> INVALID_REQUEST;
@@ -118,6 +128,7 @@ public enum OAuthEndpointError {
 			case "unsupported_token_type" -> UNSUPPORTED_TOKEN_TYPE;
 			case "invalid_token" -> INVALID_TOKEN;
 			case "insufficient_scope" -> INSUFFICIENT_SCOPE;
+			case "unmet_authentication_requirements" -> UNMET_AUTHENTICATION_REQUIREMENTS;
 			case "login_required" -> LOGIN_REQUIRED;
 			case "interaction_required" -> INTERACTION_REQUIRED;
 			case "account_selection_required" -> ACCOUNT_SELECTION_REQUIRED;

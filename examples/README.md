@@ -6,6 +6,9 @@ core build. They are unpublished and do not deploy artifacts. The device authori
 
 | Project | Demonstrates | Entry point |
 | --- | --- | --- |
+| [Delegated refresh](delegated-refresh/README.md) | Coordinate multiple workers and recover interrupted writes | Maven tests and a child process |
+| [Account lifecycle](account-lifecycle/README.md) | Suspend SCIM users and revoke their grants across two tenants | Local harness and Maven tests |
+| [Authentication step-up](authentication-step-up/README.md) | Approve a pending action with a new credential | Maven tests |
 | [Device authorization CLI](device-authorization/README.md) | Request OAuth access on a terminal and poll for user approval | Java 17 source-file program |
 | [Barebones OIDC](barebones-oidc/README.md) | Browser sign-in and application-owned sessions | Executable JAR |
 | [Playground](playground/README.md) | OIDC/SAML sessions, JWT/introspection MCP admission and SCIM routes | Executable JAR; separate SCIM main |
@@ -35,13 +38,14 @@ Use JDK 21 or newer for the full reactor and Soklet applications. Core-only
 password, RSA, workload-identity, key-import, common logout and provider-token recipes retain Java 17 compatibility. Select the JDK with
 `JAVA_HOME` and put its `bin` directory on `PATH` so Maven and Java agree.
 
-Install core and its [test kit](../testkit/README.md) from the selected checkout before
+Install core, the [test kit](../testkit/README.md) and the [store kit](../store-conformance/README.md) from the selected checkout before
 building the examples. Maven resolves the published Soklet adapter and framework
 versions selected by the examples POM. Run these commands from the core repository root.
 
 ```sh
 mvn -B -ntp -DskipTests -Dmaven.javadoc.skip=true install
 mvn -B -ntp -f testkit/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
+mvn -B -ntp -f store-conformance/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
 mvn -B -ntp -f examples/pom.xml verify
 ```
 

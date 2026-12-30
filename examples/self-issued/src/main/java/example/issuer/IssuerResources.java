@@ -18,6 +18,8 @@ package example.issuer;
 import com.revetsec.BrowserRequestOriginPolicy;
 import com.revetsec.BrowserRequestOriginResult;
 import com.revetsec.SealingKey;
+import com.revetsec.jose.JwsAlgorithm;
+import com.revetsec.jose.StaticJwksSource;
 import com.revetsec.StateSealer;
 import com.revetsec.oauth.server.*;
 import com.revetsec.oauth.ProtectedResourceMetadata;
@@ -97,7 +99,20 @@ public final class IssuerResources {
         OAuthServerClientRegistration resourceClient=OAuthServerClientRegistration.withClientId("resource-client")
                 .authorizationCodePermitted(false).authentication(confidential).introspectionResources(resources.keySet())
                 .configurationVersion("demo-v1").build();
-        Map<String,OAuthServerClientRegistration> clients=Map.of("demo-public",publicClient,"demo-confidential",privateClient,"resource-client",resourceClient);
+        var registered=new java.util.HashMap<>(Map.of("demo-public",publicClient,"demo-confidential",privateClient,"resource-client",resourceClient));
+        Map<String,Set<String>> machineResources=Map.of(config.resource.toString(),IssuerConfig.SCOPES);
+        String machineSecret=config.machineSecret;
+        if(machineSecret!=null) {
+            var method=OAuthServerClientAuthentication.fromClientSecretVerifier((id,value,budget) ->
+                    id.equals("demo-machine") && !budget.isNegative() && !budget.isZero() && !Thread.currentThread().isInterrupted()
+                    && java.security.MessageDigest.isEqual(machineSecret.getBytes(StandardCharsets.US_ASCII),value));
+            registered.put("demo-machine",machine("demo-machine",machineResources,method));
+        }
+        if(config.machineKeys!=null) {
+            var method=OAuthServerClientAuthentication.fromJwksSource(StaticJwksSource.fromJwks(config.machineKeys));
+            registered.put("demo-signer",machine("demo-signer",machineResources,method));
+        }
+        var clients=Map.copyOf(registered);
         OAuthAuthorizationServer.Builder serverBuilder=OAuthAuthorizationServer.withIssuer(config.origin.toString())
                 .authorizationEndpoint(config.origin.resolve("/authorize")).tokenEndpoint(config.origin.resolve("/token"))
                 .jwksEndpoint(config.origin.resolve("/jwks")).revocationEndpoint(config.origin.resolve("/revoke"))
@@ -113,6 +128,16 @@ public final class IssuerResources {
                 // Installed MCP clients listen on this computer. Their metadata documents list 127.0.0.1, localhost with a
                 // fixed port, or localhost without a port, and a document that lists a form left off here is refused whole.
                 .allowNativeLoopbackRedirects(true).allowLocalhostRedirects(true).allowLocalhostAnyPortRedirects(true);
+        if(machineSecret!=null || config.machineKeys!=null)
+            serverBuilder.clientCredentialsResources(machineResources).sharedResources(machineResources.keySet());
+        if(config.machineKeys!=null) serverBuilder.clientAssertionAlgorithms(Set.of(JwsAlgorithm.RS256,JwsAlgorithm.ES256));
+        if(config.dpop) {
+            var targets=new java.util.LinkedHashMap<String,URI>();
+            resources.keySet().forEach(id -> targets.put(id,URI.create(id).resolve("/")));
+            serverBuilder.dpopPolicy(com.revetsec.oauth.server.OAuthIssuerDpopPolicy
+                    .withReplayCache(com.revetsec.oauth.InMemoryDpopReplayCache.fromDefaults())
+                    .publicOriginsByResource(targets).build());
+        }
         var diagnostics=serverBuilder.configurationDiagnostics();
         if(!diagnostics.isEmpty()) throw new IllegalStateException("Issuer builder configuration: "+diagnostics);
         this.server=serverBuilder.build();
@@ -121,6 +146,12 @@ public final class IssuerResources {
             server.establishNewSubject(IssuerConfig.SUBJECT);
         }
         server.warmUp();
+    }
+    private static @NonNull OAuthServerClientRegistration machine(@NonNull String id,
+            @NonNull Map<@NonNull String,@NonNull Set<@NonNull String>> resources,@NonNull OAuthServerClientAuthentication authentication) {
+        return OAuthServerClientRegistration.withClientId(id).configurationVersion("machine-v1")
+                .authorizationCodePermitted(false).clientCredentialsPermitted(true).authentication(authentication)
+                .allowedScopesByResource(resources).build();
     }
     private static @NonNull OAuthIssuerKeyProvider freshSigningKeys(@NonNull Clock clock) throws java.security.GeneralSecurityException {
         KeyPairGenerator generator=KeyPairGenerator.getInstance("RSA");generator.initialize(2048);KeyPair pair=generator.generateKeyPair();
@@ -162,8 +193,10 @@ public final class IssuerResources {
         return config.secondResourceEnabled?resourceMetadataFor(config.resource.resolve("/mcp-second")):fixed(404,"Resource not configured.");
     }
     private @NonNull MarshaledResponse resourceMetadataFor(@NonNull URI resource) {
-        return json(ProtectedResourceMetadata.withResource(resource).authorizationServers(List.of(config.origin.toString()))
-                .scopesSupported(IssuerConfig.SCOPES.stream().sorted().toList()).allowInsecureLoopback(config.loopback).build().toJson());
+        var metadata=ProtectedResourceMetadata.withResource(resource).authorizationServers(List.of(config.origin.toString()))
+                .scopesSupported(config.resources().get(resource.toString()).stream().sorted().toList()).allowInsecureLoopback(config.loopback);
+        if(config.dpop) metadata.dpopSigningAlgorithmsSupported(Set.of(JwsAlgorithm.ES256));
+        return json(metadata.build().toJson());
     }
     @GET("/authorize") public @NonNull MarshaledResponse authorize(@NonNull Request request) {
         if(!issuerHost(request)) return fixed(403,"Request denied.");

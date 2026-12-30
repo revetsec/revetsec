@@ -29,6 +29,7 @@ import com.revetsec.internal.oauth.OidcTransactionAccess;
 import com.revetsec.jose.JwsAlgorithm;
 import com.revetsec.jose.StaticJwksSource;
 import com.revetsec.oauth.BearerToken;
+import com.revetsec.oauth.BearerTokenResult;
 import com.revetsec.oauth.JwtAccessTokenValidator;
 import com.revetsec.oauth.VerifiedAccessToken;
 import com.revetsec.oauth.AccessTokenValidationException;
@@ -74,6 +75,8 @@ public final class OAuthAuthorizationServer {
  private final @NonNull OAuthServerClientRepository repository;
  private final @Nullable OAuthGrantPolicy policy;
  private final @NonNull OAuthIssuerCapabilities capabilities;
+ private final @Nullable OAuthIssuerDpopPolicy dpopPolicy;
+ private final boolean loopback;
  private final @NonNull OAuthServerObserver observer;
  private final @NonNull Clock clock;
  private final boolean nativeLoopback, localhost, localhostAnyPort;
@@ -102,7 +105,7 @@ public final class OAuthAuthorizationServer {
    if(first==ConfigurationDiagnostic.OAUTH_REFRESH_REQUIRES_REVOCATION_ENDPOINT)
     throw new IllegalStateException("Refresh requires a revocation endpoint.");
    if(first==ConfigurationDiagnostic.OAUTH_CLIENT_CREDENTIALS_RESOURCES_INCOMPATIBLE)
-    throw new IllegalArgumentException("A resource serves users or machine clients, never both.");
+    throw new IllegalArgumentException("Declare every resource serving both users and machine clients in sharedResources.");
    if(first==ConfigurationDiagnostic.OAUTH_CLIENT_METADATA_RUNTIME_INCOMPATIBLE || first==ConfigurationDiagnostic.OAUTH_IDENTITY_ASSERTION_RUNTIME_INCOMPATIBLE)
     RuntimeFloor.require(runtimeVersion,b.acknowledgeUnpatchedRuntime);
    throw OAuthStoreFormat.invalid();
@@ -111,8 +114,9 @@ public final class OAuthAuthorizationServer {
   this.jwksEndpoint=required(b.jwksEndpoint); this.revocationEndpoint=b.revocationEndpoint; this.introspectionEndpoint=b.introspectionEndpoint;
   this.repository=required(b.clientRepository); this.policy=b.grantPolicy; OAuthAuthorizationServerStore store=required(b.store);
   OAuthIssuerKeyProvider provider=required(b.signingKeys); StateSealer sealer=required(b.stateSealer);
+  this.dpopPolicy=b.dpopPolicy; this.loopback=b.allowInsecureLoopback;
   this.capabilities=new OAuthIssuerCapabilities(this.authorizationEndpoint!=null,b.refreshTokensEnabled,b.clientMetadataPolicy.getEnabled(),!b.clientCredentialsResources.isEmpty(),
-   b.identityAssertionPolicy.getEnabled(),b.clientAssertionAlgorithms);
+   b.identityAssertionPolicy.getEnabled(),b.clientAssertionAlgorithms,this.dpopPolicy!=null);
   boolean refresh=b.refreshTokensEnabled;
   if (refresh && this.revocationEndpoint==null) throw new IllegalStateException("Refresh requires a revocation endpoint.");
   this.settings=b.settings.build(refresh,SealedStateAccess.get().getMaximumSealedLength(sealer)); this.limits=this.settings.ingress();
@@ -134,7 +138,7 @@ public final class OAuthAuthorizationServer {
   OAuthStoreRecordCodec codec=new OAuthStoreRecordCodec(this.issuer,sealer,this.settings.maximumStoreRecordBytes);
   this.coordinator=new OAuthStoreCoordinator(store,codec,this.clock,this.settings.clockSkew,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
   this.ledger=new OAuthAuthorizationLedger(this.coordinator,codec,this.limits,this.settings.authorizationInteractionLifetime,
-   this.settings.authorizationCodeLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,refresh);
+   this.settings.authorizationCodeLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,refresh,b.sharedResources,this.dpopPolicy!=null);
   OAuthGrantRetention retention=new OAuthGrantRetention(this.settings.accessTokenLifetime,this.settings.clockSkew,this.settings.totalDeadline,this.settings.publicMetadataHttpCacheMaxAge);
   OAuthGrantRetention machineRetention=OAuthGrantRetention.forClientTokens(this.settings.clientAccessTokenLifetime,this.settings.clockSkew,this.settings.totalDeadline,this.settings.publicMetadataHttpCacheMaxAge);
   // Both retentions have the same margin after a token's expiry, which is all that the key lifecycle takes from this one.
@@ -142,16 +146,16 @@ public final class OAuthAuthorizationServer {
   OAuthTokenResponse.Encoder encoder=new OAuthTokenResponse.Encoder(this.issuer,this.keys,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes,
    new OAuthTokenResponse.RequestLimits(this.settings.maximumRequestBodyBytes,this.revocationEndpoint!=null,this.introspectionEndpoint!=null));
   this.codes=new OAuthCodeRedemption(this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,refresh,
-   this.settings.refreshTokenIdleLifetime,this.settings.refreshTokenAbsoluteLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
+   this.settings.refreshTokenIdleLifetime,this.settings.refreshTokenAbsoluteLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,b.sharedResources);
   this.rotations=new OAuthRefreshRotation(this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,refresh,
-   this.settings.refreshTokenIdleLifetime,this.settings.refreshTokenGracePeriod,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
+   this.settings.refreshTokenIdleLifetime,this.settings.refreshTokenGracePeriod,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,b.sharedResources);
   this.machineTokens=new OAuthClientCredentialsIssuance(this.coordinator,codec,this.limits,machineRetention,encoder,this.settings.clientAccessTokenLifetime,
    this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength);
   OAuthIdentityAssertionPolicy identityPolicy=b.identityAssertionPolicy;
   this.identityAssertions=identityPolicy.getAuthorizer().map(authorizer->new OAuthIdentityAssertionRedemption(
    new OAuthIdentityAssertionVerifier(this.issuer,identityPolicy,this.settings.clockSkew,this.clock,
     new OAuthIdentityIssuerKeys(identityPolicy,b.outboundUriPolicy,this.clock,this.settings.requestTimeout,this.settings.totalDeadline,b.identityIssuerTransport)),
-   authorizer,this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength)).orElse(null);
+   authorizer,this.coordinator,codec,this.limits,retention,encoder,this.settings.accessTokenLifetime,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,b.sharedResources)).orElse(null);
   this.authorizationEncoder=new OAuthAuthorizationResponseEncoder(issuerUri,b.allowInsecureLoopback,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes,this.settings.maximumStateLength);
   this.status=new OAuthIssuerTokenStatus(this.coordinator,codec,this.limits,this.clock,this.settings.clockSkew,this.settings.maximumStoreCommitAttempts,this.settings.maximumSubjectLength,this.settings.maximumRequestBodyBytes);
   this.machineStatus=new OAuthClientTokenStatus(this.coordinator,codec,this.status,this.limits,this.clients,this.clientCredentialsResources,this.settings.maximumStoreCommitAttempts);
@@ -306,10 +310,8 @@ public final class OAuthAuthorizationServer {
  }
  /** Handles one bounded introspection form request on its configured route. The {@code resource} parameter says for which
   * resource the caller asks. The caller can leave it out if its registration names exactly one of this issuer's resources in
-  * {@link OAuthServerClientRegistration.Builder#introspectionResources(Set)}. A resource from
-  * {@link Builder#clientCredentialsResources(Map)} gets the same check as
-  * {@link #validateClientAccessTokenResult(BearerToken, String)}, and any other the check for tokens of users, so a token
-  * of the other kind is inactive.
+  * {@link OAuthServerClientRegistration.Builder#introspectionResources(Set)}. On shared resources the issuer checks the recognized caller
+  * against the same authority as {@link #validateCallerResult(BearerToken, String)}.
   * @param httpMethod materialized method
   * @param rawQuery original query or absence
   * @param rawBody materialized body
@@ -350,22 +352,8 @@ public final class OAuthAuthorizationServer {
    com.revetsec.json.JsonObject claims;
    try{claims=this.status.recognizeForProof(OidcTransactionAccess.get().bearerValue(token),resource,snapshot,d);}
    catch(OAuthIssuerTokenStatus.RecognitionFailure rejected){return rejected.result();}
-   return this.status.validateProof(claims,resource,d,session->{
-    StaticJwksSource admittedKeys=this.keys.verificationKeys(d,session::authorityNow);
-    Clock authorityClock=Clock.fixed(session.effectiveNow(),java.time.ZoneOffset.UTC);
-    try {
-     OAuthServerClientAdmission.remaining(d);
-     JwtAccessTokenValidator validator=JwtAccessTokenValidator.withIssuer(this.issuer).jwksSource(admittedKeys).expectedAudiences(Set.of(resource))
-      .allowedAlgorithms(Set.of(JwsAlgorithm.RS256)).clock(authorityClock).clockSkew(this.settings.clockSkew)
-      .maximumTokenLength(Math.max(8192,this.settings.maximumRequestBodyBytes)).requestTimeout(Duration.ofSeconds(1)).totalDeadline(this.settings.totalDeadline).build();
-     VerifiedAccessToken proof=OidcTransactionAccess.get().validateAccessToken(validator,token,d);
-     return OAuthIssuerTokenStatus.PreparedProof.fromSucceeded(proof);
-    }catch(AccessTokenValidationException rejected){
-     OAuthServerClientAdmission.remaining(d);
-     return OAuthIssuerTokenStatus.PreparedProof.fromRejection(
-      OAuthIssuerAccessTokenResult.fromRejection(TOKEN_REVOKED,rejected.getReason(),rejected.getJoseReason().orElse(null)));
-    }
-   });
+   if(this.machineStatus.selectsClient(resource,true,claims)) return OAuthIssuerAccessTokenResult.fromRejection(TOKEN_REVOKED,null,null);
+   return validateUser(token,resource,claims,d);
   },r->OAuthIssuerAccessTokenResult.fromRejection(r,null,null));
  }
  /**
@@ -396,6 +384,105 @@ public final class OAuthAuthorizationServer {
    catch(OAuthIssuerTokenStatus.RecognitionFailure rejected){return OAuthIssuerClientAccessTokenResult.fromRejection(TOKEN_REVOKED,rejected.joseReason());}
    return this.machineStatus.validate(compact,claims,resource,this.keys,d,()->{},OAuthIssuerClientAccessTokenResult::fromSucceeded);
   },r->OAuthIssuerClientAccessTokenResult.fromRejection(r,null));
+ }
+ /**
+  * Checks a bearer credential for a user or a client acting for itself. A shared audience routes equal subject
+  * and client ID to the machine check. Each credential must pass the status check for its own kind. Require
+  * the appropriate caller, tenant and scopes before acting. Reject any unexpected result.
+  * @param token unverified bearer token
+  * @param resource exact configured resource
+  * @return checked user or client, or a fixed bearer rejection
+  * @throws IllegalArgumentException if neither configured map names the resource
+  * @throws OAuthServerException if a required authority is unavailable
+  * @since 1.3.0
+  */
+ @CheckReturnValue public @NonNull OAuthIssuerCallerResult validateCallerResult(@NonNull BearerToken token,@NonNull String resource) {
+  requireNonNull(token);
+  OAuthServerConfiguration.resource(resource);
+  boolean users=this.resources.containsKey(resource);
+  if(!users&&!this.machineStatus.serves(resource)) throw OAuthServerConfiguration.invalid();
+  return execute(CALLER_VALIDATION,d->{
+   String compact=OidcTransactionAccess.get().bearerValue(token);
+   if(compact.length()>this.settings.maximumRequestBodyBytes) return OAuthIssuerCallerResult.fromRejection(MALFORMED_REQUEST);
+   com.revetsec.json.JsonObject claims;
+   try{claims=this.status.recognizeForProof(compact,resource,this.keys.recognitionKeys(d),d);}
+   catch(OAuthIssuerTokenStatus.RecognitionFailure rejected){return OAuthIssuerCallerResult.fromUserResult(rejected.result());}
+   if(this.machineStatus.selectsClient(resource,users,claims)){
+    return OAuthIssuerCallerResult.fromClientResult(this.machineStatus.validate(compact,claims,resource,this.keys,d,()->{},
+      OAuthIssuerClientAccessTokenResult::fromSucceeded));
+   }
+   return OAuthIssuerCallerResult.fromUserResult(validateUser(token,resource,claims,d));
+  },OAuthIssuerCallerResult::fromRejection);
+ }
+
+ /**
+  * Verifies one DPoP presentation against current issuer state. Pass the exact method and trusted raw public
+  * path including any gateway prefix, without query or fragment. Forward all field occurrences uncombined.
+  * Do not retry a refusal as bearer. Enforce caller kind and scopes before acting.
+  * @param resource exact configured resource with a public origin
+  * @param method HTTP method
+  * @param rawPath full public path beginning with a slash
+  * @param authorizationFields all Authorization field values
+  * @param dpopFields all DPoP field values
+  * @return absence, a checked caller or a fixed DPoP rejection
+  * @throws IllegalArgumentException if no proof route is configured for this resource
+  * @throws OAuthServerException if verification is unavailable
+  * @since 1.3.0
+  */
+ @CheckReturnValue public @NonNull OAuthIssuerCallerResult validateDpopCallerResult(@NonNull String resource,
+   @NonNull String method,@NonNull String rawPath,@NonNull List<@NonNull String> authorizationFields,
+   @NonNull List<@NonNull String> dpopFields) {
+  requireNonNull(resource); requireNonNull(method); requireNonNull(rawPath); requireNonNull(authorizationFields); requireNonNull(dpopFields);
+  OAuthIssuerDpopPolicy policy=this.dpopPolicy;
+  if(policy==null)throw OAuthServerConfiguration.invalid();
+  URI origin=policy.origins.get(resource);
+  if(origin==null)throw OAuthServerConfiguration.invalid();
+  return execute(CALLER_VALIDATION,d->{
+   if(authorizationFields.isEmpty()&&dpopFields.isEmpty())return OAuthIssuerCallerResult.absent();
+   if(authorizationFields.size()!=1||dpopFields.size()>1
+     || !(OidcTransactionAccess.get().proofCredential(authorizationFields,this.settings.maximumRequestBodyBytes) instanceof BearerTokenResult.Present present))
+    return OAuthIssuerCallerResult.proofRejection(MALFORMED_REQUEST);
+   if(dpopFields.isEmpty())return OAuthIssuerCallerResult.proofRejection(INVALID_DPOP_PROOF);
+   BearerToken token=present.getToken();
+   String compact=OidcTransactionAccess.get().bearerValue(token);
+   OAuthIssuerProof proof=new OAuthIssuerProof(policy,requireNonNull(dpopFields.get(0)),origin,rawPath,method,this.loopback,token);
+   String key;
+   try {key=proof.thumbprint();}
+   catch(AccessTokenValidationException invalid){return OAuthIssuerCallerResult.proofRejection(INVALID_DPOP_PROOF);}
+   var claims=this.status.recognize(compact,resource,this.keys.recognitionKeys(d),d);
+   String expected=OAuthIssuerTokenStatus.binding(claims);
+   if(expected==null||!OAuthAuthorizationRecord.equalDigest(expected,key))return OAuthIssuerCallerResult.proofRejection(TOKEN_REVOKED);
+   if(this.machineStatus.selectsClient(resource,this.resources.containsKey(resource),claims)){
+    return OAuthIssuerCallerResult.fromClientResult(this.machineStatus.validate(compact,claims,resource,this.keys,d,()->{},
+     OAuthIssuerClientAccessTokenResult::fromSucceeded,proof));
+   }
+   return OAuthIssuerCallerResult.proofResult(OAuthIssuerCallerResult.fromUserResult(validateUser(token,resource,claims,d,proof)));
+  },OAuthIssuerCallerResult::proofRejection);
+ }
+
+ private @NonNull OAuthIssuerAccessTokenResult validateUser(@NonNull BearerToken token,@NonNull String resource,
+   com.revetsec.json.@NonNull JsonObject claims,@NonNull Deadline d){
+  return validateUser(token,resource,claims,d,null);
+ }
+ private @NonNull OAuthIssuerAccessTokenResult validateUser(@NonNull BearerToken token,@NonNull String resource,
+   com.revetsec.json.@NonNull JsonObject claims,@NonNull Deadline d,@Nullable OAuthIssuerProof presentation){
+   return this.status.validateProof(claims,resource,d,session->{
+    StaticJwksSource admittedKeys=this.keys.verificationKeys(d,session::authorityNow);
+    Clock authorityClock=Clock.fixed(session.effectiveNow(),java.time.ZoneOffset.UTC);
+    try {
+     OAuthServerClientAdmission.remaining(d);
+     JwtAccessTokenValidator validator=JwtAccessTokenValidator.withIssuer(this.issuer).jwksSource(admittedKeys).expectedAudiences(Set.of(resource))
+      .allowedAlgorithms(Set.of(JwsAlgorithm.RS256)).clock(authorityClock).clockSkew(this.settings.clockSkew)
+      .maximumTokenLength(Math.max(8192,this.settings.maximumRequestBodyBytes)).requestTimeout(Duration.ofSeconds(1)).totalDeadline(this.settings.totalDeadline).build();
+     VerifiedAccessToken proof=presentation==null?OidcTransactionAccess.get().validateAccessToken(validator,token,d)
+      :OidcTransactionAccess.get().validateIssuerProof(validator,token,presentation.thumbprint(),d);
+     return OAuthIssuerTokenStatus.PreparedProof.fromSucceeded(proof);
+    }catch(AccessTokenValidationException rejected){
+     OAuthServerClientAdmission.remaining(d);
+     return OAuthIssuerTokenStatus.PreparedProof.fromRejection(
+      OAuthIssuerAccessTokenResult.fromRejection(TOKEN_REVOKED,rejected.getReason(),rejected.getJoseReason().orElse(null)));
+    }
+   },presentation);
  }
  /** Revokes a trusted grant reference monotonically.
   * @param grantValue trusted management identity
@@ -542,7 +629,11 @@ public final class OAuthAuthorizationServer {
  }
  private @NonNull OAuthServerRequest parse(OAuthServerRequest.@NonNull Endpoint endpoint,@NonNull String method,@Nullable String query,
    byte @NonNull [] body,@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers) {
-  return OAuthServerRequest.parseForServer(endpoint,method,query,body,headers,this.limits);
+  OAuthServerRequest request=OAuthServerRequest.parseForServer(endpoint,method,query,body,headers,this.limits);
+  try {
+   request.configureProof(this.dpopPolicy,this.tokenEndpoint,this.loopback);
+   return request;
+  } catch(RuntimeException | Error failure){request.close();throw failure;}
  }
  private @NonNull OAuthServerResponse rejection(OAuthServerRequest.@NonNull Endpoint endpoint,OAuthServerException.@NonNull Reason reason,boolean basic) {
   return OAuthServerFailureBoundary.rejection(endpoint,reason,basic,this.settings.maximumResponseBodyBytes,this.settings.maximumHeaderBytes);
@@ -591,6 +682,7 @@ public final class OAuthAuthorizationServer {
   if(result instanceof OAuthTokenResult.Rejected r) return r.getReason();
   if(result instanceof OAuthRevocationResult.Rejected r) return r.getReason();
   if(result instanceof OAuthIntrospectionResult.Rejected r) return r.getReason();
+  if(result instanceof OAuthIssuerCallerResult.Rejected r) return r.getReason();
   if(result instanceof OAuthIssuerAccessTokenResult.Rejected r) return r.getReason();
   if(result instanceof OAuthIssuerClientAccessTokenResult.Rejected r) return r.getReason();
   if(result instanceof OAuthServerResponse r && r.getStatusCode()==405) return METHOD_NOT_ALLOWED;
@@ -671,6 +763,18 @@ public final class OAuthAuthorizationServer {
   private @Nullable OAuthGrantPolicy grantPolicy;
   private @Nullable Map<@NonNull String,@NonNull Set<@NonNull String>> resources;
   private @NonNull Map<@NonNull String,@NonNull Set<@NonNull String>> clientCredentialsResources=Map.of();
+  private @NonNull Set<@NonNull String> sharedResources=Set.of();
+  private @Nullable OAuthIssuerDpopPolicy dpopPolicy;
+  /** Enables ES256 proof admission. Serve the token operation only at the configured public token endpoint.
+   * All nodes must share the replay domain. Keep proof validation available while bound credentials are live.
+   * @param value policy or null to disable issuance and online proof admission
+   * @return this builder
+   * @since 1.3.0
+   */
+  @CheckReturnValue public @NonNull Builder dpopPolicy(@Nullable OAuthIssuerDpopPolicy value) {
+   this.dpopPolicy=value;
+   return this;
+  }
   private @NonNull OAuthClientMetadataPolicy clientMetadataPolicy=OAuthClientMetadataPolicy.disabledInstance();
   private @NonNull Set<@NonNull JwsAlgorithm> clientAssertionAlgorithms=Set.of();
   private OAuthClientMetadataFetcher.@Nullable Transport clientMetadataTransport;
@@ -802,7 +906,7 @@ public final class OAuthAuthorizationServer {
   @CheckReturnValue public @NonNull Builder grantPolicy(@Nullable OAuthGrantPolicy value) {this.grantPolicy=value;return this;}
   /**
    * Replaces the complete map of exact resource identifiers to allowed scope sets for tokens of users, which is required if
-   * users sign in. For machine clients use {@link #clientCredentialsResources(Map)}; one resource cannot be in both maps.
+   * users sign in. For machine clients use {@link #clientCredentialsResources(Map)}; declare any overlap in {@link #sharedResources(Set)}.
    * There is no default; null clears the map. Non-null maps and their scope sets are validated
    * and defensively copied when set, rather than merged or retained. Resource identifiers are absolute,
    * fragment-free URI spellings compared exactly and never fetched, with one exception for clients: for an
@@ -822,15 +926,28 @@ public final class OAuthAuthorizationServer {
    */
   @CheckReturnValue public @NonNull Builder resources(@Nullable Map<@NonNull String,@NonNull Set<@NonNull String>> value) {this.resources=value==null ? null : OAuthServerConfiguration.resources(value,1024);return this;}
   /**
+   * Replaces the set of resources that accept both user and machine tokens. Each identifier must appear
+   * with exactly this spelling in both scope maps. A shared resource counts once toward the resource limit.
+   * On it a user's subject must differ from the client ID used to sign in. Before enabling sharing, stop
+   * issuing ambiguous tokens and wait for old ones and cached decisions to expire, including clock skew.
+   * Scope authorization and session keys to the checked kind of caller.
+   * @param value complete set to snapshot, or null or empty to prohibit sharing
+   * @return this builder
+   * @since 1.3.0
+   */
+  @CheckReturnValue public @NonNull Builder sharedResources(@Nullable Set<@NonNull String> value) {
+   this.sharedResources=value==null ? Set.of() : Set.copyOf(value);
+   return this;
+  }
+  /**
    * Replaces the complete map of exact resource identifiers to allowed scope sets for machine clients. It turns on the grant
    * type {@code client_credentials}, with which a registered client gets an access token for itself, without a user. SCIM
    * provisioning services work this way. The default, null and an empty map turn the grant off.
    * <p>
-   * One resource serves users or machine clients, never both, so {@link #build()} refuses a resource that is also in
-   * {@link #resources(Map)}. This is what keeps a machine from passing as a user: each kind of token names its own
-   * resource, and each has its own validation method. Each resource needs at least one scope. Identifiers, limits and the
+   * A resource also in {@link #resources(Map)} requires an exact declaration in {@link #sharedResources(Set)}.
+   * Keep user and machine permissions separate. Each resource needs at least one scope. Identifiers, limits and the
    * one tolerated difference in spelling are as for {@link #resources(Map)}, and {@link #maximumResources(Integer)} counts
-   * both maps together. These scopes are not in the issuer metadata.
+   * the union of both maps. These scopes are not in the issuer metadata.
    * <p>
    * Do not move a resource identifier from one map to the other before every token for it has expired, clock skew included.
    * This issuer refuses the old tokens, but a service that verifies the JWT itself would take them for the other kind.
@@ -1312,14 +1429,30 @@ public final class OAuthAuthorizationServer {
     try{OAuthServerAuthorizationAdmission.checkedServerResources(this.resources,ingress);}
     catch(IllegalArgumentException invalid){issues.add(ConfigurationDiagnostic.OAUTH_RESOURCES_INVALID);}
    }
-   if(!this.clientCredentialsResources.isEmpty()){
-    Set<String> userResources=this.resources==null?Set.of():this.resources.keySet();
+   Set<String> userResources=this.resources==null?Set.of():this.resources.keySet();
+   Set<String> machines=this.clientCredentialsResources.keySet();
+   if(this.dpopPolicy!=null&&this.tokenEndpoint!=null){
+    try{this.dpopPolicy.check(this.tokenEndpoint,this.allowInsecureLoopback,userResources,machines);}
+    catch(IllegalArgumentException invalid){issues.add(ConfigurationDiagnostic.OAUTH_DPOP_POLICY_INVALID);}
+   }
+   if(!userResources.containsAll(this.sharedResources)||!machines.containsAll(this.sharedResources))
+    issues.add(ConfigurationDiagnostic.OAUTH_SHARED_RESOURCES_INVALID);
+   if(!machines.isEmpty()){
     if(ingress!=null)try{
      OAuthServerAuthorizationAdmission.checkedServerResources(this.clientCredentialsResources,ingress);
-     if(userResources.size()+this.clientCredentialsResources.size()>ingress.resources)throw OAuthServerConfiguration.invalid();
+     Set<String> all=new HashSet<>(userResources);
+     all.addAll(machines);
+     if(all.size()>ingress.resources)throw OAuthServerConfiguration.invalid();
     }catch(IllegalArgumentException invalid){issues.add(ConfigurationDiagnostic.OAUTH_CLIENT_CREDENTIALS_RESOURCES_INVALID);}
-    if(OAuthServerConfiguration.shareResource(userResources,this.clientCredentialsResources.keySet()))
-     issues.add(ConfigurationDiagnostic.OAUTH_CLIENT_CREDENTIALS_RESOURCES_INCOMPATIBLE);
+    for(String machine:machines){
+     String match=OAuthServerConfiguration.equalResource(machine,userResources);
+     if(match!=null && !(machine.equals(match)&&this.sharedResources.contains(machine))){
+      if(!this.sharedResources.contains(machine)&&!this.sharedResources.contains(match)){
+       issues.add(ConfigurationDiagnostic.OAUTH_CLIENT_CREDENTIALS_RESOURCES_INCOMPATIBLE);
+       break;
+      }
+     }
+    }
    }
 
    URI issuerUri=endpoint(URI.create(this.issuer),true);

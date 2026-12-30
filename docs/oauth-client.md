@@ -83,7 +83,7 @@ Some servers, such as GitHub and Slack, answer a dead code or refresh token with
 
 `TokenResponse.getRequestStartedAt()` gives the client clock instant at transport submission, after local request preparation and the pre-request observer. When the provider supplies `expires_in`, `getExpiresAt()` adds that lifetime to the request start, so time spent waiting for the response counts toward expiry.
 
-The client refuses token and metadata redirects, enforces HTTPS endpoints and bounded request and response sizes, and never retries an authorization-code exchange, refresh or revocation automatically. The [`ClientCredentialsTokenSource`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientCredentialsTokenSource.html)`.getAccessTokenResult()` operation returns a currently valid cached/renewed token or a fixed endpoint rejection. Renewal is coordinated through one caller, and rejections remain values through shared renewal and backoff. If that caller is interrupted or runs out of its own time, a waiting caller starts a new renewal within its own deadline; an interruption is reported only to the interrupted caller. The source bounds an explicit token lifetime by both the provider expiry and the elapsed time since the token request began. Early renewal becomes eligible as soon as either wall time or monotonic elapsed time reaches the renewal window, even when the application clock advances slowly. The source starts with a 30-second retry delay and doubles it on consecutive failures. A longer token endpoint `Retry-After` extends the delay. Both are capped at five minutes. Discovery owns its separate HTTP failure cooldown. Cached metadata and client-credentials endpoint errors report the time remaining on the provider’s retry hint. That delay reaches zero if the local cooldown lasts longer. A still-valid prior token can remain available during failed early renewal, and exact-instance invalidation prevents using that rejected token again. If the clock fails while the source checks a fallback token, the source returns the provider’s rejection or throws the endpoint error and keeps its cooldown. Keep the client secret, authorization code, state, verifier and tokens out of application logs. `toString()` methods redact them; explicit token getters return the credential to the caller.
+The client refuses token and metadata redirects, enforces HTTPS endpoints and bounded request and response sizes, and never repeats a revocation automatically. Only a valid DPoP nonce challenge permits one resubmission within the original deadline. The [`ClientCredentialsTokenSource`](https://javadoc.revetsec.com/com/revetsec/oauth/ClientCredentialsTokenSource.html)`.getAccessTokenResult()` operation returns a currently valid cached/renewed token or a fixed endpoint rejection. Renewal is coordinated through one caller, and rejections remain values through shared renewal and backoff. If that caller is interrupted or runs out of its own time, a waiting caller starts a new renewal within its own deadline; an interruption is reported only to the interrupted caller. The source bounds an explicit token lifetime by both the provider expiry and the elapsed time since the token request began. Early renewal becomes eligible as soon as either wall time or monotonic elapsed time reaches the renewal window, even when the application clock advances slowly. The source starts with a 30-second retry delay and doubles it on consecutive failures. A longer token endpoint `Retry-After` extends the delay. Both are capped at five minutes. Discovery owns its separate HTTP failure cooldown. Cached metadata and client-credentials endpoint errors report the time remaining on the provider’s retry hint. That delay reaches zero if the local cooldown lasts longer. A still-valid prior token can remain available during failed early renewal, and exact-instance invalidation prevents using that rejected token again. If the clock fails while the source checks a fallback token, the source returns the provider’s rejection or throws the endpoint error and keeps its cooldown. Keep the client secret, authorization code, state, verifier and tokens out of application logs. `toString()` methods redact them; explicit token getters return the credential to the caller.
 
 OAuth authorization-server discovery, OIDC provider discovery and resource-server metadata discovery treat a document as current only while both its wall-clock expiry and its elapsed-time TTL permit it. A paused wall clock cannot extend the TTL. An observed backward wall-clock step invalidates the cached document, including one that is only being kept through an outage.
 
@@ -403,3 +403,56 @@ The application supplies the trusted issuer, registered client ID and `signIn`. 
 Register Google's device client and choose a supported scope, such as `https://www.googleapis.com/auth/drive.file` for applicable Drive access. Enable `googleDeviceAuthorizationCompatibility(true)` on an `OAuthClient` configured with the issuer `https://accounts.google.com` and `ClientAuthentication.fromClientSecretPost(...)`. Discovery selects the endpoints. Set at least one scope on the client or in the request options. The Google profile checks the effective scope set before discovery and sends it with the client ID in the initial request. Polling sends the registered secret to the token endpoint.
 
 The local provider fixtures cover Google's `verification_url`, pending and slowdown responses, and device-request quota errors. For the runnable command and the start-response mappings, see the [Java 17 CLI](../examples/device-authorization/README.md#google-device-registration) and the [compatibility registry](compatibility-modes.md#oauthclientbuildergoogledeviceauthorizationcompatibilitytrue).
+
+## Protected resource discovery
+
+[ResourceChallenge](../src/main/java/com/revetsec/oauth/ResourceChallenge.java) parses all WWW-Authenticate values together. Keep the scheme, scope, error and resource metadata location from one challenge together. A successful parse authenticates none of them. Pass the expected resource as the first argument to [ProtectedResourceDocument.fromJsonResult](../src/main/java/com/revetsec/oauth/ProtectedResourceDocument.java). Inspect the document only after exact resource matching. [ResourceDiscoveryOptions](../src/main/java/com/revetsec/oauth/ResourceDiscoveryOptions.java) controls the loopback exception. See [RFC 9728 §3.3](https://www.rfc-editor.org/rfc/rfc9728.html#section-3.3).
+
+The application owns HTTP and trust. Authorize the exact resource, metadata URI and selected issuer separately before sending requests. Use a credential-free client, bounded bodies and a total deadline. Do not follow redirects. Fall back to the root location only after a genuine absence of the path-specific document. The [loopback example](../examples/self-issued/src/main/java/example/issuer/ResourceDiscovery.java) is a local integration fixture. Keep insecure loopback disabled in production.
+
+## Use proof-bound credentials
+
+Set `requireDpop(true)` on the OAuth or OIDC client. Configure `dpopKeySealer` for a browser redirect. The client uses one ES256 key through authorization, pushed requests, code redemption and refresh. Device polls keep their own grant key. For exchange, pass only unbound subject and actor tokens. Token type checks remain mandatory even when metadata omits algorithms.
+
+Persist `DpopKey.toSealedForm` under a grant-specific context and restore it through `fromSealedFormResult`. Restore both tokens with that key. Keep the trusted grant mode separately. See [rollout and lost keys](migration-1.3.0.md).
+
+Only a direct refresh by a DPoP-enabled public client may use `allowDpopUpgrade(true)`. Use it once for a known unbound grant at a trusted external provider that explicitly supports migration. A lost key requires a new login. When the provider keeps the old refresh string, bind it to the new key before saving the replacement grant.
+
+```java
+var options = TokenRequestOptions.builder().allowDpopUpgrade(true).build();
+var result = client.refreshResult(old, options);
+if (result instanceof OAuthTokenRequestResult.Succeeded success) {
+  var tokens = success.getTokens();
+  var key = tokens.getAccessToken().getDpopKey().orElseThrow();
+  var refresh = tokens.getRefreshToken()
+      .orElseGet(() -> RefreshToken.fromValue(old.getValue(), key));
+  // Save the tokens, sealed key and bound mode together before use.
+  grants.replaceBoundGrant(tokens.getAccessToken(), refresh, key);
+}
+```
+
+Share a `DpopRequestSigner` within the client boundary. Call `sign` for each request with its bound token, method and final HTTPS URI. Send both header values once and disable redirects. Call `processResponseResult` with all headers even on success. A prepared retry is an option for a safe operation and does no I/O. A refreshed token, a changed URL or another operation requires a new proof.
+
+An explicit valid `use_dpop_nonce` challenge with a fresh nonce allows at most one immediate resubmission of a token or pushed authorization request or one UserInfo GET within the same budget. Each uses a fresh proof and client assertion where required. A token or pushed-request refusal may include extension fields or an empty diagnostic string. A credential, token success field or `request_uri` in the same body prevents resubmission even if its value is null. Device login waits for its next scheduled poll. Revocation stays independent. Lost replies, ordinary 401s, malformed challenges and transport failures never justify replay. See [failure effects](failure-effects.md).
+
+For a rotating credential shared by workers use the [delegated refresh coordinator](../examples/delegated-refresh/README.md). It supports both OAuth and OpenID Connect clients. Only a ready result releases an access token. It never supplies a checked UserInfo session.
+
+### Operate a refresh family
+
+Only a `Ready` result carries usable access. Check the current session and account generation again before using it. A successful provider reply still needs two store writes. The first publishes a protected successor that cannot rotate. The second confirms the store time and remaining lifetime. A worker interrupted between them leaves a successor another reader can check without another provider request.
+
+Allow enough time for the provider and durable storage. The ownership lease uses the remaining caller budget up to 60 seconds. The provider gets a shorter deadline to leave time for publication. A caller that runs out of time after confirmed publication can read again with a new budget.
+
+| Observed outcome | Application action |
+| --- | --- |
+| Another worker is preparing or sending | Wait within the caller's remaining budget and read again. Only a preparation that expired before admission can be reclaimed. |
+| A recognized `invalid_grant` | End local access and require a new login. |
+| Another final endpoint refusal, including `invalid_client` | Keep the family on terminal hold. Fix the configuration before asking the user to sign in again. |
+| Timeout after possible submission, HTTP 429 or 5xx, unreadable reply or uncertain commit | Withhold access. Read authoritative state again. If the outcome is still unknown, reconcile or start a new grant. Never send the old credential again. |
+| `CONFLICT` | On `resumeResult`, the approved revision is stale. Read again without recording a hold or reusing the approval. For `Unavailable`, retry acquisition within the caller’s budget. |
+| An OIDC result with a resumable revision | Repair verification, then authorize one explicit `resumeResult` against that exact revision. It can spend the replacement. The limit is one recovery refresh over the lifetime of the family. |
+| `POLICY_MISMATCH` | Use the original policy to retire the old family. Start a new grant for the changed policy. |
+
+Keep the tenant and registration tied to one policy ID. A change to authentication method, proof mode, minimum remaining lifetime, resource list, request parameters or OIDC verification policy can strand existing families. Verify client credentials against a disposable grant before rollout. Pause affected workers during a credential change if the provider cannot overlap credentials. Preserve old keys for reading and cleanup.
+
+Use the [example's closure procedure](../examples/delegated-refresh/README.md#close-and-reconcile) for revocation. A remote success response does not prove that every access token stopped working.

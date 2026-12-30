@@ -50,7 +50,7 @@ final class OAuthResourceIntrospection {
   if (selected != null && !resource.equals(selected)) return inactive();
   try {
    return this.status.validate(token, resource, keys, deadline, claims -> {
-    var response = JsonObject.builder().put("active", true).put("token_type", "Bearer");
+    var response = JsonObject.builder().put("active", true).put("token_type", OAuthIssuerTokenStatus.binding(claims) == null ? "Bearer" : "DPoP");
     for (var member : claims.getMembers().entrySet()) response.put(member.getKey(), member.getValue());
     return OAuthStatusResponse.prepare(response.build(), this.bodyCap, this.headerCap);
    });
@@ -74,13 +74,15 @@ final class OAuthResourceIntrospection {
   requireAuthority(client,resource);
   Runnable beforeRetry=()->requireAuthority(OAuthServerClientAdmission.authenticate(request,clients,deadline,this.limits),resource);
   Function<JsonObject,OAuthStatusResponse> active=claims->{
-   var response=JsonObject.builder().put("active",true).put("token_type","Bearer");
+   var response=JsonObject.builder().put("active",true).put("token_type",OAuthIssuerTokenStatus.binding(claims)==null?"Bearer":"DPoP");
    for(var member:claims.getMembers().entrySet())response.put(member.getKey(),member.getValue());
    return OAuthStatusResponse.prepare(response.build(),this.bodyCap,this.headerCap);
   };
   try{
-   if(!machines.serves(resource))return this.status.validate(token,resource,keys,deadline,active,beforeRetry);
-   return machines.validate(token,this.status.recognize(token,resource,keys.recognitionKeys(deadline),deadline),resource,keys,deadline,beforeRetry,active);
+   JsonObject recognized=this.status.recognize(token,resource,keys.recognitionKeys(deadline),deadline);
+   if(machines.selectsClient(resource,users.contains(resource),recognized))
+    return machines.validate(token,recognized,resource,keys,deadline,beforeRetry,active);
+   return this.status.validateRecognized(token,resource,recognized,deadline,(claims,clock)->active.apply(claims),keys,beforeRetry);
   }catch(OAuthServerAdmissionFailure rejection){
    if(rejection.reason()!=OAuthServerAdmissionFailure.Reason.INVALID_TOKEN)throw rejection;
    OAuthServerClientAdmission.remaining(deadline);return inactive();

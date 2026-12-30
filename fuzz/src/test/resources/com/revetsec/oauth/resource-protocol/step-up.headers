@@ -1,0 +1,1 @@
+DPoP error="insufficient_user_authentication", acr_values="urn:example:login", max_age="0"

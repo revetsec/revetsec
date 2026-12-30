@@ -15,7 +15,7 @@ Use Java 17 or newer and the same version of the kit and of Revetsec. Keep the k
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec-testkit</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -81,6 +81,22 @@ This is not a complete check of your options. The device ignores `timeout`, `att
 
 [Test your app](https://revetsec.com/docs/test-your-app) has complete samples, the outcome that each failure gives, and how to move the clock.
 
+## Test a proof-bound login
+
+Enable `requireDpop(true)` on the fake provider and the client, set the client's browser key sealer, then opt into `requireDpopNonce(true)` on the provider. Exercise direct login, pushed authorization, UserInfo and refresh. Save the sealed key and reopen it on a new client. Keep the same provider alive. The fixture verifies real ES256 signatures, target and method, nonce and replay. Use a separate provider for network behavior.
+
+## Drive SCIM requests
+
+Build `ScimTestClient.withBaseUri(base).exchange(exchange).build()`. Supply a test exchange that selects one tenant's machine authentication and invokes the real handler. Use `postUser`, `findUsersByUserName`, `getUser` and `setUserActive`. Assert the HTTP status and exact entity tag before using the tag for a conditional change. The client never sends a network request. Treat request and response bodies as personal data. See [the lifecycle tests](../examples/account-lifecycle/README.md).
+
+## Exercise a SAML callback
+
+Create a fresh `FakeSamlIdentityProvider` with the trusted connection, entity IDs, redirect SSO endpoint, assertion consumer URL and test clock. Configure the service provider with `getIdentityProvider()`. Pass a real login redirect to `approve` or `reject`. Send the returned form bytes to the expected callback with its content type and the original browser state. Check denial and replay in separate attempts. Never log form bytes or credentials. Use an independent IdP for partner-specific behavior.
+
+The fixture accepts an unsigned HTTP-Redirect login request and returns a signed response for HTTP-POST. Use a separate test service provider configuration without a signing key. Keep your deployment’s signing settings intact. The fixture rejects signed requests, HTTP-POST requests, forced or passive authentication and requested authentication context classes.
+
+To consume a login once, use a one-use pending store. With a sealed pending cookie, a second, distinct valid response for the same login can still succeed. Test that case separately from replaying the identical response.
+
 ## Know the limits
 
 A passing test shows how your application handles a provider's answers. It does not show that your registration with the real provider is right. The fake provider accepts any client secret and any redirect URI, shows no consent page, and uses neither TLS nor a browser. Keep one manual sign-in against the real provider.
@@ -93,10 +109,9 @@ The virtual device runs none of your JavaScript. Its user always agrees and can 
 
 The kit does not cover:
 
-- DPoP proofs and key-bound access tokens
 - a client that exchanges an ID token for an identity assertion at the identity provider
 - signed UserInfo responses and device login
-- SAML and SCIM
+- SAML encryption, unsolicited login and remote metadata, or a general-purpose SCIM transport
 - a real browser: the kit opens no listener, so use another provider for a test that drives one
 
 A request to any address the provider does not serve fails, and nothing is sent.
@@ -126,4 +141,4 @@ mvn -f testkit/pom.xml -Prelease -Dgpg.skip=true clean verify
 
 This produces the main, sources and Javadoc JARs and the CycloneDX SBOM. The kit's only compile dependency is Revetsec itself.
 
-After publishing core, run `mvn -f testkit/pom.xml clean deploy -Prelease` from the same tagged core checkout. Maven signs and uploads the kit to Central for validation. Publish the kit deployment in the Central Portal. [Signing setup and publication order](../RELEASING.md)
+The project owner includes both signed kits in the same local ZIP as core. Follow the [release runbook](../RELEASING.md) to prepare, verify and publish one deployment.

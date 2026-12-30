@@ -33,7 +33,7 @@ const POST_ROUTES = new Set(["/access-login", "/register/start", "/register/fini
 const execFileAsync = promisify(execFile);
 const SENSITIVE_HEADERS = new Set([
   "host", "origin", "cookie", "content-type", "x-csrf-token", "x-ceremony-id",
-  "x-credential-id", "x-demo-access-key", "x-demo-reset-code"
+  "x-credential-id", "x-passkey-signal", "x-demo-access-key", "x-demo-reset-code"
 ]);
 
 export function options(argv = process.argv.slice(2)) {
@@ -573,6 +573,61 @@ async function main() {
       + "A browser cancellation does not prove server rejection.",
     (state) => state.status === "Authentication rejected.",
     [["/sign-in/start", 200], ["/sign-in/finish", 400]]);
+    if (appJar && !physical && !localhost) {
+      // Keep this separate from physical keys and the durable account. Only the anonymous test
+      // profile and two disposable virtual devices participate. Never report credential values.
+      const password = (await readFile(accessFile, "utf8")).trim();
+      await cdp.send("WebAuthn.clearCredentials", virtual);
+      await enter({ "#access": password });
+      await click(cdp, "#access-login");
+      await waitPage(cdp, (state) => state.step === "account", "signals account");
+      async function enroll() {
+        await enter({ "#management-access": password });
+        await cdp.evaluate("document.querySelector('#status').textContent=''");
+        await ceremony("#register", "signals registration", null,
+          (state) => state.status.startsWith("Passkey registered."),
+          [["/register/start", 200], ["/register/finish", 200]]);
+      }
+      await enroll();
+      const first = await observeCredentialMetadata(cdp);
+      await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { ...virtual, enabled: false });
+      const other = await configureAuthenticator(cdp, false);
+      await enroll();
+      await click(cdp, "#list");
+      await waitPage(cdp, (state) => state.count === 2, "two test credentials");
+      await click(cdp, "#signal-opt-in");
+      const available = await cdp.evaluate("(()=>{const api=PublicKeyCredential;"
+        + "window.originalSignal=api.signalAllAcceptedCredentials;api.signalAllAcceptedCredentials=undefined;"
+        + "return typeof originalSignal==='function'})()");
+      await click(cdp, "#signal-list");
+      await waitFor(() => cdp.evaluate("document.querySelector('#signal-status').textContent==='Browser update skipped.'"),
+        "unsupported signal");
+      if (available) await cdp.evaluate("window.signalCount=0;PublicKeyCredential.signalAllAcceptedCredentials="
+        + "(args)=>{if(args.allAcceptedCredentialIds.length===1)window.signalCount++;"
+        + "return originalSignal.call(PublicKeyCredential,args)};true");
+      await enter({ "#management-access": password });
+      const selected = await cdp.evaluate("(()=>{const prefix=" + JSON.stringify(first.credentialId.slice(0,12))
+        + ";const row=[...document.querySelectorAll('#credentials li')].find(x=>x.textContent.startsWith(prefix));"
+        + "if(!row)return false;row.querySelectorAll('button')[1].click();return true})()", true);
+      if (!selected) throw new Error("Missing first credential");
+      await waitPage(cdp, (state) => state.count === 1 && state.status === "Passkey removed.", "signals removal");
+      if (available) await waitFor(() => cdp.evaluate("window.signalCount===1"), "complete-list call");
+      await click(cdp, "#logout");
+      await waitPage(cdp, (state) => state.step === "login", "signals logout");
+      await ceremony("#sign-in", "remaining credential", null, (state) => state.step === "account",
+        [["/sign-in/start", 200], ["/sign-in/finish", 200]]);
+      await enter({ "#management-access": password });
+      await click(cdp, "#list");
+      await waitPage(cdp, (state) => state.count === 1, "remaining credential list");
+      await click(cdp, "#credentials li button:last-child");
+      await waitPage(cdp, (state) => state.count === 0 && state.status === "Passkey removed.", "virtual credential cleanup");
+      await click(cdp, "#logout");
+      await waitPage(cdp, (state) => state.step === "login", "signals cleanup logout");
+      await cdp.send("WebAuthn.removeVirtualAuthenticator", other);
+      await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { ...virtual, enabled: true });
+      process.stdout.write("Complete-list signal calls: " + (available ? "1" : "unsupported")
+        + ". Remaining credential signed in. Provider storage effects were not measured.\n");
+    }
     if (appJar && !physical) await secondFactorAndReset();
     if (physical) {
       evidence.status = "passed";

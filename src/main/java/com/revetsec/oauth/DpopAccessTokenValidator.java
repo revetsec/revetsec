@@ -61,8 +61,8 @@ import static java.util.Objects.requireNonNull;
  * and an infrastructure failure send neither.
  * <p>
  * A proof covers the method and URI, not the request body, and a client can sign proofs ahead of time: Revetsec does
- * not issue DPoP nonces. Keep bound tokens short-lived. Revetsec's own authorization server does not issue bound
- * tokens, so an application that uses it stays on bearer tokens.
+ * not issue DPoP nonces. Keep bound tokens short-lived. With Revetsec's authorization server, use the
+ * issuer's online proof-aware validation when current grant status is required.
  * <p>
  * Build one instance for each public origin and share it across requests.
  *
@@ -145,6 +145,12 @@ public final class DpopAccessTokenValidator {
 			if (!failure.isEndpointRejection()) throw failure;
 			return DpopAccessTokenResult.fromEndpoint(failure);
 		}
+	}
+
+	/** The issuer checks the same proof key, using its own authoritative time and replay barrier. */
+	static @NonNull VerifiedAccessToken validateForIssuer(@NonNull JwtAccessTokenValidator validator, @NonNull BearerToken token,
+			@NonNull String thumbprint, @NonNull Deadline deadline) {
+		return validator.validateDpopBound(token, deadline).requireBoundTo(thumbprint);
 	}
 
 	private @NonNull VerifiedAccessToken validate(@NonNull String method, @NonNull String rawPath,

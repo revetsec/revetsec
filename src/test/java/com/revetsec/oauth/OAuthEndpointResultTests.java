@@ -56,6 +56,7 @@ final class OAuthEndpointResultTests {
         Map.entry("unsupported_grant_type", OAuthEndpointError.UNSUPPORTED_GRANT_TYPE),
         Map.entry("unsupported_token_type", OAuthEndpointError.UNSUPPORTED_TOKEN_TYPE),
         Map.entry("invalid_token", OAuthEndpointError.INVALID_TOKEN),
+        Map.entry("unmet_authentication_requirements", OAuthEndpointError.UNMET_AUTHENTICATION_REQUIREMENTS),
         Map.entry("insufficient_scope", OAuthEndpointError.INSUFFICIENT_SCOPE),
         Map.entry("login_required", OAuthEndpointError.LOGIN_REQUIRED),
         Map.entry("interaction_required", OAuthEndpointError.INTERACTION_REQUIRED),

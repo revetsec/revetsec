@@ -161,6 +161,14 @@ final class PasskeyActionPolicyTests {
         assertFalse(sessions.consumeAction(session, PasskeySessions.Action.SENSITIVE, new byte[0]));
     }
 
+    @Test void externalAccountStoreAllowsListingButCannotSupplyASignalSnapshot() throws Exception {
+        var fixture = new RouteFixture(ADMIT);
+        var path = "/credentials/list";
+        assertEquals(200, fixture.app.listCredentials(fixture.post(path, Map.of())).getStatusCode());
+        assertEquals(403, fixture.app.listCredentials(fixture.post(path,
+                Map.of("X-Passkey-Signal", List.of("review")))).getStatusCode());
+    }
+
     @Test void realSelfRemovalRequiresSelectedReauthenticationWhileOperatorRecoveryRemainsSeparate() throws Exception {
         RouteFixture f = new RouteFixture(ADMIT);
         var target = Map.of("X-Credential-Id", List.of(f.core.credentialId));

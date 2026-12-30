@@ -119,6 +119,9 @@ public abstract sealed class OAuthServerException extends RevetsecException perm
 		 * client's registration or metadata document no longer allows it. An authorization code that is presented a second time also has this reason, and that request ends its grant.
 		 */
 		INVALID_GRANT(Kind.VALIDATION,ErrorCategory.VALIDATION_FAILURE,"The OAuth server grant is invalid."),
+		/** A required DPoP proof was missing or invalid.
+		 * @since 1.3.0 */
+		INVALID_DPOP_PROOF(Kind.VALIDATION,ErrorCategory.VALIDATION_FAILURE,"The DPoP proof was missing or invalid."),
 		/**
 		 * The OAuth server refresh credential was reused. The authenticated client presented a refresh token that had
 		 * already been exchanged for another one. The grant has ended, with every access token and refresh token issued

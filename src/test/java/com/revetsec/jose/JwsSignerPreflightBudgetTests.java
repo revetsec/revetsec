@@ -23,6 +23,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Public 1ns-budget precedence controls on the declared JDK17/21/27 qualification lanes. */
 final class JwsSignerPreflightBudgetTests {
+ @Test void proofProfileRefusesOtherAlgorithmsAndExtraneousJwkFields() {
+  var deadline = com.revetsec.internal.http.Deadline.fromNow(Duration.ofSeconds(5));
+  var key = TestJwk.Fixture.IDP_SIGNING_EC_P256;
+  var ec = JwsSigner.fromEcKeyPair(key.getPrivateKey(), key.getPublicKey(), JwsAlgorithm.ES256);
+  var empty = com.revetsec.json.JsonObject.emptyInstance();
+  assertThrows(IllegalArgumentException.class, () -> signer().signDpopProof(empty, empty, deadline));
+  assertThrows(IllegalArgumentException.class, () -> ec.signDpopProof(empty, empty, deadline));
+ }
  @Test void typedInvalidClaimsCannotOverrideTheExpiredPreflightBudget(){
   var signer=signer();var header=JwtSigningHeader.fromType(JwtType.JWT);var invalid=oversized();
   for(int warmup=0;warmup<100;warmup++)expectBudget(signer,header,invalid,Duration.ofNanos(1));

@@ -91,14 +91,14 @@ final class OAuthAuthorizationRecord {
    .put("clientId", admission.client().getClientId()).put("redirect", admission.redirect()).put("resource", admission.resource())
    .put("scopes", array(admission.scopes())).put("challenge", admission.challenge());
   String state = admission.state(); b.put("state", state == null ? JsonNull.defaultInstance() : JsonString.fromValue(state));
-  return decode(OAuthStoreKey.Kind.INTERACTION, id, b.build(), limits, 1024);
+  return decode(OAuthStoreKey.Kind.INTERACTION, id, b.build(), limits, 1024).boundTo(admission.codeJkt(), limits, 1024);
  }
  static @NonNull OAuthAuthorizationRecord code(@NonNull String id, @NonNull String grantId,
    @NonNull OAuthAuthorizationRecord interaction, @NonNull OAuthStoreFence issuer, @NonNull OAuthStoreFence subject,
    @NonNull Instant expires, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
   JsonObject p = subject(base(id, "UNUSED", expires, issuer), subject).put("grantId", grantId)
    .put("challenge", interaction.text("challenge")).build();
-  return decode(OAuthStoreKey.Kind.CODE, id, p, limits, subjectLimit);
+  return decode(OAuthStoreKey.Kind.CODE, id, p, limits, subjectLimit).boundTo(interaction.binding(), limits, subjectLimit);
  }
  static @NonNull OAuthAuthorizationRecord grant(@NonNull String id, @NonNull String codeId,
    @NonNull OAuthAuthorizationRecord interaction, @NonNull String subjectValue, @NonNull Set<@NonNull String> scopes,
@@ -119,10 +119,14 @@ final class OAuthAuthorizationRecord {
   * approved, and then it was revoked. Only its size matters.
   */
  @NonNull OAuthAuthorizationRecord longestForm(@NonNull OAuthServerIngressLimits limits, int subjectLimit) {
+  return longestForm(limits, subjectLimit, false);
+ }
+ @NonNull OAuthAuthorizationRecord longestForm(@NonNull OAuthServerIngressLimits limits, int subjectLimit, boolean mayBind) {
   if (text("status").equals("ACTIVE")) return terminated(limits, subjectLimit);
   // A fraction of a second is stored too, and one nanosecond below the limit has the most digits.
   Duration lifetime = Limits.AS_ACCESS_TOKEN_LIFETIME.getCapDuration().minusNanos(1);
   return activated(expires(), OAuthGrantRetention.retain(expires().plus(lifetime)), lifetime, scopes(limits), refresh() ? text("id") : null, limits, subjectLimit)
+   .boundTo(mayBind && refresh() ? "A".repeat(43) : null, limits, subjectLimit)
    .terminated(limits, subjectLimit);
  }
  /** A grant that is active at once, because its client exchanged an identity assertion. It ends with its one access token. */
@@ -153,6 +157,24 @@ final class OAuthAuthorizationRecord {
    .put("clientHash", clientHash).put("resource", resource).put("scopes", array(scopes)).put("issued", issued.getEpochSecond())
    .put("retain", retain.getEpochSecond()).build(), limits, subjectLimit);
  }
+ private static @NonNull String bindingField(OAuthStoreKey.@NonNull Kind kind) {
+  return switch (kind) {
+   case INTERACTION, CODE -> "codeJkt";
+   case GRANT -> "refreshJkt";
+   case ACCESS_TOKEN, CLIENT_ACCESS_TOKEN -> "accessJkt";
+   default -> throw OAuthStoreFormat.invalid();
+  };
+ }
+ @Nullable String binding() {
+  return number("schema") == 1 ? null : text(bindingField(this.kind));
+ }
+ /** Initial issuance only. Updates and terminal copies always retain the existing schema and key. */
+ @NonNull OAuthAuthorizationRecord boundTo(@Nullable String key, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
+  if (key == null) return this;
+  if (binding() != null) throw OAuthStoreFormat.invalid();
+  return updated(Map.of("schema", com.revetsec.json.JsonNumber.fromValue(2L),
+   bindingField(this.kind), JsonString.fromValue(key)), limits, subjectLimit);
+ }
  static @NonNull OAuthAuthorizationRecord decode(OAuthStoreKey.@NonNull Kind kind, @NonNull String identifier,
    @NonNull JsonObject payload, @NonNull OAuthServerIngressLimits limits, int subjectLimit) {
   // Only the proof of a used assertion has no state: it exists or it does not.
@@ -165,8 +187,15 @@ final class OAuthAuthorizationRecord {
    case ACCESS_TOKEN -> ACCESS; case REFRESH_TOKEN -> status.equals("USED") ? USED_REFRESH : REFRESH;
    case CONSUMED_ASSERTION -> CONSUMED_ASSERTION; case CLIENT_ACCESS_TOKEN -> CLIENT_ACCESS;
    default -> throw OAuthStoreFormat.invalid(); };
-  if (!payload.getMembers().keySet().equals(fields) || OAuthStoreFormat.longMember(payload, "schema").orElse(-1L) != 1L)
-   throw OAuthStoreFormat.invalid();
+  long schema = OAuthStoreFormat.longMember(payload, "schema").orElse(-1L);
+  if (schema == 2L) {
+   String key = bindingField(kind);
+   fields = fields(fields, key);
+   nonce(OAuthStoreFormat.stringMember(payload, key).orElseThrow(OAuthStoreFormat::invalid));
+   if (kind == OAuthStoreKey.Kind.GRANT && !status.equals("ACTIVE") && !status.equals("REVOKED"))
+    throw OAuthStoreFormat.invalid();
+  } else if (schema != 1L) throw OAuthStoreFormat.invalid();
+  if (!payload.getMembers().keySet().equals(fields)) throw OAuthStoreFormat.invalid();
   OAuthAuthorizationRecord r = new OAuthAuthorizationRecord(kind, payload);
   OAuthStoreFormat.nonce(identifier); nonce(r.text("id"));
   if (!identifier.equals(r.text("id"))) throw OAuthStoreFormat.invalid();
@@ -204,6 +233,7 @@ final class OAuthAuthorizationRecord {
     OAuthServerConfiguration.text(r.text("subject"), subjectLimit);
     OAuthServerConfiguration.text(r.text("clientId"), limits.clientIdLength);
     resource(r.text("resource")); r.scopes(limits); r.refresh();
+    if (schema == 2L && !r.refresh()) throw OAuthStoreFormat.invalid();
     if (Origin.fromStored(r.text("origin")) == Origin.AUTHORIZATION_CODE) OAuthServerConfiguration.redirects(List.of(URI.create(r.text("redirect"))));
     else if (!(payload.find("redirect").orElseThrow(OAuthStoreFormat::invalid) instanceof JsonNull) || r.refresh()
       || status.equals("PENDING") || status.equals("DENIED")) throw OAuthStoreFormat.invalid();

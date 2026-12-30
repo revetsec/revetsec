@@ -51,6 +51,7 @@ final class TokenResponseParser {
 			"refresh_token", "scope", "id_token", "error", "error_description", "error_uri");
 	private static final int MAXIMUM_CLAIMS_CHALLENGE_LENGTH = 8_192;
 	private static final Set<String> CREDENTIALS = Set.of("access_token", "refresh_token", "id_token", "device_code");
+	private static final Set<String> SUCCESS_FIELDS = Set.of("token_type", "expires_in", "scope", "request_uri", "issued_token_type");
 
 	private TokenResponseParser() {
 	}
@@ -102,6 +103,31 @@ final class TokenResponseParser {
 			});
 			return new TokenEndpointPayload(value, tokenType, expiresAt, refreshToken, idToken, members.containsKey("id_token"),
 					scope, scopes, requestStartedAt, requestStartNanos, JsonObject.fromMembers(safe));
+		} finally {
+			Arrays.fill(body, (byte) 0);
+		}
+	}
+
+	/** A retry needs a complete error object with no conflicting credentials or success parameters. */
+	static boolean explicitNonceRefusal(@NonNull RawResponse response) {
+		if (response.status() != 400 || response.errorBodyDropped()) return false;
+		byte[] body = response.body();
+		try {
+			if (!(JsonCodec.parse(body, JsonLimits.protocolDocument(Limits.HTTP_ERROR_BODY_SIZE.getDefaultIntValue()))
+					instanceof JsonObject object)) return false;
+			Map<String, JsonValue> members = object.getMembers();
+			if (!(members.get("error") instanceof JsonString code) || !"use_dpop_nonce".equals(code.getValue())) return false;
+			// RFC 9449 section 8 permits extensions. Even a null credential or success
+			// field makes the refusal ambiguous, so never repeat such a request.
+			for (var member : members.entrySet()) {
+				String name = member.getKey();
+				if (CREDENTIALS.contains(name) || SUCCESS_FIELDS.contains(name)) return false;
+				if ((name.equals("error_description") || name.equals("error_uri")) && !(member.getValue() instanceof JsonString))
+					return false;
+			}
+			return true;
+		} catch (JsonParseException malformed) {
+			return false;
 		} finally {
 			Arrays.fill(body, (byte) 0);
 		}

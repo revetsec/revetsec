@@ -189,6 +189,7 @@ final class SealerV1Tests {
         Assertions.assertEquals(Set.of("revetsec/pending-authorization/v1", "revetsec/pending-saml/v1",
                 "revetsec/pending-saml-logout/v1", "revetsec/saml-session/v1",
                 "revetsec/oidc-session/v1", "revetsec/oidc-logout-hint/v1", "revetsec/pending-oidc-logout/v1",
+                "revetsec/dpop-key/v1", "revetsec/delegated-refresh/v1",
                 "revetsec/app/v1", "revetsec/as-record/v1",
                 "revetsec/as-client-metadata-cache/v1", "revetsec/webauthn-record/v1",
                 "revetsec/webauthn-sign-in/v1", "revetsec/totp-record/v1"), labels);

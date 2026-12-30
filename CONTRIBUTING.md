@@ -22,7 +22,7 @@ $ export PATH="$JAVA_HOME/bin:$PATH"
 $ mvn -B -ntp -Dmaven.javadoc.skip=true verify
 ```
 
-This compiles, runs every test (including the contract tests) and packages the JAR. Use `install` instead of `verify` to put `1.2.0` into your local Maven repository, for example to build an adapter repository against it.
+This compiles, runs every test (including the contract tests) and packages the JAR. Use `install` instead of `verify` to put `1.3.0` into your local Maven repository, for example to build an adapter repository against it.
 
 `-Dmaven.javadoc.skip=true` skips the Javadoc JAR, which the build otherwise generates with a separate JDK 26, the version the pom's offline Java API links are for. CI checks the Javadoc in its own job. To run that check locally, point `REVETSEC_JAVADOC_HOME` at a JDK 26 and leave the flag off:
 
@@ -117,4 +117,4 @@ The container runs as uid 65534, so the output directory must be writable by any
 
 #### Publishing
 
-The project owner signs releases and runs `mvn clean deploy -Prelease` to upload them to Maven Central. The owner publishes each validated deployment in the Central Portal. [Release runbook](RELEASING.md)
+The project owner prepares one signed ZIP locally and uploads it to the Central Portal for validation and manual publication. See the [release runbook](RELEASING.md).

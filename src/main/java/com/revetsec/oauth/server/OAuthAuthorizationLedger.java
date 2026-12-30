@@ -46,9 +46,24 @@ final class OAuthAuthorizationLedger {
  private final int maximumAttempts;
  private final int subjectLimit;
  private final boolean refreshEnabled;
+ private final boolean allowProofs;
+ private final @NonNull Set<@NonNull String> shared;
  OAuthAuthorizationLedger(@NonNull OAuthStoreCoordinator coordinator, @NonNull OAuthStoreRecordCodec codec,
    @NonNull OAuthServerIngressLimits limits, @NonNull Duration interactionLifetime, @NonNull Duration codeLifetime,
    int maximumAttempts, int subjectLimit, boolean refreshEnabled) {
+  this(coordinator, codec, limits, interactionLifetime, codeLifetime, maximumAttempts, subjectLimit, refreshEnabled, Set.of());
+ }
+ OAuthAuthorizationLedger(@NonNull OAuthStoreCoordinator coordinator, @NonNull OAuthStoreRecordCodec codec,
+   @NonNull OAuthServerIngressLimits limits, @NonNull Duration interactionLifetime, @NonNull Duration codeLifetime,
+   int maximumAttempts, int subjectLimit, boolean refreshEnabled,
+   @NonNull Set<@NonNull String> shared) {
+  this(coordinator, codec, limits, interactionLifetime, codeLifetime, maximumAttempts, subjectLimit, refreshEnabled, shared, false);
+ }
+ OAuthAuthorizationLedger(@NonNull OAuthStoreCoordinator coordinator, @NonNull OAuthStoreRecordCodec codec,
+   @NonNull OAuthServerIngressLimits limits, @NonNull Duration interactionLifetime, @NonNull Duration codeLifetime,
+   int maximumAttempts, int subjectLimit, boolean refreshEnabled, @NonNull Set<@NonNull String> shared, boolean allowProofs) {
+  this.allowProofs = allowProofs;
+  this.shared = shared;
   this.coordinator = requireNonNull(coordinator); this.codec = requireNonNull(codec); this.limits = requireNonNull(limits);
   this.interactionLifetime = OAuthGrantRetention.duration(interactionLifetime, Duration.ofMinutes(1), Duration.ofHours(1));
   this.codeLifetime = OAuthGrantRetention.duration(codeLifetime, Duration.ofSeconds(30), Duration.ofMinutes(10));
@@ -80,7 +95,8 @@ final class OAuthAuthorizationLedger {
    // The user ID is not known yet, so this only refuses what cannot fit for any user. Completion checks the real grant.
    try {
     this.codec.requireInteractionCapacity(key,expires,record);
-    this.codec.requireGrantCapacity(record.approvedGrant(session.issuer(),admission.client().isRefreshTokenPermitted(),this.limits));
+    this.codec.requireGrantCapacity(record.approvedGrant(session.issuer(),admission.client().isRefreshTokenPermitted(),this.limits),
+     this.allowProofs && !admission.client().getAuthentication().isConfidential());
    }
    catch (IllegalArgumentException oversized) { throw OAuthServerRequest.invalid(); }
    session.requireBefore(expires);
@@ -176,6 +192,7 @@ final class OAuthAuthorizationLedger {
     // An explicit empty scope decision consumes consent as denial; it cannot mint a zero-scope credential.
     if (!approved.isEmpty()) {
      String subject = decision.getSubject().orElseThrow(OAuthAuthorizationLedger::decisionInvalid);
+     if (this.shared.contains(resource) && subject.equals(record.text("clientId"))) throw decisionInvalid();
      try { OAuthServerConfiguration.text(subject, this.subjectLimit); }
      catch (IllegalArgumentException invalidSubject) { throw decisionInvalid(); }
      OAuthStoreFence subjectFence = session.subject(subject);
@@ -214,7 +231,7 @@ final class OAuthAuthorizationLedger {
      OAuthAuthorizationRecord grant = prepared(() -> OAuthAuthorizationRecord.grant(grantId, codeId, record, subject,
        finalApproved, finalRefresh, session.issuer(), subjectFence, expires, this.limits, this.subjectLimit));
      // The client must never get a code whose grant is too long to be exchanged or revoked. Nothing has been written yet.
-     try { this.codec.requireGrantCapacity(grant); }
+     try { this.codec.requireGrantCapacity(grant, this.allowProofs && !currentClient.getAuthentication().isConfidential()); }
      catch (IllegalArgumentException oversized) { throw invalid(); }
      changes.add(put(session, codeKey, expires, codeRecord)); changes.add(put(session, grantKey, expires, grant)); code = Optional.of(credential);
     }

@@ -46,6 +46,12 @@ import com.revetsec.json.*;
  */
 @Immutable
 public final class OidcProviderMetadata {
+	/** Returns advertised proof algorithms, preserving an explicitly empty set.
+	 * @return advertised proof algorithms, preserving an explicitly empty set
+	 * @since 1.3.0
+	 */
+	@CheckReturnValue public @NonNull Optional<@NonNull Set<@NonNull String>> getDpopSigningAlgValuesSupported() { return this.oauth.getDpopSigningAlgValuesSupported(); }
+
 	private final AuthorizationServerMetadata oauth;
 	private final String advertisedIssuer;
 	private final URI jwksUri;
@@ -428,6 +434,16 @@ public final class OidcProviderMetadata {
 		 * @since 1.0.0
 		 */
 		public @NonNull Builder introspectionEndpointAuthMethodsSupported(@Nullable Set<@NonNull String> value) { this.oauth = this.oauth.introspectionEndpointAuthMethodsSupported(value); return this; }
+		/** Sets the advertised DPoP algorithms.
+		 * @param value algorithm names, or null for omission
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder dpopSigningAlgValuesSupported(@Nullable Set<@NonNull String> value) {
+			this.oauth = this.oauth.dpopSigningAlgValuesSupported(value);
+			return this;
+		}
+
 		private Builder(@NonNull String issuer) { this.oauth = AuthorizationServerMetadata.withIssuer(issuer); }
 		/**
 		 * Replaces the provider's complete {@code prompt_values_supported} capability.

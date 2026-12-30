@@ -51,7 +51,7 @@ final class OAuthClientCredentialsIssuance {
   if (!codec.issuer().equals(encoder.issuer()) || attempts < 1 || attempts > 8 || subjectLimit < 16 || subjectLimit > 1024) throw OAuthStoreFormat.invalid();
   this.attempts = attempts; this.subjectLimit = subjectLimit;
  }
- /** @param resources the issuer's resources for machine clients, never those for users */
+ /** @param resources the issuer's scope map for machines, including explicitly shared resources */
  @NonNull OAuthTokenResponse issue(@NonNull OAuthServerRequest request, @NonNull OAuthServerClientSelection clients,
    @NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> resources, @NonNull Deadline deadline) {
   OAuthServerGrant.CLIENT_CREDENTIALS.requireFields(request);
@@ -73,13 +73,16 @@ final class OAuthClientCredentialsIssuance {
    Set<String> permitted = new LinkedHashSet<>(permission.getValue()); permitted.retainAll(offered);
    Set<String> scopes = OAuthServerAuthorizationAdmission.selectScopes(request.value("scope"), permitted, this.limits);
    // A client assertion that may be used only once becomes part of the commit below.
+   request.checkProof(client, null, session);
+   request.markProof(session, deadline);
    session.use(authenticated.assertion());
    String jti = prepared(this.codec::freshVersion); OAuthStoreKey key = this.codec.key(OAuthStoreKey.Kind.CLIENT_ACCESS_TOKEN, jti);
    if (session.read(key).isPresent()) continue;
    Instant issued = session.effectiveNow(), expires = prepared(() -> OAuthGrantRetention.expiry(issued, this.lifetime));
    session.requireBefore(expires);
    OAuthAuthorizationRecord token = prepared(() -> OAuthAuthorizationRecord.clientAccess(jti, client.getClientId(), authenticated.selected().clientHash(),
-    resource, scopes, session.issuer(), issued, expires, this.retention.accessRetention(expires), this.limits, this.subjectLimit));
+    resource, scopes, session.issuer(), issued, expires, this.retention.accessRetention(expires), this.limits, this.subjectLimit)
+    .boundTo(request.thumbprint(), this.limits, this.subjectLimit));
    // The client cannot help it if its registration is too long for a record. Nothing has been written yet.
    try { this.codec.requireClientTokenCapacity(token); }
    catch (IllegalArgumentException oversized) { throw OAuthServerClientAdmission.failure(CONFIGURATION); }

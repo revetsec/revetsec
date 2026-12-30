@@ -161,7 +161,7 @@ public final class ProviderFixture implements AutoCloseable {
         if (System.getenv("REVETSEC_PROVIDER_CORE_JAR") == null) return;
         try {
             Path expected = Path.of(System.getenv("REVETSEC_PROVIDER_CORE_JAR")).toRealPath();
-            Path actual = Path.of(com.revetsec.jose.JwtValidator.class.getProtectionDomain()
+            Path actual = Path.of(com.revetsec.oidc.BackendIdTokenValidator.class.getProtectionDomain()
                     .getCodeSource().getLocation().toURI()).toRealPath();
             if (!actual.equals(expected) || Files.size(actual) > 16_777_216
                     || !HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(actual)))

@@ -174,6 +174,7 @@ final class ConfigurationDiagnosticsTests {
                 "Configured route is invalid or conflicts with another route.",
                 "Configuration value is outside its supported range.",
                 "Configured resources are invalid.",
+                "The issuer DPoP policy is invalid.",
                 "Configuration settings are incompatible.");
         for (ConfigurationDiagnostic diagnostic : ConfigurationDiagnostic.values()) {
             assertTrue(diagnostic.getFieldCode().matches("[a-z][A-Za-z0-9]*"));
@@ -239,9 +240,9 @@ final class ConfigurationDiagnosticsTests {
                 "TOTP/REQUIRED", 5L,
                 "WEBAUTHN/REQUIRED", 6L,
                 "OAUTH/REQUIRED", 9L,
-                "OAUTH/INVALID", 31L,
+                "OAUTH/INVALID", 33L,
                 "OAUTH/INCOMPATIBLE", 12L), families);
-        assertEquals(63, ConfigurationDiagnostic.values().length);
+        assertEquals(65, ConfigurationDiagnostic.values().length);
     }
 
     @Test void selectedBuilderDiagnosticMethodsHaveExactPublicShape() {

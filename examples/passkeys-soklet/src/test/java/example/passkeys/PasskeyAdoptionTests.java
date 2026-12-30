@@ -202,6 +202,7 @@ final class PasskeyAdoptionTests {
             reset.post(403, route, Map.of(), null);
         reset.post(403, this.app::beginRegistration, Map.of("X-Demo-Access-Key", NEW_PASSWORD), null);
         assertTrue(reset.list().contains(planted.credentialId()));
+        reset.post(403, this.app::listCredentials, Map.of("X-Passkey-Signal", "review"), null);
         reset.post(200, this.app::removeCredential, Map.of("X-Credential-Id", planted.credentialId()), null);
         // The sign-in that waited for the password ends with its passkey, even if the password is right.
         thief.post(400, this.app::accessLogin, Map.of("X-Demo-Access-Key", NEW_PASSWORD), null);

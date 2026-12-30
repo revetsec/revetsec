@@ -59,7 +59,7 @@ jobs:
         run: |
           mvn -B -ntp -Dmaven.javadoc.skip=true -Dmaven.test.skip=true install
           mvn -B -ntp -f store-conformance/pom.xml install
-      - name: Run all four store suites in a named Java module
+      - name: Run all store suites in a named Java module
         run: sh store-conformance/consumer/test-module-path.sh
       - name: Run the packaged consumer suites
         env:

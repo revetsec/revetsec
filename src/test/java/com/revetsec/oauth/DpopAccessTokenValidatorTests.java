@@ -97,6 +97,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author <a href="https://www.revetkn.com">Mark Allen</a>
  */
 final class DpopAccessTokenValidatorTests {
+	@Test void clientSignerAndResourceValidatorShareTheExactBinding() {
+		DpopKey key = DpopKey.generate(new java.security.SecureRandom());
+		String value = tokenWith(confirmation(key.getThumbprint()));
+		AccessToken token = AccessToken.fromValue(value, key);
+		var signer = new DpopRequestSigner(CLOCK, false, false);
+		var signed = signer.sign(token, "GET", URI.create(BASE + PATH + "?ignored=true"));
+		Setup server = new Setup();
+		accepted(server.validator.validateResult("GET", PATH, List.of(signed.getAuthorizationHeaderValue()),
+				List.of(signed.getDpopHeaderValue())));
+		var handled = signed.processResponseResult(401, Map.of("WWW-Authenticate", List.of("DPoP error=\"use_dpop_nonce\""),
+				"DPoP-Nonce", List.of("fresh")));
+		var retry = assertInstanceOf(DpopResponseResult.RetryPrepared.class, handled).getRequest();
+		assertNotEquals(signed.getDpopHeaderValue(), retry.getDpopHeaderValue());
+		accepted(server.request(value, retry.getDpopHeaderValue()));
+		assertInstanceOf(DpopResponseResult.NoRetry.class, retry.processResponseResult(401,
+				Map.of("www-authenticate", List.of("DPoP error=use_dpop_nonce"), "dpop-nonce", List.of("last"))));
+		assertInstanceOf(DpopResponseResult.Rejected.class, signed.processResponseResult(200, Map.of()));
+		assertTrue(signer.sign(token, "GET", URI.create(BASE + PATH)).getDpopHeaderValue().length() < 8192);
+	}
+
 	private static final String TOKEN = boundToken(KEY);
 
 	private static @NonNull String boundToken(@NonNull KeyPair key) { return tokenWith(confirmation(thumbprint(key))); }

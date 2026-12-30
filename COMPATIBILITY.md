@@ -6,6 +6,8 @@ Version 1.0.0 establishes Revetsec's first public compatibility baseline. Revets
 * **Minor** releases add public API. Behavior changes have migration notes in the CHANGELOG.
 * **Patch** (`1.0.1`): fixes only; no new public API.
 
+The 1.3.0 API baseline is 1.2.0. See [1.3.0 deployment and rollback](docs/migration-1.3.0.md) for the new refusal of explicit DPoP signals on a disabled issuer, optional pending and bound record formats and staged rollout of shared audiences. Bound payloads require compatible readers even when issuance is paused.
+
 The 1.2.0 release changes and removes public APIs from 1.1.0. The [migration notes](CHANGELOG.md#migration-notes) list the exceptions to minor-version compatibility, replacements for affected calls and the steps required for existing OAuth issuer and passkey stores. Review them before upgrading and recompile against 1.2.0.
 
 The 1.1.0 release makes one source- and binary-incompatible correction to the published 1.0.0 API. `TokenResponse.getReceivedAt()` becomes `getRequestStartedAt()` to identify the instant used to calculate expiry. Callers of the old method must update and recompile. The [security-tightening policy](#security-tightening-policy) also describes which validation changes may ship in minor and patch releases.
@@ -89,7 +91,7 @@ Contract tests run in every build:
 * `PackageDependencyTests` checks the allowed dependencies between packages, and that no `internal` type appears in a public or protected signature.
 * `SourcePolicyTests` bans a list of source constructs, including `sun.*` imports and `setAccessible`.
 
-The [japicmp](https://siom79.github.io/japicmp/) Maven plugin (the `api-diff` profile) compares the build with the previous release. It fails the build on binary- or source-incompatible changes and checks the version number against the nature of the change. The core baseline is the published 1.1.0 JAR. The profile names each API that 1.2.0 deliberately removes or changes, and the CHANGELOG lists them under Migration Notes. Each adapter has its own published baseline.
+The [japicmp](https://siom79.github.io/japicmp/) Maven plugin (the `api-diff` profile) compares the build with the previous release. It fails the build on binary- or source-incompatible changes and checks the version number against the nature of the change. The core baseline is the published 1.2.0 JAR. Only the internal packages are excluded. Each adapter has its own published baseline.
 
 ## Security-tightening policy
 
@@ -144,6 +146,8 @@ The SAML SP is tested against the SAML identity provider (IdP) partners below. E
 
 Each check establishes only the listed flows and configurations. CI also runs the test-only [SAML differential comparison](differential/README.md) with Spring Security, a direct OpenSAML harness and a live libxmlsec1 oracle, and replays the fuzz corpus.
 
+The [test kit’s SAML fixture](testkit/README.md#exercise-a-saml-callback) accepts unsigned HTTP-Redirect login requests and returns signed HTTP-POST responses. Use a separate test SP without a signing key. Signed requests, HTTP-POST requests, forced or passive authentication and requested context classes are outside this fixture’s scope. A one-use pending store is required to refuse a second, distinct valid response for one login. A sealed pending cookie alone can accept both even when identical replays are rejected.
+
 The [SAML SP guide](docs/saml-sp.md) describes deployment requirements and the supported binding/encryption profiles. SAML handling also had local fuzzing, mutation testing, an internal AI-assisted review and bounded Burp and ZAP passes; none of these is an independent audit. The saml2int deviations and the optional account-backed rows above retain their stated limits.
 
 For OpenID Connect providers, Microsoft Entra ID's public key sets and discovery documents, as read on 2026-09-27, are kept as test fixtures, and every key in them loads with none skipped. Verifying a token Entra itself signed needs an Entra account, so that part remains unproven. Entra's keys carry no `alg`, so a validator that allows two RSA algorithms cannot use them (see [docs/supported-algorithms.md](docs/supported-algorithms.md)).
@@ -153,6 +157,10 @@ Two self-hosted providers have been checked offline too. Key sets, discovery doc
 The Keycloak OAuth integration test uses the pinned local 26.8.4 image and a test-only realm. It exercises confidential and public PKCE code flows, client credentials, refresh and revocation offline. Public Google, Apple and Entra metadata captured on 2026-09-27/28 loads under exact issuer comparison: Google advertises callback `iss` and S256; Apple omits the S256 advertisement; a tenant-specific Entra issuer loads, while `common` with `{tenantid}` fails the exact issuer rule. None of these captures proves a live sign-in. GitHub HTTP-200 error parsing is covered with a synthetic response; no live GitHub token POST has been run.
 
 The fixed Entra multi-tenant issuer policy requires signature-verified tenant/issuer/key binding and a trusted application tenant predicate. Local synthetic TLS flows cover identity, UserInfo and refresh; hosted Entra remains unproven. See [the issuer policy guide](docs/oidc-issuer-policy.md).
+
+### Backend identity tokens
+
+Google web and Apple native profiles have local signed fixtures in [core](src/test/java/com/revetsec/oidc/BackendIdTokenTests.java) and in the [application and Soklet examples](examples/provider-backend-tokens/README.md). The issuer and key endpoints follow [Google’s server verification documentation](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token) and [Apple’s published metadata](https://appleid.apple.com/.well-known/openid-configuration). No hosted login or native SDK run is claimed.
 
 ## Local resource-server checks
 

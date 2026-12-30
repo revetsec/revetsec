@@ -20,6 +20,8 @@
 module com.revetsec.testkit {
 	requires transitive com.revetsec;
 	requires transitive java.net.http;
+	requires java.xml;
+	requires java.xml.crypto;
 	requires static org.jspecify;
 	requires static jsr305;
 	requires static com.google.errorprone.annotations;

@@ -62,6 +62,13 @@ public final class OAuthServerClientRegistration {
 	private final @NonNull Map<@NonNull String, @NonNull Set<@NonNull String>> allowedScopesByResource;
 	private final boolean refreshTokenPermitted;
 	private final boolean authorizationCodePermitted;
+	private final boolean requireDpop;
+
+/** Returns whether this registration requires a DPoP proof at the token endpoint.
+	 * @return whether this registration requires a DPoP proof at the token endpoint
+	 * @since 1.3.0
+	 */
+	@CheckReturnValue public @NonNull Boolean isDpopRequired() { return this.requireDpop; }
 	private final boolean identityAssertionPermitted;
 	private final boolean clientCredentialsPermitted;
 	private final @NonNull Set<@NonNull String> introspectionResources;
@@ -73,6 +80,7 @@ public final class OAuthServerClientRegistration {
 		this.clientId = builder.clientId; this.redirectUris = List.copyOf(redirects); this.authentication = builder.authentication;
 		this.allowedScopesByResource = Map.copyOf(resources); this.refreshTokenPermitted = builder.refreshTokenPermitted;
 		this.authorizationCodePermitted = builder.authorizationCodePermitted;
+		this.requireDpop = builder.requireDpop;
 		this.identityAssertionPermitted = builder.identityAssertionPermitted;
 		this.clientCredentialsPermitted = builder.clientCredentialsPermitted;
 		this.introspectionResources = builder.introspectionResources; this.clientName = builder.clientName;
@@ -178,6 +186,17 @@ public final class OAuthServerClientRegistration {
 		private @Nullable Map<@NonNull String, @NonNull Set<@NonNull String>> allowedScopesByResource;
 		private boolean refreshTokenPermitted;
 		private boolean authorizationCodePermitted = true;
+		private boolean requireDpop;
+
+		/** Requires proof at the token endpoint. A policy edit does not change ownership or remove a binding.
+		 * @param value true to require a proof, null or false for optional proofs
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder requireDpop(@Nullable Boolean value) {
+			this.requireDpop = Boolean.TRUE.equals(value);
+			return this;
+		}
 		private boolean identityAssertionPermitted;
 		private boolean clientCredentialsPermitted;
 		private @NonNull Set<@NonNull String> introspectionResources = Set.of();
@@ -335,6 +354,7 @@ public final class OAuthServerClientRegistration {
 			Map<String, Set<String>> resources = this.allowedScopesByResource;
 			if (this.authorizationCodePermitted && (redirects == null || resources == null))
 				throw new IllegalStateException("Authorization-code client configuration is required.");
+			if (this.requireDpop && !this.introspectionResources.isEmpty()) throw OAuthServerConfiguration.invalid();
 			boolean usesScopes = this.authorizationCodePermitted || this.identityAssertionPermitted || this.clientCredentialsPermitted;
 			if (usesScopes && resources == null) throw new IllegalStateException("Client resources and scopes are required.");
 			boolean introspects = !this.introspectionResources.isEmpty();

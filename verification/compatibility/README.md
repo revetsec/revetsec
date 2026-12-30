@@ -1,0 +1,5 @@
+# Check the 1.2.0 formats
+
+Run `python3 verification/compatibility/verify.py` from a full checkout after running core tests. Use JDK 17 or 21. The verifier expects the published `com.revetsec:revetsec:1.2.0` JAR in the default Maven repository, verifies its SHA-256 digest, then extracts the pinned historical test helpers and resources from Git. No checkout changes are needed.
+
+Two isolated class paths generate, read and compare temporary synthetic fixtures. The new reader round-trips OAuth and OpenID Connect pending forms and 30 unbound issuer records. The previous reader accepts the ordinary encodings and refuses 18 proof-bound forms. The wire checks exercise ordinary and unrelated parameters on both versions and the intentional change when an explicit proof signal reaches an issuer with proof support off. The form checks cover token issuance, introspection and revocation with an ordinary request, an unrelated extension and an explicit `dpop_jkt`. They check the resulting token state and repeat on 1.3.0 with proof support enabled. Only the temporary test processes handle the payloads.

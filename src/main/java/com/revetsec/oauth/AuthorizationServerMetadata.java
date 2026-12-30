@@ -53,6 +53,21 @@ import static java.util.Objects.requireNonNull;
  */
 @Immutable
 public final class AuthorizationServerMetadata {
+	private final @Nullable Set<@NonNull String> dpopAlgorithms;
+	private final boolean dpopMalformed;
+
+	void requireDpopSupport() {
+		if (this.dpopMalformed) throw OAuthValidationException.fromReason(OAuthException.Reason.METADATA_INVALID);
+		if (this.dpopAlgorithms != null && !this.dpopAlgorithms.contains("ES256"))
+			throw OAuthValidationException.fromReason(OAuthException.Reason.DPOP_UNSUPPORTED);
+	}
+
+	/** Returns advertised proof algorithms, preserving an explicitly empty set.
+	 * @return advertised proof algorithms, preserving an explicitly empty set
+	 * @since 1.3.0
+	 */
+	@CheckReturnValue public @NonNull Optional<@NonNull Set<@NonNull String>> getDpopSigningAlgValuesSupported() { return Optional.ofNullable(this.dpopAlgorithms); }
+
 	private final @NonNull String issuer;
 	private final @Nullable URI authorizationEndpoint;
 	private final @Nullable URI deviceAuthorizationEndpoint;
@@ -87,6 +102,8 @@ public final class AuthorizationServerMetadata {
 		this.codeChallengeMethodsSupported = builder.codeChallengeMethodsSupported;
 		this.tokenEndpointAuthMethodsSupported = builder.tokenEndpointAuthMethodsSupported;
 		this.introspectionEndpointAuthMethodsSupported = builder.introspectionEndpointAuthMethodsSupported;
+		this.dpopAlgorithms = builder.dpopAlgorithms;
+		this.dpopMalformed = builder.dpopMalformed;
 		this.tokenEndpointAuthSigningAlgValuesSupported = builder.tokenEndpointAuthSigningAlgValuesSupported;
 		this.revocationEndpointAuthMethodsSupported = builder.revocationEndpointAuthMethodsSupported;
 		this.revocationEndpointAuthSigningAlgValuesSupported = builder.revocationEndpointAuthSigningAlgValuesSupported;
@@ -186,6 +203,13 @@ public final class AuthorizationServerMetadata {
 			if (members.containsKey("token_endpoint_auth_methods_supported"))
 				builder = builder.tokenEndpointAuthMethodsSupported(stringSet(members.get("token_endpoint_auth_methods_supported")));
 			if (members.containsKey("introspection_endpoint_auth_methods_supported")) builder = builder.introspectionEndpointAuthMethodsSupported(stringSet(members.get("introspection_endpoint_auth_methods_supported")));
+			if (members.containsKey("dpop_signing_alg_values_supported")) {
+				try {
+					builder = builder.dpopSigningAlgValuesSupported(stringSet(members.get("dpop_signing_alg_values_supported"), true));
+				} catch (OAuthResponseException | IllegalArgumentException malformed) {
+					builder.dpopMalformed = true;
+				}
+			}
 			if (members.containsKey("token_endpoint_auth_signing_alg_values_supported")) builder = builder.tokenEndpointAuthSigningAlgValuesSupported(stringSet(members.get("token_endpoint_auth_signing_alg_values_supported"), true));
 			if (members.containsKey("revocation_endpoint_auth_methods_supported")) builder = builder.revocationEndpointAuthMethodsSupported(stringSet(members.get("revocation_endpoint_auth_methods_supported")));
 			if (members.containsKey("revocation_endpoint_auth_signing_alg_values_supported")) builder = builder.revocationEndpointAuthSigningAlgValuesSupported(stringSet(members.get("revocation_endpoint_auth_signing_alg_values_supported"), true));
@@ -423,6 +447,19 @@ public final class AuthorizationServerMetadata {
 		 */
 		public @NonNull Builder introspectionEndpointAuthSigningAlgValuesSupported(@Nullable Set<@NonNull String> value) {
 			this.introspectionEndpointAuthSigningAlgValuesSupported = value == null ? null : AccessTokenClaims.names(value, false); return this;
+		}
+
+		private @Nullable Set<@NonNull String> dpopAlgorithms;
+		private boolean dpopMalformed;
+
+		/** Sets the advertised DPoP algorithms.
+		 * @param value algorithm names, or null for omission
+		 * @return this builder
+		 * @since 1.3.0
+		 */
+		public @NonNull Builder dpopSigningAlgValuesSupported(@Nullable Set<@NonNull String> value) {
+			this.dpopAlgorithms = value == null ? null : AccessTokenClaims.names(value, false);
+			return this;
 		}
 
 		private Builder(@NonNull String issuer) {

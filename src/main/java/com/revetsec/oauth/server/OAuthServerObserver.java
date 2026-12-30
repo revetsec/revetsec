@@ -130,6 +130,9 @@ public interface OAuthServerObserver {
 		/** Online validation of an access token that a client got for itself.
 		 * @since 1.2.0
 		 */ CLIENT_ACCESS_TOKEN_VALIDATION,
+		/** Online validation for either kind of caller.
+		 * @since 1.3.0
+		 */ CALLER_VALIDATION,
 		/** Trusted grant invalidation. */ GRANT_REVOCATION,
 		/** Trusted subject invalidation. */ SUBJECT_REVOCATION,
 		/** Trusted issuer-wide invalidation. */ ISSUER_REVOCATION,

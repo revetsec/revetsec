@@ -40,8 +40,10 @@ import org.jspecify.annotations.Nullable;
  * limits. The first operation owns a UTC/elapsed projection independent of the engine worker clock.
  * Reads, barriers and failed writes never reclaim retained state; capacity safely refuses until an
  * explicit admitted application lifecycle handles it. This local clock is not a qualified witness.
+ * @since 1.3.0
  */
-final class VolatileStore implements OAuthAuthorizationServerStore {
+@javax.annotation.concurrent.ThreadSafe
+public final class VolatileStore implements OAuthAuthorizationServerStore {
     private final @NonNull ReentrantLock lock=new ReentrantLock();
     private @NonNull Map<@NonNull OAuthStoreKey,@NonNull OAuthStoreEntry> entries=new LinkedHashMap<>();
     private @NonNull Set<@NonNull String> activatedScopes=new HashSet<>();
@@ -54,7 +56,12 @@ final class VolatileStore implements OAuthAuthorizationServerStore {
     private long anchorNanos;
     private long lastNanos;
     private boolean continuityLost;
-    VolatileStore(int capacity,long maximumBytes) {
+    /** Creates an isolated namespace shared by the example's issuer workers.
+     * @param capacity maximum entry count
+     * @param maximumBytes maximum bytes across entries
+     * @since 1.3.0
+     */
+    public VolatileStore(int capacity,long maximumBytes) {
         if(capacity<2 || capacity>4096 || maximumBytes<1024 || maximumBytes>16_777_216) throw unavailable();
         this.capacity=capacity;this.maximumBytes=maximumBytes;
     }

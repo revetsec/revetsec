@@ -47,9 +47,12 @@ final class OAuthIdentityAssertionRedemption {
  private final OAuthTokenResponse.@NonNull Encoder encoder;
  private final @NonNull Duration accessLifetime;
  private final int attempts, subjectLimit;
+ private final @NonNull Set<@NonNull String> shared;
  OAuthIdentityAssertionRedemption(@NonNull OAuthIdentityAssertionVerifier verifier, @NonNull OAuthIdentityAssertionAuthorizer authorizer,
    @NonNull OAuthStoreCoordinator coordinator, @NonNull OAuthStoreRecordCodec codec, @NonNull OAuthServerIngressLimits limits,
-   @NonNull OAuthGrantRetention retention, OAuthTokenResponse.@NonNull Encoder encoder, @NonNull Duration accessLifetime, int attempts, int subjectLimit) {
+   @NonNull OAuthGrantRetention retention, OAuthTokenResponse.@NonNull Encoder encoder, @NonNull Duration accessLifetime, int attempts, int subjectLimit,
+   @NonNull Set<@NonNull String> shared) {
+  this.shared = shared;
   this.verifier = requireNonNull(verifier); this.authorizer = requireNonNull(authorizer); this.coordinator = requireNonNull(coordinator);
   this.codec = requireNonNull(codec); this.limits = requireNonNull(limits); this.retention = requireNonNull(retention); this.encoder = requireNonNull(encoder);
   retention.requireAccessLifetime(accessLifetime); this.accessLifetime = accessLifetime; this.attempts = attempts; this.subjectLimit = subjectLimit;
@@ -80,6 +83,8 @@ final class OAuthIdentityAssertionRedemption {
    String resource = resource(request.value("resource"), assertion.resources(), selected.client(), resources.keySet());
    Set<String> permitted = scopes(request.value("scope"), assertion.scope(),
     requireNonNull(selected.client().getAllowedScopesByResource().get(resource)), requireNonNull(resources.get(resource)));
+   request.checkProof(selected.client(), null, session);
+   request.markProof(session, deadline);
    session.use(authenticated.assertion()); session.use(assertion.oneUse());
    OAuthIdentityAssertionContext context = assertion.context(authenticated.clientId(), resource, permitted, grantId);
    // The first answer says who the user is. Both questions are then asked again after this user's revocation state was read, and
@@ -102,7 +107,8 @@ final class OAuthIdentityAssertionRedemption {
    OAuthStoreKey grantKey = this.codec.key(OAuthStoreKey.Kind.GRANT, grantId), accessKey = this.codec.key(OAuthStoreKey.Kind.ACCESS_TOKEN, jti);
    if (session.read(grantKey).isPresent() || session.read(accessKey).isPresent()) throw new OAuthStoreFailure(CORRUPT_STATE);
    OAuthAuthorizationRecord access = prepared(() -> OAuthAuthorizationRecord.access(jti, grant, issued, expires,
-    this.retention.accessRetention(expires), this.limits, this.subjectLimit));
+    this.retention.accessRetention(expires), this.limits, this.subjectLimit)
+    .boundTo(request.thumbprint(), this.limits, this.subjectLimit));
    OAuthTokenResponse response = prepareResponse(request, grant, jti, issued, expires, granted, deadline, session);
    if (session.commit(List.of(put(session, grantKey, grant), put(session, accessKey, access))) == OAuthStoreCommitStatus.COMMITTED) return response;
   }
@@ -153,7 +159,9 @@ final class OAuthIdentityAssertionRedemption {
   if (choices.size() != 1 || granted == null || !context.getScopes().containsAll(granted) || decision.isRefreshTokenPermitted())
    throw OAuthServerClientAdmission.failure(CONFIGURATION);
   if (granted.isEmpty()) throw OAuthServerClientAdmission.failure(ACCESS_DENIED);
-  try { OAuthServerConfiguration.text(decision.getSubject().orElseThrow(), this.subjectLimit); }
+  String subject = decision.getSubject().orElseThrow();
+  if (this.shared.contains(context.getResource()) && subject.equals(context.getClientId())) throw OAuthServerClientAdmission.failure(CONFIGURATION);
+  try { OAuthServerConfiguration.text(subject, this.subjectLimit); }
   catch (IllegalArgumentException unusable) { throw OAuthServerClientAdmission.failure(CONFIGURATION); }
   return decision;
  }

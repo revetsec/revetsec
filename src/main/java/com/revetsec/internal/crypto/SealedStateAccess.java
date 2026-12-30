@@ -108,7 +108,7 @@ public final class SealedStateAccess {
 		/** Seals OIDC application-storage credentials under the sealer's configured-clock/lifetime profile.
 		 * Default denial preserves closed installation and cannot grant typed lifetime operations to other implementers.
 		 * @param sealer application sealer
-		 * @param type OIDC_LOGOUT_HINT or OIDC_SESSION
+		 * @param type OIDC_LOGOUT_HINT, OIDC_SESSION, DPOP_KEY or DELEGATED_REFRESH
 		 * @param plaintext credential-bearing bounded storage text
 		 * @param context fixed application context
 		 * @param lifetime existing sealer lifetime profile
@@ -121,7 +121,7 @@ public final class SealedStateAccess {
 
 		/** Opens OIDC application-storage credentials using the sealer's configured clock, without exposing clock or keys.
 		 * @param sealer application sealer
-		 * @param type OIDC_LOGOUT_HINT or OIDC_SESSION
+		 * @param type OIDC_LOGOUT_HINT, OIDC_SESSION, DPOP_KEY or DELEGATED_REFRESH
 		 * @param sealed untrusted typed sealed credential
 		 * @param context fixed application context
 		 * @return bounded credential storage text

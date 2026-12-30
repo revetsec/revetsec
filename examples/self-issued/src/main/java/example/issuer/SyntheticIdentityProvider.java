@@ -20,6 +20,7 @@ import com.revetsec.jose.JwksParseResult;
 import com.revetsec.jose.JwksSource;
 import com.revetsec.jose.StaticJwksSource;
 import java.math.BigInteger;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
@@ -55,6 +56,15 @@ final class SyntheticIdentityProvider {
         String header="{\"alg\":\"RS256\",\"typ\":\"oauth-id-jag+jwt\",\"kid\":\""+KEY_ID+"\"}";
         String claims="{\"iss\":\""+ISSUER+"\",\"sub\":\""+user+"\",\"aud\":\""+authorizationServer+"\",\"client_id\":\""+client+"\",\"resource\":\""+resource
                 +"\",\"scope\":\""+scopes+"\",\"jti\":\""+LocalInputs.randomId()+"\",\"iat\":"+now.getEpochSecond()+",\"exp\":"+now.plusSeconds(300).getEpochSecond()+"}";
+        return signed(header,claims);
+    }
+    /** Demonstrates a separate machine registration. Give this fixture an independent key pair. */
+    @NonNull String clientAssertion(@NonNull URI issuer,@NonNull Instant now) throws GeneralSecurityException {
+        return signed("{\"alg\":\"RS256\",\"typ\":\"client-authentication+jwt\",\"kid\":\""+KEY_ID+"\"}",
+                "{\"iss\":\"demo-signer\",\"sub\":\"demo-signer\",\"aud\":\""+issuer+"\",\"jti\":\""+LocalInputs.randomId()
+                +"\",\"iat\":"+now.getEpochSecond()+",\"exp\":"+now.plusSeconds(60).getEpochSecond()+"}");
+    }
+    private @NonNull String signed(@NonNull String header,@NonNull String claims) throws GeneralSecurityException {
         String input=base64(header.getBytes(StandardCharsets.UTF_8))+"."+base64(claims.getBytes(StandardCharsets.UTF_8));
         Signature signature=Signature.getInstance("SHA256withRSA");signature.initSign(keys.getPrivate());signature.update(input.getBytes(StandardCharsets.US_ASCII));
         return input+"."+base64(signature.sign());

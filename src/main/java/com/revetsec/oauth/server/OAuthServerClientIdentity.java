@@ -30,6 +30,7 @@ import java.util.stream.Stream;
  * <p>
  * A client may come back with a stronger method than before, so that an operator can give a public client a secret, or
  * replace a secret with a key, without ending its grants. It may never come back with a weaker one.
+ * A bound public refresh family requires a new grant on upgrade. The prior client can still clean up by revocation.
  */
 final class OAuthServerClientIdentity {
  /** From the weakest to the strongest proof; the order is what {@link #matches} compares. */

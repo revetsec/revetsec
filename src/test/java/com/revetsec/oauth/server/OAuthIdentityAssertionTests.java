@@ -21,8 +21,12 @@ import com.revetsec.json.JsonNumber;
 import com.revetsec.json.JsonObject;
 import com.revetsec.json.JsonString;
 import com.revetsec.json.JsonValue;
+import com.revetsec.oauth.DpopIssuerFixture;
+import com.revetsec.oauth.InMemoryDpopReplayCache;
 import com.revetsec.oauth.server.OAuthServerObserver.AssertionRejectionReason;
 import com.revetsec.testing.TestJws;
+import java.net.URI;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -66,6 +70,59 @@ final class OAuthIdentityAssertionTests {
 	}
 	private static @NonNull DynamicTest refuses(@NonNull String name, @NonNull AssertionRejectionReason why, @NonNull String description, @NonNull UnaryOperator<@NonNull ClientAssertionFixture> change) {
 		return check(name, f -> f.refused(change.apply(f.assertion()), why, description));
+	}
+
+	@Test void sharedResourceRejectsAnIdentityAssertionMappedToItsOwnClient() {
+		f.server = f.builder().clientCredentialsResources(Map.of(MCP, Set.of("provision"))).sharedResources(Set.of(MCP)).build();
+		f.server().establishNewSubject("client");
+		f.decision = context -> OAuthAuthorizationDecision.withSubject(context.getClientId())
+				.authorizedScopesByResource(Map.of(context.getResource(), context.getScopes())).build();
+		var request = fields(f.assertion().signed());
+		f.fails(request, CONFIGURATION_INVALID);
+		assertTrue(f.entries(OAuthStoreKey.Kind.CONSUMED_ASSERTION).isEmpty());
+		f.decision = OAuthIdentityAssertionFixture::all;
+		assertTrue(f.active(f.issued(request), MCP));
+	}
+
+	@Test void identityAssertionAndProofHaveSeparateOneUseChecksAcrossAConflict() {
+		var signer = new DpopIssuerFixture();
+		var clock = Clock.fixed(NOW, java.time.ZoneOffset.UTC);
+		var cache = InMemoryDpopReplayCache.fromLimit(10);
+		var origin = URI.create(MCP).resolve("/");
+		f.clients.put("client", client("client").requireDpop(true).build());
+		f.server = f.builder().clientCredentialsResources(Map.of(MCP, Set.of("provision"))).sharedResources(Set.of(MCP))
+				.dpopPolicy(OAuthIssuerDpopPolicy.withReplayCache(cache).publicOriginsByResource(Map.of(MCP, origin)).build()).build();
+		var request = fields(f.assertion().signed());
+		assertEquals(INVALID_DPOP_PROOF, assertInstanceOf(OAuthTokenResult.Rejected.class, f.token(request)).getReason());
+		assertTrue(f.contexts.isEmpty());
+		assertTrue(f.entries(OAuthStoreKey.Kind.CONSUMED_ASSERTION).isEmpty());
+
+		URI endpoint = URI.create(ISSUER + "/token");
+		String proof = signer.sign(endpoint, null, clock);
+		f.store.conflicts = 1;
+		var tokens = OAuthKeyClientFixture.issued(present(request, proof));
+		assertEquals("DPoP", text(tokens, "token_type"));
+		assertFalse(tokens.getMembers().containsKey("refresh_token"));
+		assertEquals(1, f.entries(OAuthStoreKey.Kind.CONSUMED_ASSERTION).size());
+		assertEquals(1, f.entries(OAuthStoreKey.Kind.ACCESS_TOKEN).size());
+		assertFalse(f.active(tokens, MCP));
+		String access = text(tokens, "access_token");
+		var caller = f.server().validateDpopCallerResult(MCP, "POST", "/mcp", List.of("DPoP " + access),
+				List.of(signer.sign(URI.create(MCP), access, clock)));
+		assertInstanceOf(OAuthIssuerCallerResult.User.class, caller);
+
+		var next = fields(f.assertion().signed());
+		assertEquals(INVALID_DPOP_PROOF, assertInstanceOf(OAuthTokenResult.Rejected.class, present(next, proof)).getReason());
+		assertEquals(INVALID_GRANT, assertInstanceOf(OAuthTokenResult.Rejected.class,
+				present(request, signer.sign(endpoint, null, clock))).getReason());
+		assertEquals(1, f.entries(OAuthStoreKey.Kind.CONSUMED_ASSERTION).size());
+		assertEquals("DPoP", text(OAuthKeyClientFixture.issued(present(next, signer.sign(endpoint, null, clock))), "token_type"));
+		assertEquals(2, f.entries(OAuthStoreKey.Kind.CONSUMED_ASSERTION).size());
+	}
+
+	private @NonNull OAuthTokenResult present(@NonNull Map<@NonNull String, @NonNull String> request, @NonNull String proof) {
+		return f.server().tokenResult("POST", null, bytes(OAuthIssuerEngineFixture.form(request)),
+				Map.of("Content-Type", List.of("application/x-www-form-urlencoded"), "DPoP", List.of(proof)));
 	}
 
 	@Test void assertionBecomesOneAccessTokenAndNoRefreshToken() {
@@ -450,5 +507,14 @@ final class OAuthIdentityAssertionTests {
 		// The answer never repeats anything from the request, so nothing in it can mislead a reader or inject markup.
 		f.refused(f.assertion().claim("iss", "https://evil.example/<b>").claim("tenant", "\"}<script>"), ISSUER_NOT_TRUSTED, NOT_ACCEPTED);
 		f.refused(f.assertion().claim("aud", "\"}<script>"), AUDIENCE, OTHER_PARTY);
+	}
+
+	@Test void accessExpiryBoundsTheCommitEvenWhenTheIdentityAssertionIsValidLonger() {
+		var lifetime = Duration.ofSeconds(90);
+		f.server = f.builder().accessTokenLifetime(lifetime).build();
+		f.issued(f.assertion().expires(NOW.plusSeconds(100)));
+		var transaction = java.util.Objects.requireNonNull(f.store.lastTransaction);
+		assertEquals(OAuthGrantRetention.expiry(NOW, lifetime),
+				transaction.getTemporalCondition().orElseThrow().getValidBeforeExclusive().orElseThrow());
 	}
 }

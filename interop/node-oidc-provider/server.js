@@ -31,6 +31,8 @@
 //                               (default http(s)://localhost:PORT)
 //   TLS_CERT_FILE, TLS_KEY_FILE PEM server certificate and key; when both are
 //                               set the server speaks HTTPS only
+//   TEST_STEP_UP                interactive enables the test-only login form and ACR profile
+//   TEST_DPOP_NONCE             required enables ES256 proof binding and mandatory nonce challenges
 //   TEST_ASSERTION_CLIENTS_FILE public-only static registrations for M6 tests
 //   TEST_CLIENT_REDIRECT_URIS   comma-separated redirect URIs for the test client
 
@@ -92,6 +94,7 @@ function signingKeys() {
 	};
 }
 
+const interactive = process.env.TEST_STEP_UP === 'interactive';
 const configuration = {
 	clients: [
 		{
@@ -127,7 +130,7 @@ const configuration = {
 		introspection: { enabled: true },
 		revocation: { enabled: true },
 		// M5 resource JWTs are enabled only by the explicit resource mode below.
-		// JWT introspection responses, PAR and DPoP policy variants remain later work.
+		// The optional proof profile below is separate from the resource profile.
 	},
 	interactions: {
 		url(_ctx, interaction) {
@@ -208,6 +211,23 @@ if (playgroundMode) {
 		client.clientId === 'revetsec-test-client' && token.clientId === client.clientId;
 }
 
+if (process.env.TEST_DPOP_NONCE === 'required') {
+	configuration.features.dPoP = {
+		enabled: true,
+		nonceSecret: randomBytes(32),
+		requireNonce: () => true,
+	};
+	configuration.clients[0].dpop_bound_access_tokens = true;
+	configuration.rotateRefreshToken = () => true;
+	// Let the coordinator advance eligibility past the original token while
+	// the provider and the proof writer keep real time.
+	configuration.ttl = {
+		AccessToken: ctx => ctx.oidc.params.grant_type === 'refresh_token' ? 600 : 60,
+	};
+}
+
+if (interactive) configuration.acrValues = ['urn:example:interactive'];
+
 const provider = new Provider(issuer, configuration);
 const providerCallback = provider.callback();
 
@@ -223,8 +243,24 @@ async function finishInteraction(req, res) {
 	const { prompt: { name, details: missing }, params, session, grantId } = details;
 
 	if (name === 'login') {
+		if (interactive) {
+			if (req.method === 'GET') {
+				res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+				res.end('<form method="post"><button name="confirm" value="test">Continue as the test user</button></form>');
+				return;
+			}
+			// This is a deliberately synthetic interaction inside the isolated TLS test container.
+			if (req.headers.origin !== new URL(issuer).origin || req.headers['content-length'] !== '12') {
+				res.writeHead(403).end();
+				return;
+			}
+			let answer = '';
+			for await (const chunk of req) answer += chunk;
+			if (answer !== 'confirm=test') { res.writeHead(403).end(); return; }
+		}
 		await provider.interactionFinished(req, res, {
-			login: { accountId: TEST_ACCOUNT_ID },
+			login: interactive ? { accountId: TEST_ACCOUNT_ID, acr: 'urn:example:interactive', amr: ['test'] }
+				: { accountId: TEST_ACCOUNT_ID },
 		}, { mergeWithLastSubmission: false });
 		return;
 	}
@@ -258,7 +294,7 @@ async function finishInteraction(req, res) {
 }
 
 async function handle(req, res) {
-	if (req.method === 'GET' && req.url?.startsWith('/interaction/')) {
+	if ((req.method === 'GET' || (interactive && req.method === 'POST')) && req.url?.startsWith('/interaction/')) {
 		try {
 			await finishInteraction(req, res);
 		} catch (error) {

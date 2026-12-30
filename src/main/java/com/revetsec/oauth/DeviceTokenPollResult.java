@@ -59,6 +59,9 @@ public abstract sealed class DeviceTokenPollResult {
 		/** The minimum delay before sending a token request has yet to elapse. */ INTERVAL_NOT_ELAPSED,
 		/** Another poll is still in progress for this grant. */ POLL_IN_PROGRESS,
 		/** The provider is waiting for the user to finish authorization. */ AUTHORIZATION_PENDING,
+		/** The next scheduled poll can present the challenged nonce.
+		 * @since 1.3.0 */
+		USE_DPOP_NONCE,
 		/** The provider asked the client to increase its polling interval. */ SLOW_DOWN,
 		/** The discovery endpoint returned a temporary failure. */ DISCOVERY_UNAVAILABLE,
 		/** Discovery is temporarily holding back new requests. */ DISCOVERY_ATTEMPT_LIMIT,

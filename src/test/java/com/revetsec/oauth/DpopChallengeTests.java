@@ -72,7 +72,8 @@ final class DpopChallengeTests {
 							? DpopError.INVALID_DPOP_PROOF : DpopError.INVALID_TOKEN;
 			assertEquals(expected, DpopError.fromReason(reason), reason.name());
 		}
-		assertEquals(List.of("invalid_request 400", "invalid_token 401", "invalid_dpop_proof 401", "insufficient_scope 403"),
+		assertEquals(List.of("invalid_request 400", "invalid_token 401", "invalid_dpop_proof 401", "insufficient_scope 403",
+				"insufficient_user_authentication 401"),
 				java.util.Arrays.stream(DpopError.values()).map(error -> error.getWireValue() + " " + error.getStatusCode()).toList());
 	}
 }

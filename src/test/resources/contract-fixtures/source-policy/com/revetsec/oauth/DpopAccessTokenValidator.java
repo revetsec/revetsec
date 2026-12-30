@@ -22,6 +22,7 @@ import com.revetsec.internal.jose.JwtValidationAccess;
  * The control for dpop-bound-token-caller (INV-O13): the one file that may handle a token whose cnf nobody has compared.
  */
 final class DpopAccessTokenValidator {
+	static String validateForIssuer(String compact) { return compact; }
 	String validate(JwtAccessTokenValidator jwt, TokenIntrospectionClient introspection, JwtValidationAccess.Operations operations) {
 		return jwt.validateDpopBound(operations).requireBoundTo("a")
 				+ introspection.validateDpopBound(new IntrospectionResponse()).requireBoundTo("b");

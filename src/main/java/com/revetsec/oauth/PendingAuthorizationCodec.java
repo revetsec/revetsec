@@ -16,6 +16,7 @@
 
 package com.revetsec.oauth;
 
+import static java.util.Objects.requireNonNull;
 import com.revetsec.internal.oauth.OidcPrompts;
 
 import com.revetsec.internal.encoding.EncodingException;
@@ -55,7 +56,7 @@ final class PendingAuthorizationCodec {
 
 	static @NonNull String encode(@NonNull PendingAuthorization pending, @Nullable String bindingDigest) {
 		JsonObject.Builder builder = JsonObject.builder()
-				.put("v", pending.kind().equals("oidc") ? 2L : 1L).put("kind", pending.kind()).put("issuer", pending.getIssuer())
+				.put("v", (pending.kind().equals("oidc") ? 2L : 1L) + (pending.sealedKey() == null ? 0L : 2L)).put("kind", pending.kind()).put("issuer", pending.getIssuer())
 				.put("client_id", pending.getClientId()).put("redirect_uri", pending.getRedirectUri().toString())
 				.put("state", pending.state()).put("verifier", pending.verifier())
 				.put("response_mode", pending.responseMode().name())
@@ -64,6 +65,7 @@ final class PendingAuthorizationCodec {
 				.put("issuer_required", pending.issuerRequired())
 				.put("authorization_endpoint", pending.authorizationEndpoint().toString())
 				.put("token_endpoint", pending.tokenEndpoint().toString());
+		if (pending.sealedKey() != null) builder.put("dpop_key", requireNonNull(pending.sealedKey()));
 		String nonce = pending.nonce();
 		if (nonce != null)
 			builder.put("nonce", nonce);
@@ -115,7 +117,7 @@ final class PendingAuthorizationCodec {
 				throw new IllegalArgumentException();
 			Map<String, JsonValue> values = object.getMembers();
 			if (!(values.get("v") instanceof com.revetsec.json.JsonNumber number)
-					|| !number.getLongValueExact().filter(n -> n == 1 || n == 2).isPresent())
+					|| !number.getLongValueExact().filter(n -> n >= 1 && n <= 4).isPresent())
 				throw new IllegalArgumentException();
 			Instant createdAt = Instant.parse(text(values, "created_at"));
 			Instant expiresAt = Instant.parse(text(values, "expires_at"));
@@ -137,6 +139,9 @@ final class PendingAuthorizationCodec {
 			String kind = text(values, "kind");
 			if (!kind.equals("oauth") && !kind.equals("oidc")) throw new IllegalArgumentException();
 			long version = number.getLongValueExact().orElseThrow();
+			if ((version >= 3) != values.containsKey("dpop_key")) throw new IllegalArgumentException();
+			String sealedKey = version >= 3 ? text(values, "dpop_key") : null;
+			if (version >= 3) version -= 2;
 			String nonce = optionalText(values, "nonce");
 			Duration maxAge = null;
 			Set<String> acrValues = Set.of();
@@ -162,7 +167,7 @@ final class PendingAuthorizationCodec {
 					text(values, "verifier"), nonce, scopes, resources,
 					AuthorizationRequestOptions.ResponseMode.valueOf(text(values, "response_mode")),
 					createdAt, expiresAt, app, requiredBoolean.getValue(),
-					URI.create(text(values, "authorization_endpoint")), URI.create(text(values, "token_endpoint")), maxAge, acrValues, prompt);
+					URI.create(text(values, "authorization_endpoint")), URI.create(text(values, "token_endpoint")), maxAge, acrValues, prompt, sealedKey);
 			return new Decoded(pending, optionalText(values, "binding_digest"));
 		} catch (RuntimeException | EncodingException | com.revetsec.internal.json.JsonParseException exception) {
 			throw OAuthValidationException.fromReason(OAuthException.Reason.PENDING_AUTHORIZATION_INVALID);
