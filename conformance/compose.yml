@@ -42,7 +42,7 @@
 services:
   mongodb:
     # mongo:6.0.13
-    image: mongo:6.0.13@sha256:b415b12f638e2685d06c58ab7fb5943577c50fadec6d9340ef67d21aeac72070
+    image: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
     logging:
       driver: "json-file"
       options:
